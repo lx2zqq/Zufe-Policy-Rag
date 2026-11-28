@@ -1,0 +1,25 @@
+"""用户表。"""
+
+from sqlalchemy import CheckConstraint, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import ID_TYPE, Base, CreatedAtMixin
+
+
+class User(Base, CreatedAtMixin):
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_users_username"),
+        CheckConstraint("role IN ('student', 'admin')", name="role"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(50), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="student", server_default="student"
+    )
+    grade: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    student_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="本科生", server_default="本科生"
+    )

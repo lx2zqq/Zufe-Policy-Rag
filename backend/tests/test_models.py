@@ -1,0 +1,59 @@
+"""校验 9 张表、关键约束与 pgvector 索引是否与 SPEC 第 5 节一致。"""
+
+from pgvector.sqlalchemy import Vector
+
+from app.models import Base
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyChunk
+from app.models.user import User
+
+EXPECTED_TABLES = {
+    "users",
+    "policy_documents",
+    "policy_relations",
+    "policy_chunks",
+    "notice_snapshots",
+    "process_checklists",
+    "qa_sessions",
+    "qa_records",
+    "feedbacks",
+}
+
+
+def test_all_nine_tables_exist() -> None:
+    assert set(Base.metadata.tables) == EXPECTED_TABLES
+
+
+def test_vector_columns_use_1024_dimensions() -> None:
+    chunk_embedding = PolicyChunk.__table__.c.embedding.type
+    notice_embedding = NoticeSnapshot.__table__.c.embedding.type
+
+    assert isinstance(chunk_embedding, Vector)
+    assert chunk_embedding.dim == 1024
+    assert isinstance(notice_embedding, Vector)
+    assert notice_embedding.dim == 1024
+
+
+def test_hnsw_indexes_are_declared() -> None:
+    chunk_indexes = {index.name: index for index in PolicyChunk.__table__.indexes}
+    notice_indexes = {index.name: index for index in NoticeSnapshot.__table__.indexes}
+
+    chunk_hnsw = chunk_indexes["ix_policy_chunks_embedding_hnsw"]
+    notice_hnsw = notice_indexes["ix_notice_snapshots_embedding_hnsw"]
+
+    assert chunk_hnsw.dialect_options["postgresql"]["using"] == "hnsw"
+    assert notice_hnsw.dialect_options["postgresql"]["using"] == "hnsw"
+
+
+def test_users_unique_username_and_process_table() -> None:
+    usernames = {
+        constraint.name for constraint in User.__table__.constraints if constraint.name
+    }
+    process_unique = {
+        constraint.name
+        for constraint in ProcessChecklist.__table__.constraints
+        if constraint.name
+    }
+
+    assert "uq_users_username" in usernames
+    assert "uq_process_checklists_process_name" in process_unique
