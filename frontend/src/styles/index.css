@@ -224,6 +224,21 @@ a {
   background: rgba(159, 49, 40, 0.08);
 }
 
+.status-tag.is-pending {
+  color: #9b631f;
+  background: rgba(170, 134, 82, 0.14);
+}
+
+.status-tag.is-expired {
+  color: var(--ink-faint);
+  background: rgba(25, 36, 31, 0.06);
+}
+
+.status-tag.is-neutral {
+  color: var(--ink-faint);
+  background: rgba(25, 36, 31, 0.05);
+}
+
 .status-tag::before {
   width: 5px;
   height: 5px;
@@ -352,6 +367,30 @@ a {
 
 .el-message {
   font-family: var(--font-sans);
+}
+
+.el-dialog.admin-dialog,
+.el-dialog.policy-dialog,
+.el-dialog.feedback-dialog {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.el-dialog.admin-dialog .el-dialog__title,
+.el-dialog.policy-dialog .el-dialog__title,
+.el-dialog.feedback-dialog .el-dialog__title {
+  color: var(--ink);
+  font-family: var(--font-display);
+}
+
+.policy-dialog .el-dialog__body {
+  max-height: 72vh;
+  overflow: auto;
+}
+
+.el-drawer.chat-drawer {
+  background: var(--surface);
 }
 
 @keyframes page-rise {

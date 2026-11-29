@@ -3,7 +3,12 @@ import axios from 'axios'
 import { clearToken, readToken } from './token'
 import type { ApiErrorPayload } from './types'
 
-const baseURL = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(
+  /\/$/,
+  '',
+)
+
+const baseURL = API_BASE_URL
 
 export class ApiRequestError extends Error {
   readonly code: string

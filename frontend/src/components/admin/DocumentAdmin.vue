@@ -1,0 +1,1230 @@
+<script setup lang="ts">
+import { ElMessage } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+
+import { patchPolicy, uploadPolicy } from '@/api/admin'
+import type {
+  PolicyUpdateRequest,
+  PolicyUploadMetadata,
+  PolicyUploadResponse,
+} from '@/api/admin'
+import { listPolicies } from '@/api/policies'
+import type { PolicyListItem, PolicySourcePortal, PolicyStatus } from '@/api/policies'
+import {
+  POLICY_STATUS_LABELS,
+  SOURCE_PORTAL_LABELS,
+  errorMessage,
+  formatDate,
+  statusToneClass,
+} from '@/utils/display'
+
+const emit = defineEmits<{
+  changed: []
+}>()
+
+const sourceOptions: Array<{ value: PolicySourcePortal; label: string }> = [
+  { value: 'open', label: SOURCE_PORTAL_LABELS.open },
+  { value: 'xsgl', label: SOURCE_PORTAL_LABELS.xsgl },
+  { value: 'jwc', label: SOURCE_PORTAL_LABELS.jwc },
+]
+
+const uploadStatusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
+  { value: '', label: '自动判定' },
+  { value: 'effective', label: POLICY_STATUS_LABELS.effective },
+  { value: 'repealed', label: POLICY_STATUS_LABELS.repealed },
+  { value: 'pending_review', label: POLICY_STATUS_LABELS.pending_review },
+]
+
+const editStatusOptions: Array<{ value: PolicyStatus; label: string }> = [
+  { value: 'effective', label: POLICY_STATUS_LABELS.effective },
+  { value: 'repealed', label: POLICY_STATUS_LABELS.repealed },
+  { value: 'pending_review', label: POLICY_STATUS_LABELS.pending_review },
+]
+
+const gradeChoices = ['all', '2022', '2023', '2024', '2025', '2026']
+const typeChoices = ['本科生', '硕士研究生', '博士研究生']
+
+const fileInput = ref<HTMLInputElement | null>(null)
+const selectedFile = ref<File | null>(null)
+const uploadLoading = ref(false)
+const uploadError = ref('')
+const uploadResult = ref<PolicyUploadResponse | null>(null)
+
+const uploadForm = reactive<{
+  title: string
+  doc_number: string
+  category: string
+  source_portal: PolicySourcePortal
+  source_url: string
+  issue_date: string
+  effective_date: string
+  status: PolicyStatus | ''
+  applicable_grades: string[]
+  applicable_student_types: string[]
+}>({
+  title: '',
+  doc_number: '',
+  category: '',
+  source_portal: 'open',
+  source_url: '',
+  issue_date: '',
+  effective_date: '',
+  status: '',
+  applicable_grades: [],
+  applicable_student_types: [],
+})
+
+const listResult = ref({
+  items: [] as PolicyListItem[],
+  page: 1,
+  page_size: 10,
+  total: 0,
+  pages: 0,
+})
+const listLoading = ref(false)
+const listError = ref('')
+const listFilters = reactive<{ keyword: string; status: PolicyStatus | '' }>({
+  keyword: '',
+  status: '',
+})
+
+const editVisible = ref(false)
+const editSaving = ref(false)
+const editError = ref('')
+const editTarget = ref<PolicyListItem | null>(null)
+const editForm = reactive<{
+  title: string
+  doc_number: string
+  category: string
+  source_url: string
+  issue_date: string
+  effective_date: string
+  status: PolicyStatus
+  applicable_grades: string[]
+  applicable_student_types: string[]
+}>({
+  title: '',
+  doc_number: '',
+  category: '',
+  source_url: '',
+  issue_date: '',
+  effective_date: '',
+  status: 'effective',
+  applicable_grades: [],
+  applicable_student_types: [],
+})
+
+const pageNumbers = computed(() => {
+  const total = listResult.value.pages
+  if (!total) {
+    return []
+  }
+  const current = listResult.value.page
+  const start = Math.max(1, Math.min(current - 2, total - 4))
+  const end = Math.min(total, start + 4)
+  const pages: number[] = []
+  for (let page = start; page <= end; page += 1) {
+    pages.push(page)
+  }
+  return pages
+})
+
+const selectedFileSize = computed(() => {
+  if (!selectedFile.value) {
+    return ''
+  }
+  return `${(selectedFile.value.size / 1024 / 1024).toFixed(2)} MB`
+})
+
+onMounted(() => {
+  void loadPolicies()
+})
+
+function handleFileChange(event: Event): void {
+  const target = event.target as HTMLInputElement
+  const file = target.files?.[0] ?? null
+  uploadError.value = ''
+  if (!file) {
+    selectedFile.value = null
+    return
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    uploadError.value = '上传文件不得超过 20MB'
+    selectedFile.value = null
+    target.value = ''
+    return
+  }
+  selectedFile.value = file
+}
+
+function clearSelectedFile(): void {
+  selectedFile.value = null
+  if (fileInput.value) {
+    fileInput.value.value = ''
+  }
+}
+
+function buildUploadMetadata(): PolicyUploadMetadata {
+  const metadata: PolicyUploadMetadata = {
+    source_portal: uploadForm.source_portal,
+  }
+  const title = uploadForm.title.trim()
+  const docNumber = uploadForm.doc_number.trim()
+  const category = uploadForm.category.trim()
+  const sourceUrl = uploadForm.source_url.trim()
+
+  if (title) {
+    metadata.title = title
+  }
+  if (docNumber) {
+    metadata.doc_number = docNumber
+  }
+  if (category) {
+    metadata.category = category
+  }
+  if (sourceUrl) {
+    metadata.source_url = sourceUrl
+  }
+  if (uploadForm.issue_date) {
+    metadata.issue_date = uploadForm.issue_date
+  }
+  if (uploadForm.effective_date) {
+    metadata.effective_date = uploadForm.effective_date
+  }
+  if (uploadForm.status) {
+    metadata.status = uploadForm.status
+  }
+  if (uploadForm.applicable_grades.length) {
+    metadata.applicable_grades = [...uploadForm.applicable_grades]
+  }
+  if (uploadForm.applicable_student_types.length) {
+    metadata.applicable_student_types = [...uploadForm.applicable_student_types]
+  }
+  return metadata
+}
+
+async function submitUpload(): Promise<void> {
+  if (!selectedFile.value) {
+    uploadError.value = '请先选择 PDF、DOCX、HTML 或 TXT 文件'
+    return
+  }
+  uploadLoading.value = true
+  uploadError.value = ''
+  try {
+    uploadResult.value = await uploadPolicy(
+      selectedFile.value,
+      buildUploadMetadata(),
+    )
+    ElMessage.success(
+      uploadResult.value.created ? '政策已解析并入库' : '政策已替换并重新切分',
+    )
+    emit('changed')
+    await loadPolicies()
+  } catch (error) {
+    uploadError.value = errorMessage(error, '政策上传失败')
+  } finally {
+    uploadLoading.value = false
+  }
+}
+
+function resetUploadForm(): void {
+  uploadForm.title = ''
+  uploadForm.doc_number = ''
+  uploadForm.category = ''
+  uploadForm.source_portal = 'open'
+  uploadForm.source_url = ''
+  uploadForm.issue_date = ''
+  uploadForm.effective_date = ''
+  uploadForm.status = ''
+  uploadForm.applicable_grades = []
+  uploadForm.applicable_student_types = []
+  uploadError.value = ''
+  uploadResult.value = null
+  clearSelectedFile()
+}
+
+async function loadPolicies(): Promise<void> {
+  listLoading.value = true
+  listError.value = ''
+  try {
+    listResult.value = await listPolicies({
+      page: listResult.value.page,
+      page_size: listResult.value.page_size,
+      status: listFilters.status || undefined,
+      keyword: listFilters.keyword.trim() || undefined,
+    })
+  } catch (error) {
+    listError.value = errorMessage(error, '政策列表加载失败')
+  } finally {
+    listLoading.value = false
+  }
+}
+
+function applyListFilters(): void {
+  listResult.value.page = 1
+  void loadPolicies()
+}
+
+function resetListFilters(): void {
+  listFilters.keyword = ''
+  listFilters.status = ''
+  listResult.value.page = 1
+  void loadPolicies()
+}
+
+function goToPage(page: number): void {
+  if (page < 1 || page > listResult.value.pages || page === listResult.value.page) {
+    return
+  }
+  listResult.value.page = page
+  void loadPolicies()
+}
+
+function openEdit(policy: PolicyListItem): void {
+  editTarget.value = policy
+  editForm.title = policy.title
+  editForm.doc_number = policy.doc_number ?? ''
+  editForm.category = policy.category ?? ''
+  editForm.source_url = policy.source_url ?? ''
+  editForm.issue_date = policy.issue_date ?? ''
+  editForm.effective_date = policy.effective_date ?? ''
+  editForm.status = policy.status
+  editForm.applicable_grades = [...policy.applicable_grades]
+  editForm.applicable_student_types = [...policy.applicable_student_types]
+  editError.value = ''
+  editVisible.value = true
+}
+
+function sameStringSet(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) {
+    return false
+  }
+  const normalizedLeft = [...left].sort()
+  const normalizedRight = [...right].sort()
+  return normalizedLeft.every((value, index) => value === normalizedRight[index])
+}
+
+function buildPolicyPatch(): PolicyUpdateRequest {
+  const target = editTarget.value
+  if (!target) {
+    return {}
+  }
+  const patch: PolicyUpdateRequest = {}
+  const title = editForm.title.trim()
+  const docNumber = editForm.doc_number.trim()
+  const category = editForm.category.trim()
+  const sourceUrl = editForm.source_url.trim()
+
+  if (title && title !== target.title) {
+    patch.title = title
+  }
+  if ((docNumber || null) !== target.doc_number) {
+    patch.doc_number = docNumber || null
+  }
+  if ((category || null) !== target.category) {
+    patch.category = category || null
+  }
+  if ((sourceUrl || null) !== target.source_url) {
+    patch.source_url = sourceUrl || null
+  }
+  if (editForm.issue_date !== (target.issue_date ?? '')) {
+    patch.issue_date = editForm.issue_date || null
+  }
+  if (editForm.effective_date !== (target.effective_date ?? '')) {
+    patch.effective_date = editForm.effective_date || null
+  }
+  if (editForm.status !== target.status) {
+    patch.status = editForm.status
+  }
+  if (!sameStringSet(editForm.applicable_grades, target.applicable_grades)) {
+    patch.applicable_grades = [...editForm.applicable_grades]
+  }
+  if (
+    !sameStringSet(
+      editForm.applicable_student_types,
+      target.applicable_student_types,
+    )
+  ) {
+    patch.applicable_student_types = [...editForm.applicable_student_types]
+  }
+  return patch
+}
+
+async function saveEdit(): Promise<void> {
+  if (!editTarget.value) {
+    return
+  }
+  if (!editForm.title.trim()) {
+    editError.value = '政策标题不能为空'
+    return
+  }
+  const patch = buildPolicyPatch()
+  if (!Object.keys(patch).length) {
+    ElMessage.info('没有需要保存的字段变化')
+    return
+  }
+  editSaving.value = true
+  editError.value = ''
+  try {
+    const response = await patchPolicy(editTarget.value.id, patch)
+    ElMessage.success(`${response.message} · 共 ${response.chunk_count} 条片段`)
+    editVisible.value = false
+    emit('changed')
+    await loadPolicies()
+  } catch (error) {
+    editError.value = errorMessage(error, '政策元数据保存失败')
+  } finally {
+    editSaving.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="document-admin">
+    <div class="upload-grid">
+      <section class="upload-panel surface">
+        <div class="panel-heading">
+          <h2>上传或替换政策</h2>
+          <span class="panel-kicker">PDF / DOCX / HTML / TXT</span>
+        </div>
+
+        <div class="panel-body">
+          <label class="file-drop">
+            <input
+              ref="fileInput"
+              type="file"
+              accept=".pdf,.docx,.html,.htm,.txt"
+              @change="handleFileChange"
+            />
+            <span class="file-mark" aria-hidden="true">文</span>
+            <span class="file-copy">
+              <strong>{{ selectedFile ? selectedFile.name : '选择政策原始文件' }}</strong>
+              <small>
+                {{
+                  selectedFile
+                    ? `${selectedFileSize} · 上传后将重新解析与切分`
+                    : '单个文件不超过 20MB，重复文件按内容哈希或文号替换'
+                }}
+              </small>
+            </span>
+            <span class="file-action">{{ selectedFile ? '重新选择' : '浏览文件' }}</span>
+          </label>
+
+          <div class="form-grid">
+            <label class="form-field">
+              <span>政策标题</span>
+              <input v-model="uploadForm.title" type="text" placeholder="留空则从正文提取" />
+            </label>
+            <label class="form-field">
+              <span>发文文号</span>
+              <input v-model="uploadForm.doc_number" type="text" placeholder="如 浙财大〔2025〕6号" />
+            </label>
+            <label class="form-field">
+              <span>来源站点</span>
+              <select v-model="uploadForm.source_portal">
+                <option
+                  v-for="option in sourceOptions"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>分类</span>
+              <input v-model="uploadForm.category" type="text" placeholder="如 学生资助" />
+            </label>
+            <label class="form-field is-wide">
+              <span>官方原文链接</span>
+              <input v-model="uploadForm.source_url" type="url" placeholder="https://..." />
+            </label>
+            <label class="form-field">
+              <span>发文日期</span>
+              <input v-model="uploadForm.issue_date" type="date" />
+            </label>
+            <label class="form-field">
+              <span>生效日期</span>
+              <input v-model="uploadForm.effective_date" type="date" />
+            </label>
+            <label class="form-field">
+              <span>效力状态</span>
+              <select v-model="uploadForm.status">
+                <option
+                  v-for="option in uploadStatusOptions"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+              <small class="form-hint">留空时由系统根据文号与落款日期自动判定</small>
+            </label>
+            <label class="form-field is-wide">
+              <span>适用年级</span>
+              <el-select
+                v-model="uploadForm.applicable_grades"
+                multiple
+                filterable
+                allow-create
+                default-first-option
+                placeholder="留空则自动识别；all 表示全部年级"
+              >
+                <el-option
+                  v-for="grade in gradeChoices"
+                  :key="grade"
+                  :label="grade === 'all' ? '全部年级' : `${grade}级`"
+                  :value="grade"
+                />
+              </el-select>
+            </label>
+            <label class="form-field is-wide">
+              <span>适用学生类别</span>
+              <el-select
+                v-model="uploadForm.applicable_student_types"
+                multiple
+                filterable
+                allow-create
+                default-first-option
+                placeholder="留空则默认为本科生"
+              >
+                <el-option
+                  v-for="studentType in typeChoices"
+                  :key="studentType"
+                  :label="studentType"
+                  :value="studentType"
+                />
+              </el-select>
+            </label>
+          </div>
+
+          <p v-if="uploadError" class="form-error">{{ uploadError }}</p>
+
+          <div class="form-actions">
+            <el-button @click="resetUploadForm">清空表单</el-button>
+            <el-button
+              type="primary"
+              :loading="uploadLoading"
+              :disabled="!selectedFile"
+              @click="submitUpload"
+            >
+              上传并解析
+            </el-button>
+          </div>
+        </div>
+      </section>
+
+      <section class="preview-panel surface">
+        <div class="panel-heading">
+          <h2>解析预览</h2>
+          <span class="panel-kicker">
+            {{ uploadResult ? `${uploadResult.chunk_count} 条片段` : '等待上传' }}
+          </span>
+        </div>
+
+        <div v-if="!uploadResult" class="preview-empty">
+          <span class="preview-mark" aria-hidden="true">析</span>
+          <strong>解析结果将在这里展示</strong>
+          <p>
+            系统按“章—节—条”切分，保留条款号、章节标题与原文链接；缺失文号或落款日期会标记为待核验。
+          </p>
+        </div>
+
+        <div v-else class="preview-body">
+          <div class="preview-head">
+            <div>
+              <span class="status-tag" :class="statusToneClass(uploadResult.status)">
+                {{ POLICY_STATUS_LABELS[uploadResult.status] }}
+              </span>
+              <h3>{{ uploadResult.document.title }}</h3>
+              <p>
+                {{ uploadResult.document.doc_number ?? '未标注文号' }} ·
+                {{ uploadResult.created ? '新建文档' : '替换已有文档' }}
+              </p>
+            </div>
+            <span class="preview-count">{{ uploadResult.chunk_count }} 条</span>
+          </div>
+
+          <ul v-if="uploadResult.review_reasons.length" class="review-list">
+            <li v-for="reason in uploadResult.review_reasons" :key="reason">{{ reason }}</li>
+          </ul>
+          <ul v-if="uploadResult.warnings.length" class="warning-list">
+            <li v-for="warning in uploadResult.warnings" :key="warning">{{ warning }}</li>
+          </ul>
+
+          <div class="preview-chunks">
+            <article
+              v-for="chunk in uploadResult.preview"
+              :key="`${chunk.chunk_index}-${chunk.clause_number}`"
+              class="preview-chunk"
+            >
+              <span class="chunk-no">{{ chunk.clause_number ?? '未编号' }}</span>
+              <div>
+                <h4 v-if="chunk.section_title">{{ chunk.section_title }}</h4>
+                <p>{{ chunk.content }}</p>
+                <small>{{ chunk.token_count }} tokens</small>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="policy-admin surface">
+      <div class="panel-heading">
+        <h2>政策元数据管理</h2>
+        <span class="panel-kicker">共 {{ listResult.total }} 份</span>
+      </div>
+
+      <div class="list-toolbar">
+        <el-select
+          v-model="listFilters.status"
+          class="status-select"
+          placeholder="全部效力"
+          @change="applyListFilters"
+        >
+          <el-option label="全部效力" value="" />
+          <el-option
+            v-for="option in editStatusOptions"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+        <el-input
+          v-model="listFilters.keyword"
+          class="keyword-input"
+          clearable
+          placeholder="标题、文号或分类"
+          @keydown.enter="applyListFilters"
+        />
+        <el-button size="small" @click="applyListFilters">检索</el-button>
+        <el-button size="small" @click="resetListFilters">重置</el-button>
+      </div>
+
+      <div v-if="listLoading" class="list-loading">
+        <span v-for="index in 4" :key="index" class="skeleton-line"></span>
+      </div>
+      <p v-else-if="listError" class="list-error">{{ listError }}</p>
+      <div v-else-if="!listResult.items.length" class="empty">
+        <div>
+          <div class="empty-mark" aria-hidden="true">档</div>
+          <strong>没有匹配的政策</strong>
+          <p>调整筛选条件或先上传政策文件。</p>
+        </div>
+      </div>
+
+      <div v-else class="policy-table">
+        <article
+          v-for="policy in listResult.items"
+          :key="policy.id"
+          class="policy-row"
+        >
+          <div class="policy-main">
+            <div class="policy-title-row">
+              <span class="status-tag" :class="statusToneClass(policy.status)">
+                {{ POLICY_STATUS_LABELS[policy.status] }}
+              </span>
+              <strong>{{ policy.title }}</strong>
+            </div>
+            <p class="policy-number">{{ policy.doc_number ?? '未标注文号' }}</p>
+            <div class="policy-meta">
+              <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] }}</span>
+              <span>{{ policy.category ?? '未分类' }}</span>
+              <span>发文 {{ formatDate(policy.issue_date) }}</span>
+              <span>适用 {{ policy.applicable_grades.join('、') || '未标注' }}</span>
+              <span>{{ policy.applicable_student_types.join('、') || '未标注类别' }}</span>
+            </div>
+          </div>
+          <el-button size="small" @click="openEdit(policy)">编辑元数据</el-button>
+        </article>
+      </div>
+
+      <footer v-if="listResult.pages > 1" class="list-foot">
+        <button type="button" :disabled="listResult.page <= 1" @click="goToPage(listResult.page - 1)">
+          上一页
+        </button>
+        <button
+          v-for="page in pageNumbers"
+          :key="page"
+          type="button"
+          :class="{ active: page === listResult.page }"
+          @click="goToPage(page)"
+        >
+          {{ page }}
+        </button>
+        <button
+          type="button"
+          :disabled="listResult.page >= listResult.pages"
+          @click="goToPage(listResult.page + 1)"
+        >
+          下一页
+        </button>
+      </footer>
+    </section>
+
+    <el-dialog
+      v-model="editVisible"
+      title="编辑政策元数据"
+      width="min(680px, 94vw)"
+      class="admin-dialog"
+      destroy-on-close
+    >
+      <div class="edit-form">
+        <label class="form-field is-wide">
+          <span>政策标题</span>
+          <input v-model="editForm.title" type="text" />
+        </label>
+        <label class="form-field">
+          <span>发文文号</span>
+          <input v-model="editForm.doc_number" type="text" placeholder="留空表示未标注" />
+        </label>
+        <label class="form-field">
+          <span>分类</span>
+          <input v-model="editForm.category" type="text" />
+        </label>
+        <label class="form-field is-wide">
+          <span>官方原文链接</span>
+          <input v-model="editForm.source_url" type="url" />
+        </label>
+        <label class="form-field">
+          <span>发文日期</span>
+          <input v-model="editForm.issue_date" type="date" />
+        </label>
+        <label class="form-field">
+          <span>生效日期</span>
+          <input v-model="editForm.effective_date" type="date" />
+        </label>
+        <label class="form-field">
+          <span>效力状态</span>
+          <select v-model="editForm.status">
+            <option
+              v-for="option in editStatusOptions"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </option>
+          </select>
+        </label>
+        <label class="form-field is-wide">
+          <span>适用年级</span>
+          <el-select
+            v-model="editForm.applicable_grades"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+          >
+            <el-option
+              v-for="grade in gradeChoices"
+              :key="grade"
+              :label="grade === 'all' ? '全部年级' : `${grade}级`"
+              :value="grade"
+            />
+          </el-select>
+        </label>
+        <label class="form-field is-wide">
+          <span>适用学生类别</span>
+          <el-select
+            v-model="editForm.applicable_student_types"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+          >
+            <el-option
+              v-for="studentType in typeChoices"
+              :key="studentType"
+              :label="studentType"
+              :value="studentType"
+            />
+          </el-select>
+        </label>
+      </div>
+
+      <p v-if="editError" class="form-error">{{ editError }}</p>
+
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button @click="editVisible = false">取消</el-button>
+          <el-button type="primary" :loading="editSaving" @click="saveEdit">
+            保存修改
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.document-admin {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.upload-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.upload-panel,
+.preview-panel,
+.policy-admin {
+  overflow: hidden;
+}
+
+.panel-heading > h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.panel-body {
+  padding: 16px;
+}
+
+.file-drop {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px;
+  background: rgba(25, 36, 31, 0.025);
+  border: 1px dashed var(--line-strong);
+  cursor: pointer;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.file-drop:hover {
+  background: rgba(159, 49, 40, 0.03);
+  border-color: var(--cinnabar-soft);
+}
+
+.file-drop input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.file-mark {
+  display: grid;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  color: var(--cinnabar);
+  border: 1px solid rgba(159, 49, 40, 0.25);
+  border-radius: 50%;
+  font-family: var(--font-display);
+  font-size: 14px;
+  place-items: center;
+}
+
+.file-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.file-copy strong {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-copy small {
+  color: var(--ink-faint);
+  font-size: 8px;
+  line-height: 1.6;
+}
+
+.file-action {
+  flex: 0 0 auto;
+  color: var(--cinnabar);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.form-grid,
+.edit-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.form-field.is-wide {
+  grid-column: 1 / -1;
+}
+
+.form-field > span {
+  color: var(--ink-faint);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+}
+
+.form-field input,
+.form-field select {
+  width: 100%;
+  height: 33px;
+  padding: 0 9px;
+  color: var(--ink);
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-size: 10px;
+  outline: none;
+}
+
+.form-field input:focus,
+.form-field select:focus {
+  border-color: var(--cinnabar);
+}
+
+.form-field input::placeholder {
+  color: #9a9d91;
+}
+
+.form-hint {
+  color: var(--ink-faint);
+  font-size: 8px;
+  line-height: 1.5;
+}
+
+.form-error {
+  padding: 8px 10px;
+  margin: 12px 0 0;
+  color: var(--cinnabar);
+  background: rgba(159, 49, 40, 0.04);
+  border-left: 2px solid var(--cinnabar);
+  font-size: 9px;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  padding-top: 13px;
+  margin-top: 13px;
+  border-top: 1px solid var(--line);
+}
+
+.preview-empty {
+  padding: 40px 26px;
+  text-align: center;
+}
+
+.preview-mark {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 13px;
+  color: var(--cinnabar);
+  border: 1px solid rgba(159, 49, 40, 0.24);
+  border-radius: 50%;
+  font-family: var(--font-display);
+  font-size: 20px;
+  place-items: center;
+}
+
+.preview-empty strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.preview-empty p {
+  max-width: 330px;
+  margin: 6px auto 0;
+  color: var(--ink-faint);
+  font-size: 9px;
+  line-height: 1.8;
+}
+
+.preview-body {
+  padding: 14px 16px 16px;
+}
+
+.preview-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.preview-head h3 {
+  margin: 6px 0 0;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.preview-head p {
+  margin: 3px 0 0;
+  color: var(--ink-faint);
+  font-size: 8px;
+}
+
+.preview-count {
+  flex: 0 0 auto;
+  color: var(--gold);
+  font-family: Georgia, serif;
+  font-size: 19px;
+}
+
+.review-list,
+.warning-list {
+  padding-left: 15px;
+  margin: 9px 0 0;
+  font-size: 9px;
+  line-height: 1.7;
+}
+
+.review-list {
+  color: #8a5a1c;
+}
+
+.warning-list {
+  color: var(--ink-faint);
+}
+
+.preview-chunks {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 320px;
+  padding-top: 10px;
+  overflow: auto;
+}
+
+.preview-chunk {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px;
+  background: rgba(25, 36, 31, 0.025);
+  border: 1px solid var(--line);
+}
+
+.chunk-no {
+  color: var(--cinnabar);
+  font-family: var(--font-display);
+  font-size: 9px;
+}
+
+.preview-chunk h4 {
+  margin: 0 0 2px;
+  color: var(--ink-faint);
+  font-size: 8px;
+}
+
+.preview-chunk p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 9px;
+  line-height: 1.65;
+}
+
+.preview-chunk small {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-faint);
+  font-size: 7px;
+}
+
+.list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.status-select {
+  width: 120px;
+}
+
+.keyword-input {
+  width: 210px;
+}
+
+.list-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 20px;
+}
+
+.list-error {
+  padding: 20px;
+  margin: 0;
+  color: var(--cinnabar);
+  font-size: 10px;
+}
+
+.policy-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.policy-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.policy-row:last-child {
+  border-bottom: 0;
+}
+
+.policy-main {
+  min-width: 0;
+}
+
+.policy-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.policy-title-row strong {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.policy-title-row .status-tag {
+  font-size: 8px;
+}
+
+.policy-number {
+  margin: 2px 0 0;
+  color: var(--ink-faint);
+  font-size: 8px;
+}
+
+.policy-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+  margin-top: 5px;
+  color: var(--ink-faint);
+  font-size: 8px;
+}
+
+.policy-meta span {
+  position: relative;
+}
+
+.policy-meta span + span::before {
+  margin-right: 9px;
+  content: '·';
+}
+
+.list-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.list-foot button {
+  min-width: 25px;
+  padding: 3px 7px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.list-foot button:hover:not(:disabled) {
+  border-color: var(--line);
+}
+
+.list-foot button.active {
+  color: var(--surface-strong);
+  background: var(--ink);
+}
+
+.list-foot button:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+:deep(.admin-dialog) {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+:deep(.admin-dialog .el-dialog__title) {
+  font-family: var(--font-display);
+  font-size: 18px;
+  color: var(--ink);
+}
+
+@media (max-width: 980px) {
+  .upload-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 620px) {
+  .form-grid,
+  .edit-form {
+    grid-template-columns: 1fr;
+  }
+
+  .policy-row {
+    flex-direction: column;
+  }
+
+  .list-toolbar {
+    align-items: stretch;
+  }
+
+  .status-select,
+  .keyword-input {
+    width: 100%;
+  }
+}
+</style>

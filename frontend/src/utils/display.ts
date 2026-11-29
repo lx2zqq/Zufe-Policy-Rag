@@ -1,0 +1,220 @@
+import type { AdminStatus, IssueTag, Rating } from '@/api/feedback'
+import type { NoticeSourcePortal, NoticeType } from '@/api/notices'
+import type { PolicySourcePortal, PolicyStatus, RelationType } from '@/api/policies'
+import type { CitationSourceType } from '@/api/qa'
+
+export const POLICY_STATUS_LABELS: Record<PolicyStatus, string> = {
+  effective: '现行有效',
+  repealed: '已废止',
+  pending_review: '待核验',
+}
+
+export const SOURCE_PORTAL_LABELS: Record<PolicySourcePortal, string> = {
+  open: '信息公开网',
+  xsgl: '学生处',
+  jwc: '教务处',
+}
+
+export const NOTICE_SOURCE_PORTAL_LABELS: Record<NoticeSourcePortal, string> = {
+  xsgl: '学生处',
+  jwc: '教务处',
+}
+
+export const NOTICE_TYPE_LABELS: Record<NoticeType, string> = {
+  notice: '通知公告',
+  guide: '办事指南',
+  calendar: '校历',
+}
+
+export const RELATION_TYPE_LABELS: Record<RelationType, string> = {
+  repeals: '废止',
+  amends: '修订',
+  supersedes: '替代',
+}
+
+export const CITATION_SOURCE_LABELS: Record<CitationSourceType, string> = {
+  正式政策: '正式政策',
+  时效通知: '时效通知',
+  办事指南: '办事指南',
+  校历: '校历',
+}
+
+export const ISSUE_TAG_LABELS: Record<IssueTag, string> = {
+  wrong_version: '版本错误',
+  missing_citation: '缺少引用',
+  outdated_notice: '通知过时',
+  hallucination: '内容编造',
+  other: '其他问题',
+}
+
+export const ADMIN_STATUS_LABELS: Record<AdminStatus, string> = {
+  pending: '待处理',
+  reviewed: '已核验',
+  resolved: '已解决',
+}
+
+export const RATING_LABELS: Record<Rating, string> = {
+  helpful: '有用',
+  unhelpful: '无用',
+}
+
+export const TOOL_LABELS: Record<string, string> = {
+  search_policy: '检索政策',
+  get_policy_clauses: '读取条款',
+  compare_policy_versions: '版本对比',
+  search_notices_and_calendar: '通知检索',
+  get_process_checklist: '流程清单',
+  ask_clarification: '发起追问',
+}
+
+export const STAGE_LABELS: Record<string, string> = {
+  prepare: '准备',
+  version: '版本解析',
+  retrieval: '混合检索',
+  generate: '生成回答',
+  agent_step: 'Agent 执行',
+  fallback_to_g2: '回退 G2',
+}
+
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+export function formatDate(value?: string | null): string {
+  if (!value) {
+    return '未标注'
+  }
+  if (DATE_ONLY_RE.test(value)) {
+    return value
+  }
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) {
+    return value
+  }
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(parsed)
+}
+
+export function formatDateTime(value?: string | null): string {
+  if (!value) {
+    return '未标注'
+  }
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) {
+    return value
+  }
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(parsed)
+}
+
+export function formatRelativeTime(value: string): string {
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) {
+    return value
+  }
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const target = parsed.getTime()
+  if (target >= startOfToday) {
+    return new Intl.DateTimeFormat('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(parsed)
+  }
+  if (target >= startOfToday - 86_400_000) {
+    return '昨天'
+  }
+  return formatDate(value)
+}
+
+export function dateGroupLabel(value: string): string {
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) {
+    return '更早'
+  }
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  if (parsed.getTime() >= startOfToday) {
+    return '今天'
+  }
+  if (parsed.getTime() >= startOfToday - 86_400_000) {
+    return '昨天'
+  }
+  return '更早'
+}
+
+export function formatLatency(ms?: number | null): string {
+  if (ms === null || ms === undefined) {
+    return '—'
+  }
+  if (ms < 1000) {
+    return `${ms} ms`
+  }
+  return `${(ms / 1000).toFixed(1)} s`
+}
+
+export function formatTokenCount(value?: number | null): string {
+  if (value === null || value === undefined) {
+    return '0'
+  }
+  return value.toLocaleString('zh-CN')
+}
+
+export function statusLabel(status: string): string {
+  if (status === 'active') {
+    return '有效'
+  }
+  if (status === 'expired') {
+    return '已过期'
+  }
+  return POLICY_STATUS_LABELS[status as PolicyStatus] ?? status
+}
+
+export function statusToneClass(status: string): string {
+  if (status === 'effective' || status === 'active') {
+    return 'is-active'
+  }
+  if (status === 'pending_review') {
+    return 'is-pending'
+  }
+  if (status === 'repealed') {
+    return 'is-repealed'
+  }
+  if (status === 'expired') {
+    return 'is-expired'
+  }
+  return 'is-neutral'
+}
+
+export function citationSourceClass(source: CitationSourceType): string {
+  const mapping: Record<CitationSourceType, string> = {
+    正式政策: 'is-policy',
+    时效通知: 'is-notice',
+    办事指南: 'is-guide',
+    校历: 'is-calendar',
+  }
+  return mapping[source]
+}
+
+export function isMissingField(value?: string | null): boolean {
+  return !value || value.includes('未在公开材料中找到')
+}
+
+export function truncate(value: string, length: number): string {
+  if (value.length <= length) {
+    return value
+  }
+  return `${value.slice(0, length)}…`
+}
+
+export function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback
+}

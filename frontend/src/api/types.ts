@@ -41,6 +41,14 @@ export interface ComponentHealth {
   detail: string
 }
 
+export interface Bm25Health {
+  status: HealthState | 'ready'
+  detail: string
+  policy_chunks?: number | null
+  notices?: number | null
+  rebuilt_at?: string | null
+}
+
 export interface HealthResponse {
   status: 'ok' | 'degraded'
   service: string
@@ -48,5 +56,16 @@ export interface HealthResponse {
   timestamp: string
   database: ComponentHealth
   pgvector: ComponentHealth
-  bm25: ComponentHealth
+  bm25: Bm25Health
+}
+
+export interface PageQuery {
+  page?: number
+  page_size?: number
+}
+
+export interface PaginatedResponse<T> extends Required<PageQuery> {
+  items: T[]
+  total: number
+  pages: number
 }

@@ -1,6 +1,8 @@
 import {
   ElAlert,
   ElButton,
+  ElDialog,
+  ElDrawer,
   ElDropdown,
   ElDropdownItem,
   ElDropdownMenu,
@@ -25,6 +27,8 @@ app.use(router)
 // 按需注册当前页面使用的 Element Plus 组件，避免整库进入首屏包。
 app.use(ElAlert)
 app.use(ElButton)
+app.use(ElDialog)
+app.use(ElDrawer)
 app.use(ElDropdown)
 app.use(ElDropdownItem)
 app.use(ElDropdownMenu)

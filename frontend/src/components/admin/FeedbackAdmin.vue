@@ -1,0 +1,486 @@
+<script setup lang="ts">
+import { ElMessage } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+
+import { listAdminFeedbacks, updateAdminFeedback } from '@/api/admin'
+import type { AdminFeedbackItem, AdminFeedbackUpdate } from '@/api/admin'
+import type { AdminStatus } from '@/api/feedback'
+import {
+  ADMIN_STATUS_LABELS,
+  ISSUE_TAG_LABELS,
+  RATING_LABELS,
+  errorMessage,
+  formatDateTime,
+} from '@/utils/display'
+
+const emit = defineEmits<{
+  changed: []
+}>()
+
+const statusOptions: Array<{ value: AdminStatus | ''; label: string }> = [
+  { value: '', label: '全部状态' },
+  { value: 'pending', label: ADMIN_STATUS_LABELS.pending },
+  { value: 'reviewed', label: ADMIN_STATUS_LABELS.reviewed },
+  { value: 'resolved', label: ADMIN_STATUS_LABELS.resolved },
+]
+
+const result = ref({
+  items: [] as AdminFeedbackItem[],
+  page: 1,
+  page_size: 10,
+  total: 0,
+  pages: 0,
+})
+const loading = ref(false)
+const loadError = ref('')
+const statusFilter = ref<AdminStatus | ''>('pending')
+const busyId = ref<number | null>(null)
+const notes = reactive<Record<number, string>>({})
+
+const pageNumbers = computed(() => {
+  const total = result.value.pages
+  if (!total) {
+    return []
+  }
+  const current = result.value.page
+  const start = Math.max(1, Math.min(current - 2, total - 4))
+  const end = Math.min(total, start + 4)
+  const pages: number[] = []
+  for (let page = start; page <= end; page += 1) {
+    pages.push(page)
+  }
+  return pages
+})
+
+onMounted(() => {
+  void loadFeedbacks()
+})
+
+async function loadFeedbacks(): Promise<void> {
+  loading.value = true
+  loadError.value = ''
+  try {
+    result.value = await listAdminFeedbacks({
+      page: result.value.page,
+      page_size: result.value.page_size,
+      admin_status: statusFilter.value || undefined,
+    })
+    for (const item of result.value.items) {
+      notes[item.id] = item.admin_note ?? ''
+    }
+  } catch (error) {
+    loadError.value = errorMessage(error, '反馈列表加载失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function applyStatusFilter(): void {
+  result.value.page = 1
+  void loadFeedbacks()
+}
+
+function goToPage(page: number): void {
+  if (page < 1 || page > result.value.pages || page === result.value.page) {
+    return
+  }
+  result.value.page = page
+  void loadFeedbacks()
+}
+
+function statusTone(status: AdminStatus): string {
+  if (status === 'resolved') {
+    return 'is-active'
+  }
+  if (status === 'reviewed') {
+    return 'is-notice'
+  }
+  return 'is-pending'
+}
+
+async function saveStatus(item: AdminFeedbackItem, status: AdminStatus): Promise<void> {
+  const payload: AdminFeedbackUpdate = { admin_status: status }
+  const note = (notes[item.id] ?? '').trim()
+  if (note !== (item.admin_note ?? '')) {
+    payload.admin_note = note || null
+  }
+  await submitUpdate(item, payload)
+}
+
+async function saveNote(item: AdminFeedbackItem): Promise<void> {
+  const note = (notes[item.id] ?? '').trim()
+  if (note === (item.admin_note ?? '')) {
+    ElMessage.info('管理员备注没有变化')
+    return
+  }
+  await submitUpdate(item, { admin_note: note || null })
+}
+
+async function submitUpdate(
+  item: AdminFeedbackItem,
+  payload: AdminFeedbackUpdate,
+): Promise<void> {
+  busyId.value = item.id
+  try {
+    const response = await updateAdminFeedback(item.id, payload)
+    replaceFeedback(response.feedback)
+    notes[response.feedback.id] = response.feedback.admin_note ?? ''
+    if (
+      statusFilter.value &&
+      response.feedback.admin_status !== statusFilter.value
+    ) {
+      result.value.items = result.value.items.filter(
+        (feedback) => feedback.id !== response.feedback.id,
+      )
+      result.value.total = Math.max(0, result.value.total - 1)
+    }
+    ElMessage.success(response.message)
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '反馈处理失败'))
+  } finally {
+    busyId.value = null
+  }
+}
+
+function replaceFeedback(feedback: AdminFeedbackItem): void {
+  result.value.items = result.value.items.map((item) =>
+    item.id === feedback.id ? feedback : item,
+  )
+}
+</script>
+
+<template>
+  <section class="feedback-admin surface">
+    <div class="panel-heading">
+      <h2>学生反馈审核</h2>
+      <span class="panel-kicker">共 {{ result.total }} 条</span>
+    </div>
+
+    <div class="list-toolbar">
+      <el-select v-model="statusFilter" class="status-select" @change="applyStatusFilter">
+        <el-option
+          v-for="option in statusOptions"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
+        />
+      </el-select>
+      <el-button size="small" @click="loadFeedbacks">刷新列表</el-button>
+    </div>
+
+    <div v-if="loading" class="list-loading">
+      <span v-for="index in 4" :key="index" class="skeleton-line"></span>
+    </div>
+
+    <p v-else-if="loadError" class="list-error">{{ loadError }}</p>
+
+    <div v-else-if="!result.items.length" class="empty">
+      <div>
+        <div class="empty-mark" aria-hidden="true">馈</div>
+        <strong>当前筛选下没有反馈</strong>
+        <p>学生提交“无用”反馈后，会进入这里等待核验。</p>
+      </div>
+    </div>
+
+    <div v-else class="feedback-list">
+      <article v-for="item in result.items" :key="item.id" class="feedback-card">
+        <header class="feedback-head">
+          <span class="rating-badge" :class="`is-${item.rating}`">
+            {{ RATING_LABELS[item.rating] }}
+          </span>
+          <span v-if="item.issue_tag" class="issue-badge">
+            {{ ISSUE_TAG_LABELS[item.issue_tag] }}
+          </span>
+          <span class="status-tag" :class="statusTone(item.admin_status)">
+            {{ ADMIN_STATUS_LABELS[item.admin_status] }}
+          </span>
+          <span class="feedback-time">
+            #{{ item.id }} · {{ formatDateTime(item.created_at) }}
+          </span>
+        </header>
+
+        <div class="question-block">
+          <span class="block-label">关联提问</span>
+          <p>{{ item.question ?? '问答记录已不可用' }}</p>
+        </div>
+
+        <div v-if="item.comment" class="comment-block">
+          <span class="block-label">学生备注</span>
+          <p>{{ item.comment }}</p>
+        </div>
+
+        <div class="note-row">
+          <el-input
+            v-model="notes[item.id]"
+            size="small"
+            maxlength="2000"
+            placeholder="管理员备注：说明核验结果或处理动作"
+          />
+          <el-button
+            size="small"
+            :loading="busyId === item.id"
+            :disabled="busyId !== null && busyId !== item.id"
+            @click="saveNote(item)"
+          >
+            保存备注
+          </el-button>
+        </div>
+
+        <footer class="feedback-actions">
+          <span class="meta-line">
+            用户 #{{ item.user_id ?? '匿名' }} · 问答记录 #{{ item.qa_record_id }}
+          </span>
+          <div class="action-buttons">
+            <el-button
+              size="small"
+              :loading="busyId === item.id"
+              :disabled="busyId !== null && busyId !== item.id"
+              @click="saveStatus(item, 'reviewed')"
+            >
+              标记已核验
+            </el-button>
+            <el-button
+              size="small"
+              type="primary"
+              :loading="busyId === item.id"
+              :disabled="busyId !== null && busyId !== item.id"
+              @click="saveStatus(item, 'resolved')"
+            >
+              标记已解决
+            </el-button>
+          </div>
+        </footer>
+      </article>
+    </div>
+
+    <footer v-if="result.pages > 1" class="list-foot">
+      <button type="button" :disabled="result.page <= 1" @click="goToPage(result.page - 1)">
+        上一页
+      </button>
+      <button
+        v-for="page in pageNumbers"
+        :key="page"
+        type="button"
+        :class="{ active: page === result.page }"
+        @click="goToPage(page)"
+      >
+        {{ page }}
+      </button>
+      <button
+        type="button"
+        :disabled="result.page >= result.pages"
+        @click="goToPage(result.page + 1)"
+      >
+        下一页
+      </button>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.feedback-admin {
+  overflow: hidden;
+}
+
+.panel-heading > h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.status-select {
+  width: 130px;
+}
+
+.list-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 20px;
+}
+
+.list-error {
+  padding: 20px;
+  margin: 0;
+  color: var(--cinnabar);
+  font-size: 10px;
+}
+
+.feedback-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.feedback-card {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.feedback-card:last-child {
+  border-bottom: 0;
+}
+
+.feedback-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rating-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-size: 8px;
+  font-weight: 600;
+}
+
+.rating-badge.is-unhelpful {
+  color: var(--cinnabar);
+  border-color: rgba(159, 49, 40, 0.26);
+}
+
+.rating-badge.is-helpful {
+  color: var(--moss);
+  border-color: rgba(81, 107, 89, 0.25);
+}
+
+.issue-badge {
+  padding: 1px 6px;
+  color: #8a5a1c;
+  background: rgba(170, 134, 82, 0.1);
+  border-radius: 2px;
+  font-size: 8px;
+}
+
+.feedback-head .status-tag {
+  font-size: 8px;
+}
+
+.feedback-time {
+  margin-left: auto;
+  color: var(--ink-faint);
+  font-family: Georgia, serif;
+  font-size: 8px;
+}
+
+.question-block,
+.comment-block {
+  padding: 9px 11px;
+  margin-top: 9px;
+  background: rgba(25, 36, 31, 0.025);
+  border-left: 2px solid var(--line-strong);
+}
+
+.comment-block {
+  background: rgba(159, 49, 40, 0.03);
+  border-left-color: var(--cinnabar-soft);
+}
+
+.block-label {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--ink-faint);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.question-block p,
+.comment-block p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+.note-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 9px;
+}
+
+.note-row :deep(.el-input) {
+  flex: 1;
+}
+
+.feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 9px;
+  margin-top: 9px;
+  border-top: 1px dashed var(--line);
+}
+
+.meta-line {
+  color: var(--ink-faint);
+  font-size: 8px;
+}
+
+.action-buttons {
+  display: flex;
+  gap: 5px;
+}
+
+.list-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.list-foot button {
+  min-width: 25px;
+  padding: 3px 7px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.list-foot button:hover:not(:disabled) {
+  border-color: var(--line);
+}
+
+.list-foot button.active {
+  color: var(--surface-strong);
+  background: var(--ink);
+}
+
+.list-foot button:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+@media (max-width: 620px) {
+  .note-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .feedback-actions {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+</style>

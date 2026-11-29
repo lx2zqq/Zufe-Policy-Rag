@@ -1,0 +1,244 @@
+import http from './http'
+import type { AdminStatus, IssueTag, Rating } from './feedback'
+import type { NoticeListItem, NoticeType } from './notices'
+import type {
+  PolicyListItem,
+  PolicyRelationLink,
+  PolicySourcePortal,
+  PolicyStatus,
+  RelationType,
+} from './policies'
+import type { Bm25Health, PageQuery, PaginatedResponse } from './types'
+
+export interface PolicyUploadMetadata {
+  title?: string | null
+  doc_number?: string | null
+  category?: string | null
+  source_portal: PolicySourcePortal
+  source_url?: string | null
+  issue_date?: string | null
+  effective_date?: string | null
+  status?: PolicyStatus | null
+  applicable_grades?: string[] | null
+  applicable_student_types?: string[] | null
+}
+
+export interface PolicyChunkPreview {
+  clause_number: string | null
+  section_title: string | null
+  content: string
+  token_count: number
+  chunk_index: number
+}
+
+export interface PolicyUploadResponse {
+  document: PolicyListItem
+  created: boolean
+  status: PolicyStatus
+  review_reasons: string[]
+  warnings: string[]
+  chunk_count: number
+  preview: PolicyChunkPreview[]
+}
+
+export interface PolicyUpdateRequest {
+  title?: string
+  doc_number?: string | null
+  category?: string | null
+  source_url?: string | null
+  attachment_url?: string | null
+  issue_date?: string | null
+  effective_date?: string | null
+  status?: PolicyStatus
+  applicable_grades?: string[]
+  applicable_student_types?: string[]
+}
+
+export interface PolicyMutationResponse {
+  document: PolicyListItem
+  chunk_count: number
+  message: string
+}
+
+export interface PolicyRelationRequest {
+  new_doc_id: number
+  old_doc_id: number
+  relation_type: RelationType
+  evidence_clause?: string | null
+}
+
+export interface PolicyRelationResponse {
+  relation: PolicyRelationLink
+  old_status: string
+  new_status: string
+  message: string
+}
+
+export interface IndexRebuildRequest {
+  batch_size?: number
+  force?: boolean
+}
+
+export interface IndexRebuildResponse {
+  embedded_policy_chunks: number
+  embedded_notices: number
+  skipped_empty: number
+  failed: number
+  prompt_tokens: number
+  elapsed_seconds: number
+  bm25: Bm25Health
+  errors: string[]
+}
+
+export interface NoticeRefreshRequest {
+  mode: 'smoke' | 'full'
+}
+
+export interface NoticeRefreshResponse {
+  mode: 'smoke' | 'full'
+  notices_new: number
+  notices_updated: number
+  notices_skipped: number
+  notices_failed: number
+  total_notices: number
+  elapsed_seconds: number
+  bm25: Bm25Health
+  log_tail: string | null
+}
+
+export interface NoticeUpdateRequest {
+  title?: string
+  notice_type?: NoticeType
+  publish_date?: string | null
+  content?: string | null
+  attachment_links?: string[]
+  is_expired?: boolean
+}
+
+export interface NoticeUpdateResponse {
+  notice: NoticeListItem
+  embedding_cleared: boolean
+  message: string
+}
+
+export interface AdminFeedbackItem {
+  id: number
+  qa_record_id: number
+  user_id: number | null
+  rating: Rating
+  issue_tag: IssueTag | null
+  comment: string | null
+  admin_status: AdminStatus
+  admin_note: string | null
+  created_at: string
+  question: string | null
+}
+
+export interface AdminFeedbackListQuery extends PageQuery {
+  admin_status?: AdminStatus
+}
+
+export type AdminFeedbackListResponse = PaginatedResponse<AdminFeedbackItem>
+
+export interface AdminFeedbackUpdate {
+  admin_status?: AdminStatus
+  admin_note?: string | null
+}
+
+export interface AdminFeedbackResponse {
+  feedback: AdminFeedbackItem
+  message: string
+}
+
+export interface HealthReportResponse {
+  generated_at: string
+  pending_review_documents: number
+  repealed_documents: number
+  expired_notices: number
+  missing_policy_embeddings: number
+  missing_notice_embeddings: number
+  pending_feedbacks: number
+  total_policy_chunks: number
+  total_notices: number
+  bm25: Bm25Health
+  bm25_synced: boolean
+}
+
+export async function uploadPolicy(
+  file: File,
+  metadata: PolicyUploadMetadata,
+): Promise<PolicyUploadResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('metadata', JSON.stringify(metadata))
+  const { data } = await http.post<PolicyUploadResponse>('/admin/policies/upload', form, {
+    timeout: 120_000,
+  })
+  return data
+}
+
+export async function patchPolicy(
+  docId: number,
+  payload: PolicyUpdateRequest,
+): Promise<PolicyMutationResponse> {
+  const { data } = await http.patch<PolicyMutationResponse>(`/admin/policies/${docId}`, payload)
+  return data
+}
+
+export async function createPolicyRelation(
+  payload: PolicyRelationRequest,
+): Promise<PolicyRelationResponse> {
+  const { data } = await http.post<PolicyRelationResponse>('/admin/policy-relations', payload)
+  return data
+}
+
+export async function rebuildIndex(
+  payload: IndexRebuildRequest = {},
+): Promise<IndexRebuildResponse> {
+  const { data } = await http.post<IndexRebuildResponse>('/admin/index/rebuild', payload, {
+    timeout: 300_000,
+  })
+  return data
+}
+
+export async function refreshNotices(
+  payload: NoticeRefreshRequest = { mode: 'smoke' },
+): Promise<NoticeRefreshResponse> {
+  const { data } = await http.post<NoticeRefreshResponse>('/admin/notices/refresh', payload, {
+    timeout: 300_000,
+  })
+  return data
+}
+
+export async function patchNotice(
+  noticeId: number,
+  payload: NoticeUpdateRequest,
+): Promise<NoticeUpdateResponse> {
+  const { data } = await http.patch<NoticeUpdateResponse>(`/admin/notices/${noticeId}`, payload)
+  return data
+}
+
+export async function listAdminFeedbacks(
+  query: AdminFeedbackListQuery = {},
+): Promise<AdminFeedbackListResponse> {
+  const { data } = await http.get<AdminFeedbackListResponse>('/admin/feedbacks', {
+    params: query,
+  })
+  return data
+}
+
+export async function updateAdminFeedback(
+  feedbackId: number,
+  payload: AdminFeedbackUpdate,
+): Promise<AdminFeedbackResponse> {
+  const { data } = await http.patch<AdminFeedbackResponse>(
+    `/admin/feedbacks/${feedbackId}`,
+    payload,
+  )
+  return data
+}
+
+export async function fetchHealthReport(): Promise<HealthReportResponse> {
+  const { data } = await http.get<HealthReportResponse>('/admin/health-report')
+  return data
+}
