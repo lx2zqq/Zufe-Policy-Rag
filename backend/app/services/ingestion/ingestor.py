@@ -1,0 +1,722 @@
+"""政策、通知与流程清单的幂等入库服务。"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.services.ingestion.chunker import chunk_document
+from app.services.ingestion.manifest_io import read_manifest
+from app.services.ingestion.metadata_extractor import (
+    extract_metadata,
+    normalize_doc_number,
+    normalize_title,
+    parse_date_value,
+)
+from app.services.ingestion.parser import parse_file, sha256_text
+from app.services.ingestion.process_defaults import (
+    DEFAULT_PROCESS_CHECKLISTS,
+    normalize_checklist_fields,
+)
+from app.services.ingestion.relation_extractor import extract_relations
+from app.services.ingestion.types import (
+    DocumentStatus,
+    IngestionStats,
+    ParsedDocument,
+)
+
+logger = logging.getLogger(__name__)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[4]
+ALLOWED_PORTALS = {"open", "xsgl", "jwc"}
+PORTAL_BY_HOST = {
+    "open.zufe.edu.cn": "open",
+    "xsgl.zufe.edu.cn": "xsgl",
+    "jwc.zufe.edu.cn": "jwc",
+}
+VALID_STATUSES = {"effective", "repealed", "pending_review"}
+REVIEW_DOWNLOAD_STATUSES = {"failed", "error", "blocked", "auth_required", "skipped"}
+DEFAULT_MISSING = "未在公开材料中找到"
+
+
+@dataclass(slots=True)
+class _ResolvedPolicy:
+    source_url: str
+    source_portal: str
+    title: str
+    doc_number: str | None
+    issue_date: date | None
+    effective_date: date | None
+    applicable_grades: list[str]
+    applicable_student_types: list[str]
+    status: DocumentStatus
+    raw_text: str | None
+    content_hash: str
+    review_reasons: list[str]
+
+
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    stripped = str(value).strip()
+    return stripped or None
+
+
+def _list_of_text(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def _portal_from_url(source_url: str | None) -> str | None:
+    if not source_url:
+        return None
+    host = (urlparse(source_url).hostname or "").lower()
+    return PORTAL_BY_HOST.get(host)
+
+
+def _resolve_source_portal(item: dict[str, Any]) -> str | None:
+    declared = _text(item.get("source_portal"))
+    if declared in ALLOWED_PORTALS:
+        return declared
+    return _portal_from_url(_text(item.get("source_url")))
+
+
+def _resolve_file_path(
+    item: dict[str, Any],
+    manifest_path: Path,
+    project_root: Path,
+) -> Path | None:
+    raw_path = _text(item.get("file_path"))
+    if not raw_path:
+        return None
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        return candidate
+    project_candidate = project_root / candidate
+    if project_candidate.exists():
+        return project_candidate
+    return manifest_path.parent / candidate
+
+
+def _parse_datetime_value(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    text = str(value).strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _datetime_equal(left: datetime | None, right: datetime | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    if left.tzinfo is None:
+        left = left.replace(tzinfo=UTC)
+    if right.tzinfo is None:
+        right = right.replace(tzinfo=UTC)
+    return left == right
+
+
+def _fallback_title(item: dict[str, Any], source_url: str, file_path: Path | None) -> str:
+    if file_path and file_path.stem:
+        return file_path.stem
+    path = urlparse(source_url).path.rstrip("/")
+    return Path(path).stem or "未命名政策文档"
+
+
+def _merge_reason(reasons: list[str], reason: str) -> None:
+    if reason and reason not in reasons:
+        reasons.append(reason)
+
+
+def _apply_manifest_overrides(
+    item: dict[str, Any],
+    metadata: Any,
+    title_fallback: str,
+) -> tuple[str, str | None, date | None, date | None, list[str], list[str]]:
+    title = _text(item.get("title")) or metadata.title or title_fallback
+    doc_number_value = _text(item.get("doc_number")) or metadata.doc_number
+    doc_number = normalize_doc_number(doc_number_value) if doc_number_value else None
+    issue_raw = item.get("issue_date")
+    issue_date = parse_date_value(issue_raw) if issue_raw not in (None, "") else metadata.issue_date
+    effective_raw = item.get("effective_date")
+    effective_date = (
+        parse_date_value(effective_raw)
+        if effective_raw not in (None, "")
+        else metadata.effective_date
+    )
+    grades_override = _list_of_text(item.get("applicable_grades"))
+    grades = grades_override or metadata.applicable_grades or ["all"]
+    type_override = _list_of_text(item.get("applicable_student_types"))
+    student_types = type_override or metadata.applicable_student_types or ["本科生"]
+    return title, doc_number, issue_date, effective_date, grades, student_types
+
+
+def _determine_status(
+    item: dict[str, Any],
+    parsed: ParsedDocument,
+    title: str | None,
+    doc_number: str | None,
+    issue_date: date | None,
+    reasons: list[str],
+) -> DocumentStatus:
+    if not title:
+        _merge_reason(reasons, "缺少标题")
+    if not doc_number:
+        _merge_reason(reasons, "缺少发文文号")
+    if not issue_date:
+        _merge_reason(reasons, "缺少正文落款/发文日期")
+    if not parsed.ok:
+        _merge_reason(reasons, parsed.parse_error or "文件解析失败")
+    if _text(item.get("parse_error")):
+        _merge_reason(reasons, f"采集清单标记解析异常：{_text(item.get('parse_error'))}")
+    if item.get("review_required"):
+        _merge_reason(reasons, "采集清单标记为待人工核验")
+    for reason in _list_of_text(item.get("review_reasons")):
+        _merge_reason(reasons, reason)
+    if _text(item.get("download_status")) in REVIEW_DOWNLOAD_STATUSES:
+        _merge_reason(reasons, f"采集状态异常：{_text(item.get('download_status'))}")
+
+    override = _text(item.get("status")) or _text(item.get("status_override"))
+    if reasons:
+        return "pending_review"
+    if override in VALID_STATUSES:
+        return override  # type: ignore[return-value]
+    return "effective"
+
+
+async def _find_existing_policy(
+    session: AsyncSession,
+    *,
+    content_hash: str,
+    source_url: str,
+    doc_number: str | None,
+    title: str,
+) -> tuple[PolicyDocument | None, str | None]:
+    existing = await session.scalar(
+        select(PolicyDocument).where(PolicyDocument.content_hash == content_hash).limit(1)
+    )
+    if existing:
+        return existing, "content_hash"
+
+    existing = await session.scalar(
+        select(PolicyDocument).where(PolicyDocument.source_url == source_url).limit(1)
+    )
+    if existing:
+        return existing, "source_url"
+
+    if doc_number:
+        candidates = list(await session.scalars(select(PolicyDocument)))
+        for candidate in candidates:
+            if (
+                candidate.doc_number
+                and normalize_doc_number(candidate.doc_number) == doc_number
+                and normalize_title(candidate.title) == normalize_title(title)
+            ):
+                return candidate, "doc_identity"
+    return None, None
+
+
+def _policy_fields_changed(existing: PolicyDocument, desired: dict[str, Any]) -> bool:
+    for field, value in desired.items():
+        if getattr(existing, field) != value:
+            return True
+    return False
+
+
+async def _chunk_count(session: AsyncSession, document_id: int) -> int:
+    count = await session.scalar(
+        select(func.count(PolicyChunk.id)).where(PolicyChunk.document_id == document_id)
+    )
+    return int(count or 0)
+
+
+async def _update_chunk_status(session: AsyncSession, document_id: int, status: str) -> None:
+    chunks = list(await session.scalars(select(PolicyChunk).where(PolicyChunk.document_id == document_id)))
+    for chunk in chunks:
+        metadata = dict(chunk.metadata_json or {})
+        if metadata.get("status") != status:
+            metadata["status"] = status
+            chunk.metadata_json = metadata
+
+
+async def _write_chunks(
+    session: AsyncSession,
+    document: PolicyDocument,
+    chunks: list[Any],
+    stats: IngestionStats,
+) -> None:
+    await session.execute(delete(PolicyChunk).where(PolicyChunk.document_id == document.id))
+    for chunk in chunks:
+        session.add(
+            PolicyChunk(
+                document_id=document.id,
+                clause_number=chunk.clause_number,
+                section_title=chunk.section_title,
+                content=chunk.content,
+                token_count=chunk.token_count,
+                chunk_index=chunk.chunk_index,
+                embedding=None,
+                metadata_json=chunk.metadata_json,
+            )
+        )
+        stats.chunks_written += 1
+
+
+async def _upsert_policy_item(
+    session: AsyncSession,
+    item: dict[str, Any],
+    manifest_path: Path,
+    project_root: Path,
+    stats: IngestionStats,
+    observed_dates: dict[int, date],
+) -> None:
+    source_url = _text(item.get("source_url"))
+    source_portal = _resolve_source_portal(item)
+    if not source_url or not source_portal:
+        stats.policies_failed += 1
+        stats.failures.append(f"政策条目缺少合法 source_url/source_portal：{item.get('title') or '未命名'}")
+        return
+
+    file_path = _resolve_file_path(item, manifest_path, project_root)
+    parsed = (
+        parse_file(
+            file_path,
+            content_type=_text(item.get("content_type")),
+            source_url=source_url,
+        )
+        if file_path is not None
+        else ParsedDocument(parse_error="原始文件路径缺失或下载失败")
+    )
+
+    metadata = extract_metadata(
+        parsed.text if parsed.ok else "",
+        title_hint=_text(item.get("title")) or parsed.title,
+    )
+    title_fallback = _fallback_title(item, source_url, file_path)
+    title, doc_number, issue_date, effective_date, grades, student_types = (
+        _apply_manifest_overrides(item, metadata, title_fallback)
+    )
+
+    reasons: list[str] = []
+    status = _determine_status(item, parsed, title, doc_number, issue_date, reasons)
+
+    if parsed.ok:
+        content_hash = parsed.content_hash
+        raw_text: str | None = parsed.text
+    else:
+        raw_text = None
+        content_hash = sha256_text(
+            "|".join(
+                [
+                    "INGEST_ERROR",
+                    source_url,
+                    title,
+                    _text(item.get("parse_error")) or parsed.parse_error or "未知错误",
+                    str(file_path or ""),
+                ]
+            )
+        )
+
+    existing, matched_by = await _find_existing_policy(
+        session,
+        content_hash=content_hash,
+        source_url=source_url,
+        doc_number=doc_number,
+        title=title,
+    )
+
+    if existing is not None:
+        if existing.status == "repealed" and status != "repealed":
+            status = "repealed"
+        if matched_by != "source_url" and existing.source_url:
+            source_url = existing.source_url
+        if not parsed.ok and existing.raw_text:
+            raw_text = existing.raw_text
+            content_hash = existing.content_hash
+
+    chunks = (
+        chunk_document(
+            parsed.text,
+            doc_number=doc_number,
+            source_portal=source_portal,
+            status=status,
+            applicable_grades=grades,
+            source_url=source_url,
+        )
+        if parsed.ok
+        else []
+    )
+    if parsed.ok and not chunks:
+        _merge_reason(reasons, "未生成任何条款片段")
+        status = "pending_review"
+
+    desired = {
+        "title": title,
+        "doc_number": doc_number,
+        "source_portal": source_portal,
+        "category": _text(item.get("category")),
+        "source_url": source_url,
+        "attachment_url": _text(item.get("attachment_url")),
+        "issue_date": issue_date,
+        "effective_date": effective_date,
+        "status": status,
+        "applicable_grades": grades,
+        "applicable_student_types": student_types,
+        "raw_text": raw_text,
+        "content_hash": content_hash,
+    }
+
+    listing_date = parse_date_value(item.get("listing_date"))
+    if existing is None:
+        document = PolicyDocument(**desired)
+        session.add(document)
+        await session.flush()
+        if listing_date is not None:
+            observed_dates[document.id] = listing_date
+        if chunks:
+            await _write_chunks(session, document, chunks, stats)
+        stats.policies_new += 1
+        return
+
+    if listing_date is not None:
+        observed_dates[existing.id] = listing_date
+    existing_chunks = await _chunk_count(session, existing.id)
+    changed = _policy_fields_changed(existing, desired)
+    if parsed.ok and chunks and existing_chunks == 0:
+        changed = True
+    if not changed:
+        stats.policies_skipped += 1
+        return
+
+    for field, value in desired.items():
+        setattr(existing, field, value)
+    await session.flush()
+
+    if parsed.ok:
+        await _write_chunks(session, existing, chunks, stats)
+    else:
+        await _update_chunk_status(session, existing.id, status)
+    stats.policies_updated += 1
+
+
+async def _upsert_notice_item(
+    session: AsyncSession,
+    item: dict[str, Any],
+    manifest_path: Path,
+    project_root: Path,
+    stats: IngestionStats,
+) -> None:
+    source_url = _text(item.get("source_url"))
+    source_portal = _text(item.get("source_portal"))
+    notice_type = _text(item.get("notice_type"))
+    title = _text(item.get("title"))
+    if not source_url or not title or source_portal not in {"xsgl", "jwc"}:
+        stats.notices_failed += 1
+        stats.failures.append(f"通知条目字段不完整：{title or '未命名'}")
+        return
+    if notice_type not in {"notice", "guide", "calendar"}:
+        stats.notices_failed += 1
+        stats.failures.append(f"通知类型非法：{title}（{notice_type or '空'}）")
+        return
+
+    content = _text(item.get("content"))
+    file_path = _resolve_file_path(item, manifest_path, project_root)
+    if not content and file_path:
+        parsed = parse_file(file_path, source_url=source_url)
+        content = parsed.text if parsed.ok else None
+    attachment_links = _list_of_text(item.get("attachment_links"))
+    fetched_at = _parse_datetime_value(item.get("fetched_at"))
+    if fetched_at is None:
+        fetched_at = datetime.now(UTC)
+        stats.failures.append(f"通知缺少 fetched_at，已使用入库时间：{title}")
+    publish_date = parse_date_value(item.get("publish_date"))
+    is_expired = bool(item.get("is_expired", False))
+
+    existing = await session.scalar(
+        select(NoticeSnapshot).where(NoticeSnapshot.source_url == source_url).limit(1)
+    )
+    if existing is None:
+        session.add(
+            NoticeSnapshot(
+                title=title,
+                source_portal=source_portal,
+                notice_type=notice_type,
+                source_url=source_url,
+                publish_date=publish_date,
+                fetched_at=fetched_at,
+                content=content,
+                attachment_links=attachment_links,
+                is_expired=is_expired,
+                embedding=None,
+            )
+        )
+        stats.notices_new += 1
+        return
+
+    changed = any(
+        [
+            existing.title != title,
+            existing.source_portal != source_portal,
+            existing.notice_type != notice_type,
+            existing.publish_date != publish_date,
+            not _datetime_equal(existing.fetched_at, fetched_at),
+            existing.content != content,
+            list(existing.attachment_links or []) != attachment_links,
+            bool(existing.is_expired) != is_expired,
+        ]
+    )
+    if not changed:
+        stats.notices_skipped += 1
+        return
+
+    existing.title = title
+    existing.source_portal = source_portal
+    existing.notice_type = notice_type
+    existing.publish_date = publish_date
+    existing.fetched_at = fetched_at
+    existing.content = content
+    existing.attachment_links = attachment_links
+    existing.is_expired = is_expired
+    stats.notices_updated += 1
+
+
+async def _sync_default_checklists(session: AsyncSession, stats: IngestionStats) -> None:
+    for item in DEFAULT_PROCESS_CHECKLISTS:
+        process_name = item["process_name"]
+        existing = await session.scalar(
+            select(ProcessChecklist).where(ProcessChecklist.process_name == process_name)
+        )
+        if existing is not None:
+            stats.checklists_skipped += 1
+            continue
+        session.add(
+            ProcessChecklist(
+                process_name=process_name,
+                category=item.get("category"),
+                steps_json=normalize_checklist_fields(item.get("steps_json")),
+                source_doc_ids=[],
+                source_notice_ids=[],
+            )
+        )
+        stats.checklists_created += 1
+
+
+def _document_date_hint(
+    document: PolicyDocument,
+    observed_dates: dict[int, date],
+) -> date | None:
+    return document.issue_date or document.effective_date or observed_dates.get(document.id)
+
+
+def _resolve_relation_target(
+    *,
+    current: PolicyDocument,
+    old_title: str | None,
+    old_doc_number: str | None,
+    by_number: dict[str, list[PolicyDocument]],
+    by_title: dict[str, list[PolicyDocument]],
+    observed_dates: dict[int, date],
+) -> PolicyDocument | None:
+    """优先按文号精确匹配；标题回退必须能证明候选版本更早且文号不冲突。"""
+
+    number_key = normalize_doc_number(old_doc_number) if old_doc_number else None
+    title_key = normalize_title(old_title) if old_title else None
+
+    if number_key:
+        candidates = list(by_number.get(number_key, []))
+        if title_key:
+            titled = [item for item in candidates if normalize_title(item.title) == title_key]
+            if titled:
+                candidates = titled
+        candidates = [item for item in candidates if item.id != current.id]
+        if candidates:
+            return max(
+                candidates,
+                key=lambda item: (_document_date_hint(item, observed_dates) or date.min, item.id),
+            )
+
+    if not title_key:
+        return None
+
+    candidates = [
+        item
+        for item in by_title.get(title_key, [])
+        if item.id != current.id
+    ]
+    if number_key:
+        # 同名不同版时，目标自身已有文号却不等于废止条款引用的文号，必须排除。
+        candidates = [
+            item
+            for item in candidates
+            if not item.doc_number or normalize_doc_number(item.doc_number) == number_key
+        ]
+
+    current_date = _document_date_hint(current, observed_dates)
+    if current_date is None:
+        return None
+
+    dated_candidates = [
+        item
+        for item in candidates
+        if (_document_date_hint(item, observed_dates) is not None)
+        and (_document_date_hint(item, observed_dates) or date.max) < current_date
+    ]
+    if not dated_candidates:
+        return None
+    return max(
+        dated_candidates,
+        key=lambda item: (_document_date_hint(item, observed_dates) or date.min, item.id),
+    )
+
+
+async def _process_relations(
+    session: AsyncSession,
+    stats: IngestionStats,
+    observed_dates: dict[int, date],
+) -> None:
+    documents = list(await session.scalars(select(PolicyDocument).order_by(PolicyDocument.id)))
+    by_number: dict[str, list[PolicyDocument]] = {}
+    by_title: dict[str, list[PolicyDocument]] = {}
+    for document in documents:
+        if document.doc_number:
+            by_number.setdefault(normalize_doc_number(document.doc_number), []).append(document)
+        by_title.setdefault(normalize_title(document.title), []).append(document)
+
+    repealed_ids: set[int] = set()
+    for document in documents:
+        if not document.raw_text:
+            continue
+        for candidate in extract_relations(document.raw_text):
+            target = _resolve_relation_target(
+                current=document,
+                old_title=candidate.old_title,
+                old_doc_number=candidate.old_doc_number,
+                by_number=by_number,
+                by_title=by_title,
+                observed_dates=observed_dates,
+            )
+            if target is None:
+                stats.relations_unresolved += 1
+                logger.info(
+                    "版本关系未匹配：%s -> %s/%s",
+                    document.title,
+                    candidate.old_doc_number,
+                    candidate.old_title,
+                )
+                continue
+
+            existing_relation = await session.scalar(
+                select(PolicyRelation.id)
+                .where(
+                    PolicyRelation.new_doc_id == document.id,
+                    PolicyRelation.old_doc_id == target.id,
+                    PolicyRelation.relation_type == candidate.relation_type,
+                )
+                .limit(1)
+            )
+            if existing_relation is not None:
+                stats.relations_existing += 1
+            else:
+                session.add(
+                    PolicyRelation(
+                        new_doc_id=document.id,
+                        old_doc_id=target.id,
+                        relation_type=candidate.relation_type,
+                        evidence_clause=candidate.evidence_clause,
+                    )
+                )
+                stats.relations_created += 1
+
+            if candidate.relation_type == "repeals" and target.status != "repealed":
+                target.status = "repealed"
+                repealed_ids.add(target.id)
+                stats.policies_marked_repealed += 1
+
+    if repealed_ids:
+        await session.flush()
+        for document_id in repealed_ids:
+            await _update_chunk_status(session, document_id, "repealed")
+
+
+async def _populate_totals(session: AsyncSession, stats: IngestionStats) -> None:
+    await session.flush()
+    status_rows = await session.execute(
+        select(PolicyDocument.status, func.count(PolicyDocument.id)).group_by(PolicyDocument.status)
+    )
+    status_counts = {status: 0 for status in ("effective", "repealed", "pending_review")}
+    status_counts.update({str(status): int(count) for status, count in status_rows.all()})
+    stats.status_counts = status_counts
+    stats.total_chunks = int(
+        await session.scalar(select(func.count(PolicyChunk.id))) or 0
+    )
+    stats.total_relations = int(
+        await session.scalar(select(func.count(PolicyRelation.id))) or 0
+    )
+    stats.total_notices = int(
+        await session.scalar(select(func.count(NoticeSnapshot.id))) or 0
+    )
+
+
+async def ingest_corpus(
+    session: AsyncSession,
+    *,
+    policies_manifest: Path | None = None,
+    notices_manifest: Path | None = None,
+    project_root: Path | None = None,
+) -> IngestionStats:
+    """读取核验清单并完成幂等入库；调用方负责最终 commit。"""
+
+    root = (project_root or PROJECT_ROOT).resolve()
+    stats = IngestionStats()
+    observed_dates: dict[int, date] = {}
+
+    if policies_manifest is not None:
+        manifest_path = Path(policies_manifest).resolve()
+        for item in read_manifest(manifest_path):
+            try:
+                async with session.begin_nested():
+                    await _upsert_policy_item(
+                        session,
+                        item,
+                        manifest_path,
+                        root,
+                        stats,
+                        observed_dates,
+                    )
+            except Exception as exc:
+                logger.exception("政策入库失败：%s", item.get("title"))
+                stats.policies_failed += 1
+                stats.failures.append(f"政策入库异常：{item.get('title') or '未命名'}（{exc}）")
+
+    if notices_manifest is not None:
+        manifest_path = Path(notices_manifest).resolve()
+        for item in read_manifest(manifest_path):
+            try:
+                async with session.begin_nested():
+                    await _upsert_notice_item(session, item, manifest_path, root, stats)
+            except Exception as exc:
+                logger.exception("通知入库失败：%s", item.get("title"))
+                stats.notices_failed += 1
+                stats.failures.append(f"通知入库异常：{item.get('title') or '未命名'}（{exc}）")
+
+    await _process_relations(session, stats, observed_dates)
+    await _sync_default_checklists(session, stats)
+    await _populate_totals(session, stats)
+    return stats

@@ -1,0 +1,499 @@
+"""Phase 2 离线测试：解析、切分、版本关系、幂等入库与通知隔离。"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import AsyncIterator
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest_asyncio
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.models.base import Base
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.services.ingestion.chunker import chunk_document
+from app.services.ingestion.ingestor import ingest_corpus
+from app.services.ingestion.manifest_io import write_manifest_csv, write_manifest_json
+from app.services.ingestion.metadata_extractor import (
+    extract_doc_number,
+    extract_metadata,
+    normalize_doc_number,
+)
+from app.services.ingestion.parser import parse_document, parse_file
+from app.services.ingestion.process_defaults import (
+    CHECKLIST_KEYS,
+    MISSING_VALUE,
+)
+from app.services.ingestion.relation_extractor import extract_relations
+
+FIXTURES = Path(__file__).parent / "fixtures" / "ingestion"
+TITLE = "浙江财经大学本科学生勤工助学管理办法"
+
+
+@pytest_asyncio.fixture
+async def ingestion_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    tables = [
+        PolicyDocument.__table__,
+        PolicyRelation.__table__,
+        PolicyChunk.__table__,
+        NoticeSnapshot.__table__,
+        ProcessChecklist.__table__,
+    ]
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all, tables=tables)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    yield factory
+    await engine.dispose()
+
+
+def _policy_item(path: Path, url: str, title: str = TITLE) -> dict[str, Any]:
+    return {
+        "title": title,
+        "source_portal": "xsgl",
+        "category": "学校规章",
+        "source_url": url,
+        "file_path": str(path),
+    }
+
+
+def _write_policies(tmp_path: Path, items: list[dict[str, Any]]) -> Path:
+    path = tmp_path / "policies_manifest.json"
+    write_manifest_json(path, items)
+    return path
+
+
+def test_html_cleaning_magic_validation_and_error_page() -> None:
+    parsed = parse_file(FIXTURES / "policy_2025.html")
+    assert parsed.ok
+    assert parsed.title == TITLE
+    assert parsed.content_hash == hashlib.sha256(parsed.text.encode("utf-8")).hexdigest()
+    assert "网站首页" not in parsed.text
+    assert "发布时间" not in parsed.text
+    assert "版权所有" not in parsed.text
+    assert "window.__page" not in parsed.text
+    assert "　" not in parsed.text
+
+    wrong_pdf = parse_document(b"not a real pdf", filename="broken.pdf")
+    assert not wrong_pdf.ok
+    assert "PDF 魔数校验失败" in (wrong_pdf.parse_error or "")
+
+    wrong_docx = parse_document(b"not a zip", filename="broken.docx")
+    assert not wrong_docx.ok
+    assert "DOCX 魔数校验失败" in (wrong_docx.parse_error or "")
+
+    error_page = parse_file(FIXTURES / "error_404.html")
+    assert not error_page.ok
+    assert "错误页" in (error_page.parse_error or "")
+
+
+def test_metadata_extraction_uses_body_not_webpage_date() -> None:
+    parsed = parse_file(FIXTURES / "policy_2025.html")
+    metadata = extract_metadata(parsed.text, title_hint=parsed.title)
+
+    assert metadata.title == TITLE
+    assert metadata.doc_number == "浙财大学〔2025〕9号"
+    assert metadata.issue_date == date(2025, 4, 1)
+    assert metadata.issue_date != date(2026, 11, 20)
+    assert metadata.effective_date == date(2025, 9, 1)
+    assert metadata.applicable_grades == ["2023+"]
+    assert metadata.applicable_student_types == ["本科生"]
+    assert metadata.status == "effective"
+    assert metadata.review_reasons == []
+
+
+def test_doc_number_formats_from_spec() -> None:
+    assert extract_doc_number("浙江财经大学文件\n浙财大〔2025〕300号\n正文") == "浙财大〔2025〕300号"
+    assert extract_doc_number("浙江财经大学\n浙财大办〔2021〕154号\n正文") == "浙财大办〔2021〕154号"
+
+
+async def test_missing_metadata_marks_pending_but_keeps_chunks(
+    ingestion_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    guide_file = FIXTURES / "fallback_guide.txt"
+    manifest = _write_policies(
+        tmp_path,
+        [
+            {
+                "title": "缓考办理说明",
+                "source_portal": "jwc",
+                "category": "学生专区",
+                "source_url": "https://jwc.zufe.edu.cn/info/1051/missing-meta.htm",
+                "file_path": str(guide_file),
+            }
+        ],
+    )
+
+    async with ingestion_db() as session:
+        stats = await ingest_corpus(session, policies_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+
+        assert stats.policies_new == 1
+        document = await session.scalar(select(PolicyDocument))
+        assert document is not None
+        assert document.status == "pending_review"
+        assert document.issue_date is None
+        assert int(await session.scalar(select(func.count(PolicyChunk.id))) or 0) > 0
+
+
+def test_relations_extract_repeal_chain_from_adjacent_versions() -> None:
+    html_2025 = parse_file(FIXTURES / "policy_2025.html")
+    html_2020 = parse_file(FIXTURES / "policy_2020.html")
+
+    relations_2025 = extract_relations(html_2025.text)
+    relations_2020 = extract_relations(html_2020.text)
+
+    assert any(
+        item.old_doc_number == normalize_doc_number("浙财大学〔2020〕6号")
+        and item.relation_type == "repeals"
+        and "同时废止" in item.evidence_clause
+        for item in relations_2025
+    )
+    assert any(
+        item.old_doc_number == normalize_doc_number("浙财大学[2017] 24号")
+        and item.relation_type == "repeals"
+        for item in relations_2020
+    )
+
+    reference_only = extract_relations(
+        "根据《高等学校勤工助学管理办法（2018年修订）》的通知（教财〔2018〕12号）精神，制定本办法。"
+    )
+    assert not reference_only
+
+
+def test_chapter_section_article_chunking() -> None:
+    parsed = parse_file(FIXTURES / "policy_2025.html")
+    chunks = chunk_document(
+        parsed.text,
+        doc_number="浙财大学〔2025〕9号",
+        source_portal="xsgl",
+        status="effective",
+        applicable_grades=["2023+"],
+        source_url="https://xsgl.zufe.edu.cn/example-2025.html",
+    )
+
+    assert len(chunks) == 6
+    assert [chunk.clause_number for chunk in chunks[:3]] == ["第一条", "第二条", "第三条"]
+    assert chunks[0].section_title and "第一章 总则" in chunks[0].section_title
+    assert chunks[2].section_title
+    assert "第二章 岗位设置与申请" in chunks[2].section_title
+    assert "第一节 岗位设置" in chunks[2].section_title
+    assert chunks[0].chunk_index == 0
+    assert [chunk.chunk_index for chunk in chunks] == list(range(len(chunks)))
+    assert all(chunk.token_count > 0 for chunk in chunks)
+    assert all(
+        chunk.metadata_json["doc_number"] == "浙财大学〔2025〕9号" for chunk in chunks
+    )
+    assert all(chunk.metadata_json["status"] == "effective" for chunk in chunks)
+    assert all(
+        chunk.metadata_json["source_url"] == "https://xsgl.zufe.edu.cn/example-2025.html"
+        for chunk in chunks
+    )
+
+
+def test_fallback_numbering_and_long_clause_overlap() -> None:
+    fallback_text = (FIXTURES / "fallback_guide.txt").read_text(encoding="utf-8")
+    fallback_chunks = chunk_document(fallback_text)
+    clause_numbers = {chunk.clause_number for chunk in fallback_chunks}
+
+    assert "一" in clause_numbers
+    assert "（一）" in clause_numbers
+    assert "1" in clause_numbers
+    assert any(
+        chunk.section_title and "申请条件" in chunk.section_title
+        for chunk in fallback_chunks
+    )
+
+    sentence = "这一条规定了申请条件、办理材料和审核程序，学院与学校应当依规办理并及时告知学生。"
+    long_text = "第十条　" + "".join(f"第{index}项{sentence}" for index in range(1, 25))
+    long_chunks = chunk_document(long_text)
+
+    assert len(long_chunks) > 1
+    assert all(chunk.clause_number == "第十条" for chunk in long_chunks)
+    assert long_chunks[0].content[-40:] in long_chunks[1].content
+
+
+async def test_version_chain_and_idempotent_reingest(
+    ingestion_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    items = [
+        _policy_item(
+            FIXTURES / "policy_2025.html",
+            "https://xsgl.zufe.edu.cn/Website/Home/Detail?test-2025",
+        ),
+        _policy_item(
+            FIXTURES / "policy_2020.html",
+            "https://xsgl.zufe.edu.cn/Website/Home/Detail?test-2020",
+        ),
+        _policy_item(
+            FIXTURES / "policy_2017.html",
+            "https://xsgl.zufe.edu.cn/Website/Home/Detail?test-2017",
+        ),
+    ]
+    manifest = _write_policies(tmp_path, items)
+
+    async with ingestion_db() as session:
+        stats = await ingest_corpus(session, policies_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+
+        assert stats.policies_new == 3
+        assert stats.relations_created == 2
+        assert stats.policies_marked_repealed == 2
+        assert stats.status_counts == {
+            "effective": 1,
+            "repealed": 2,
+            "pending_review": 0,
+        }
+
+        documents = list(
+            await session.scalars(select(PolicyDocument).order_by(PolicyDocument.id))
+        )
+        by_number = {
+            normalize_doc_number(document.doc_number or ""): document for document in documents
+        }
+        assert by_number["浙财大学〔2025〕9号"].status == "effective"
+        assert by_number["浙财大学〔2020〕6号"].status == "repealed"
+        assert by_number["浙财大学〔2020〕6号"].issue_date == date(2020, 9, 20)
+        assert by_number["浙财大学〔2017〕24号"].status == "repealed"
+
+        relations = list(await session.scalars(select(PolicyRelation)))
+        assert len(relations) == 2
+        assert all(relation.relation_type == "repeals" for relation in relations)
+        assert all("同时废止" in (relation.evidence_clause or "") for relation in relations)
+
+        old_2020 = by_number["浙财大学〔2020〕6号"]
+        old_chunks = list(
+            await session.scalars(
+                select(PolicyChunk).where(PolicyChunk.document_id == old_2020.id)
+            )
+        )
+        assert old_chunks
+        assert all(chunk.metadata_json["status"] == "repealed" for chunk in old_chunks)
+
+        counts_before = {
+            "documents": int(await session.scalar(select(func.count(PolicyDocument.id))) or 0),
+            "chunks": int(await session.scalar(select(func.count(PolicyChunk.id))) or 0),
+            "relations": int(await session.scalar(select(func.count(PolicyRelation.id))) or 0),
+        }
+
+        second_stats = await ingest_corpus(
+            session, policies_manifest=manifest, project_root=tmp_path
+        )
+        await session.commit()
+
+        assert second_stats.policies_new == 0
+        assert second_stats.policies_updated == 0
+        assert second_stats.policies_skipped == 3
+        assert second_stats.relations_created == 0
+        assert second_stats.relations_existing == 2
+        assert second_stats.policies_marked_repealed == 0
+        assert second_stats.status_counts == stats.status_counts
+
+        counts_after = {
+            "documents": int(await session.scalar(select(func.count(PolicyDocument.id))) or 0),
+            "chunks": int(await session.scalar(select(func.count(PolicyChunk.id))) or 0),
+            "relations": int(await session.scalar(select(func.count(PolicyRelation.id))) or 0),
+        }
+        assert counts_after == counts_before
+
+
+async def test_csv_manifest_is_supported(
+    ingestion_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    manifest = tmp_path / "policies_manifest.csv"
+    write_manifest_csv(
+        manifest,
+        [
+            _policy_item(
+                FIXTURES / "policy_2025.html",
+                "https://xsgl.zufe.edu.cn/Website/Home/Detail?test-csv",
+            )
+        ],
+    )
+
+    async with ingestion_db() as session:
+        first = await ingest_corpus(session, policies_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+        second = await ingest_corpus(session, policies_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+
+        assert first.policies_new == 1
+        assert second.policies_new == 0
+        assert second.policies_skipped == 1
+        assert int(await session.scalar(select(func.count(PolicyDocument.id))) or 0) == 1
+
+
+async def test_ambiguous_title_relation_requires_older_listing_date(
+    ingestion_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    old_html = tmp_path / "old.html"
+    old_html.write_text(
+        f"""<html><body><div class="article"><h1>{TITLE}</h1>
+        <p>第一条　原《{TITLE}》（浙财大学〔2017〕24号）同时废止。</p>
+        </div></body></html>""",
+        encoding="utf-8",
+    )
+    new_html = tmp_path / "new.html"
+    new_html.write_text(
+        f"""<html><body><div class="article"><h1>{TITLE}</h1>
+        <p>第一条　原《{TITLE}》（浙财大学〔2020〕6号）同时废止。</p>
+        </div></body></html>""",
+        encoding="utf-8",
+    )
+    items = [
+        {
+            "title": TITLE,
+            "source_portal": "xsgl",
+            "category": "学校规章",
+            "source_url": "https://xsgl.zufe.edu.cn/Website/Home/Detail?ambiguous-new",
+            "file_path": str(new_html),
+            "listing_date": "2025-04-17",
+        },
+        {
+            "title": TITLE,
+            "source_portal": "xsgl",
+            "category": "学校规章",
+            "source_url": "https://xsgl.zufe.edu.cn/Website/Home/Detail?ambiguous-old",
+            "file_path": str(old_html),
+            "listing_date": "2020-10-30",
+        },
+    ]
+    manifest = _write_policies(tmp_path, items)
+
+    async with ingestion_db() as session:
+        stats = await ingest_corpus(session, policies_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+
+        documents = {
+            document.source_url: document
+            for document in await session.scalars(select(PolicyDocument))
+        }
+        new_doc = documents["https://xsgl.zufe.edu.cn/Website/Home/Detail?ambiguous-new"]
+        old_doc = documents["https://xsgl.zufe.edu.cn/Website/Home/Detail?ambiguous-old"]
+
+        assert stats.relations_created == 1
+        relations = list(await session.scalars(select(PolicyRelation)))
+        assert len(relations) == 1
+        assert relations[0].new_doc_id == new_doc.id
+        assert relations[0].old_doc_id == old_doc.id
+        assert old_doc.status == "repealed"
+        assert new_doc.status == "pending_review"
+
+
+async def test_bad_attachment_and_missing_file_are_pending(
+    ingestion_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    bad_pdf = tmp_path / "broken.pdf"
+    bad_pdf.write_bytes(b"this is not a pdf")
+    items = [
+        _policy_item(bad_pdf, "https://open.zufe.edu.cn/broken.pdf", "损坏附件测试办法"),
+        {
+            "title": "错链测试规定",
+            "source_portal": "open",
+            "category": "校内规定",
+            "source_url": "https://open.zufe.edu.cn/missing.pdf",
+            "file_path": str(tmp_path / "does-not-exist.pdf"),
+            "download_status": "failed",
+        },
+    ]
+    manifest = _write_policies(tmp_path, items)
+
+    async with ingestion_db() as session:
+        stats = await ingest_corpus(session, policies_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+
+        assert stats.policies_new == 2
+        documents = list(await session.scalars(select(PolicyDocument)))
+        assert {document.status for document in documents} == {"pending_review"}
+        assert all(document.raw_text is None for document in documents)
+        assert int(await session.scalar(select(func.count(PolicyChunk.id))) or 0) == 0
+
+
+async def test_notice_snapshot_isolation_and_checklist_placeholders(
+    ingestion_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    notice_manifest = tmp_path / "notices_manifest.json"
+    items = [
+        {
+            "title": "浙江财经大学2026-2027学年校历",
+            "source_portal": "jwc",
+            "notice_type": "calendar",
+            "source_url": "https://jwc.zufe.edu.cn/info/1040/test-calendar.htm",
+            "publish_date": "2026-04-24",
+            "fetched_at": "2026-11-29T01:02:03+00:00",
+            "content": "2026—2027学年校历正文。",
+            "attachment_links": ["https://jwc.zufe.edu.cn/calendar.pdf"],
+            "is_expired": False,
+        },
+        {
+            "title": "缓考申请注意事项",
+            "source_portal": "jwc",
+            "notice_type": "guide",
+            "source_url": "https://jwc.zufe.edu.cn/info/1051/test-guide.htm",
+            "publish_date": "2025-03-05",
+            "fetched_at": "2026-11-29T01:02:03+00:00",
+            "content": "缓考申请应在考试前向开课学院提出。",
+            "attachment_links": [],
+            "is_expired": False,
+        },
+    ]
+    write_manifest_json(notice_manifest, items)
+
+    async with ingestion_db() as session:
+        first = await ingest_corpus(
+            session, notices_manifest=notice_manifest, project_root=tmp_path
+        )
+        await session.commit()
+
+        assert first.notices_new == 2
+        assert first.checklists_created == 6
+        assert first.checklists_skipped == 0
+        assert int(await session.scalar(select(func.count(PolicyDocument.id))) or 0) == 0
+        assert int(await session.scalar(select(func.count(PolicyChunk.id))) or 0) == 0
+
+        notices = list(await session.scalars(select(NoticeSnapshot)))
+        assert len(notices) == 2
+        assert {notice.notice_type for notice in notices} == {"calendar", "guide"}
+        assert all(notice.fetched_at is not None for notice in notices)
+
+        checklists = list(await session.scalars(select(ProcessChecklist)))
+        assert len(checklists) == 6
+        for checklist in checklists:
+            fields = checklist.steps_json
+            assert set(fields) == set(CHECKLIST_KEYS)
+            assert fields["steps"] == [MISSING_VALUE]
+            assert fields["materials"] == MISSING_VALUE
+            assert fields["location"] == MISSING_VALUE
+            assert fields["deadline"] == MISSING_VALUE
+            assert fields["basis_clauses"] == MISSING_VALUE
+            assert checklist.source_doc_ids == []
+            assert checklist.source_notice_ids == []
+        assert (
+            int(await session.scalar(select(func.count(ProcessChecklist.id))) or 0) == 6
+        )
+
+        second = await ingest_corpus(
+            session, notices_manifest=notice_manifest, project_root=tmp_path
+        )
+        await session.commit()
+        assert second.notices_new == 0
+        assert second.notices_updated == 0
+        assert second.notices_skipped == 2
+        assert second.checklists_created == 0
+        assert second.checklists_skipped == 6
+        assert int(await session.scalar(select(func.count(NoticeSnapshot.id))) or 0) == 2

@@ -1,0 +1,65 @@
+"""首批办事流程清单的保守预置数据。
+
+公开材料尚未核验的字段一律使用固定中文占位，禁止由程序或模型猜测补全。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+MISSING_VALUE = "未在公开材料中找到"
+CHECKLIST_KEYS = ("steps", "materials", "location", "deadline", "basis_clauses")
+
+DEFAULT_PROCESS_CHECKLISTS: list[dict[str, Any]] = [
+    {
+        "process_name": "缓考申请",
+        "category": "教学事务",
+    },
+    {
+        "process_name": "勤工助学申请",
+        "category": "学生资助",
+    },
+    {
+        "process_name": "成绩证明开具",
+        "category": "教学服务",
+    },
+    {
+        "process_name": "休学办理",
+        "category": "学籍管理",
+    },
+    {
+        "process_name": "复学办理",
+        "category": "学籍管理",
+    },
+    {
+        "process_name": "奖助学金申请",
+        "category": "学生资助",
+    },
+]
+
+
+def missing_checklist_template() -> dict[str, Any]:
+    return {
+        "steps": [MISSING_VALUE],
+        "materials": MISSING_VALUE,
+        "location": MISSING_VALUE,
+        "deadline": MISSING_VALUE,
+        "basis_clauses": MISSING_VALUE,
+    }
+
+
+def normalize_checklist_fields(fields: dict[str, Any] | None) -> dict[str, Any]:
+    """补齐全部字段；空值、None 与空数组统一改写为固定占位。"""
+
+    normalized = missing_checklist_template()
+    for key in CHECKLIST_KEYS:
+        value = (fields or {}).get(key)
+        if key == "steps":
+            if isinstance(value, list) and any(str(item).strip() for item in value):
+                normalized[key] = [str(item).strip() for item in value if str(item).strip()]
+            elif isinstance(value, str) and value.strip():
+                normalized[key] = [value.strip()]
+            continue
+        if value is not None and str(value).strip():
+            normalized[key] = str(value).strip()
+    return normalized

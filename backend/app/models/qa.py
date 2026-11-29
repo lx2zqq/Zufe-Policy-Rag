@@ -3,11 +3,10 @@
 from typing import Any
 
 from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, Text
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import text
 
-from app.models.base import ID_TYPE, Base, CreatedAtMixin, TimestampMixin
+from app.models.base import ID_TYPE, JSON_TYPE, Base, CreatedAtMixin, TimestampMixin
 
 
 class QaSession(Base, TimestampMixin):
@@ -39,13 +38,13 @@ class QaRecord(Base, CreatedAtMixin):
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     mode: Mapped[str] = mapped_column(String(2), nullable=False, default="G3", server_default="G3")
     slots_json: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+        JSON_TYPE, nullable=False, default=dict, server_default=text("'{}'")
     )
     citations_json: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        JSON_TYPE, nullable=False, default=list, server_default=text("'[]'")
     )
     trace_json: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+        JSON_TYPE, nullable=False, default=dict, server_default=text("'{}'")
     )
     has_version_conflict: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")

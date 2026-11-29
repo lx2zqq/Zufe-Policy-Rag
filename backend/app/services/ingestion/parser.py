@@ -1,0 +1,455 @@
+"""统一解析 HTML、PDF、DOCX 与 TXT，并完成正文清洗和内容哈希。"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import math
+import re
+from collections.abc import Iterable
+from pathlib import Path
+
+from bs4 import BeautifulSoup, Tag
+from docx import Document as DocxDocument
+from docx.table import Table
+from docx.text.paragraph import Paragraph
+from pypdf import PdfReader
+
+from app.services.ingestion.types import ParsedDocument
+
+logger = logging.getLogger(__name__)
+
+PDF_MAGIC = b"%PDF-"
+ZIP_MAGIC = b"PK\x03\x04"
+HTML_EXTENSIONS = {".htm", ".html", ".xhtml"}
+TEXT_EXTENSIONS = {".txt", ".text"}
+SUPPORTED_EXTENSIONS = HTML_EXTENSIONS | TEXT_EXTENSIONS | {".pdf", ".docx"}
+ZERO_WIDTH_RE = re.compile(r"[​-‍﻿]")
+SPACE_RE = re.compile(r"[ \t\f\v]+")
+MULTI_BLANK_RE = re.compile(r"\n{3,}")
+PAGE_NUMBER_RE = re.compile(r"^\s*(?:第\s*\d+\s*页(?:\s*/?\s*共\s*\d+\s*页)?|[-—\s]*\d+[-—\s]*)\s*$")
+META_LINE_RE = re.compile(
+    r"^\s*(?:来源(?:\s*/\s*作者)?|作者|发布(?:时间|日期)|发布时间|浏览次数|点击次数|"
+    r"编辑|审核|字体|打印|关闭|分享|字号)\s*[：:]"
+)
+SITE_LINE_RE = re.compile(
+    r"^\s*(?:上一篇(?:文章)?|下一篇(?:文章)?|版权所有|Copyright\b|维护|主办|承办|"
+    r"技术支持|联系我们)\s*[：:]?",
+    re.IGNORECASE,
+)
+ERROR_TITLE_RE = re.compile(r"(?i)(404|页面不存在|页面未找到|not\s*found|error\s*page|访问出错)")
+NOISE_ATTR_RE = re.compile(
+    r"(^|[-_])(nav|navbar|menu|breadcrumb|footer|copyright|share|sidebar|toolbar|"
+    r"pagination|search|login|banner|recommend|related)([-_]|$)",
+    re.IGNORECASE,
+)
+JS_SHELL_MARKERS = (
+    "enable javascript",
+    "请开启javascript",
+    "请启用javascript",
+    "window.location.href",
+    "id=\"app\"",
+)
+
+
+class DocumentParseError(ValueError):
+    """文件为空、魔数不符、文件损坏或页面为错误页。"""
+
+
+def normalize_text(text: str) -> str:
+    """规范换行、全角/不换行空白和多余空行，保留自然段结构。"""
+
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("　", " ").replace("\xa0", " ").replace(" ", " ")
+    text = ZERO_WIDTH_RE.sub("", text)
+
+    cleaned_lines: list[str] = []
+    for raw_line in text.split("\n"):
+        line = SPACE_RE.sub(" ", raw_line).strip()
+        if not line:
+            if cleaned_lines and cleaned_lines[-1] != "":
+                cleaned_lines.append("")
+            continue
+        cleaned_lines.append(line)
+
+    while cleaned_lines and cleaned_lines[0] == "":
+        cleaned_lines.pop(0)
+    while cleaned_lines and cleaned_lines[-1] == "":
+        cleaned_lines.pop()
+    return MULTI_BLANK_RE.sub("\n\n", "\n".join(cleaned_lines)).strip()
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def detect_file_type(
+    filename: str | None = None,
+    content_type: str | None = None,
+    data: bytes = b"",
+) -> str:
+    """结合后缀、Content-Type 与魔数判断实际文件类型。"""
+
+    suffix = Path(filename).suffix.lower() if filename else ""
+    if suffix in HTML_EXTENSIONS:
+        return "html"
+    if suffix in TEXT_EXTENSIONS:
+        return "txt"
+    if suffix == ".pdf":
+        return "pdf"
+    if suffix == ".docx":
+        return "docx"
+    if suffix == ".doc":
+        return "doc"
+
+    content_type = (content_type or "").lower()
+    if "pdf" in content_type:
+        return "pdf"
+    if "wordprocessingml" in content_type:
+        return "docx"
+    if "msword" in content_type:
+        return "doc"
+    if "html" in content_type:
+        return "html"
+    if content_type.startswith("text/plain"):
+        return "txt"
+
+    stripped = data.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if stripped.startswith(PDF_MAGIC):
+        return "pdf"
+    if stripped.startswith(ZIP_MAGIC):
+        return "docx"
+    head = stripped[:512].lower()
+    if head.startswith(b"<!doctype html") or b"<html" in head or b"<body" in head:
+        return "html"
+    return "txt" if data else "unknown"
+
+
+def validate_magic(data: bytes, file_type: str) -> None:
+    """按文件类型校验魔数，避免把 404 错页当成附件正文。"""
+
+    if not data:
+        raise DocumentParseError("文件为空，未获取到任何内容")
+    if file_type == "pdf" and not data.startswith(PDF_MAGIC):
+        raise DocumentParseError("PDF 魔数校验失败，文件可能不是有效 PDF")
+    if file_type == "docx" and not data.startswith(ZIP_MAGIC):
+        raise DocumentParseError("DOCX 魔数校验失败，文件可能已损坏或并非 DOCX")
+    if file_type == "doc":
+        raise DocumentParseError("暂不支持旧版 .doc 二进制文件，请转换为 PDF 或 DOCX 后复核")
+    if file_type == "html":
+        head = data.lstrip(b"\xef\xbb\xbf \t\r\n")[:512].lower()
+        if head.startswith(PDF_MAGIC) or head.startswith(ZIP_MAGIC):
+            raise DocumentParseError("HTML 魔数校验失败，响应内容与网页类型不符")
+
+
+def _decode_text(data: bytes) -> tuple[str, str | None]:
+    for encoding in ("utf-8-sig", "gb18030", "big5"):
+        try:
+            return data.decode(encoding), None
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace"), "文本编码无法准确识别，已使用替换字符解码"
+
+
+def _extract_html_title(soup: BeautifulSoup) -> str | None:
+    for tag in soup.find_all("h1"):
+        title = normalize_text(tag.get_text("", strip=True))
+        if 4 <= len(title) <= 200:
+            return title
+    if soup.title:
+        title = normalize_text(soup.title.get_text("", strip=True))
+        title = re.sub(
+            r"\s*[-_|]\s*(?:浙江财经大学|教务处|学生工作部|学生处).*$",
+            "",
+            title,
+        )
+        if len(title) >= 4:
+            return title
+    for tag in soup.find_all("h2"):
+        title = normalize_text(tag.get_text("", strip=True))
+        if 4 <= len(title) <= 200:
+            return title
+    return None
+
+
+def _looks_like_error_page(soup: BeautifulSoup) -> bool:
+    title = normalize_text(soup.title.get_text(" ", strip=True)) if soup.title else ""
+    heading = ""
+    for tag_name in ("h1", "h2"):
+        tag = soup.find(tag_name)
+        if tag:
+            heading = normalize_text(tag.get_text(" ", strip=True))
+            if heading:
+                break
+    body_text = normalize_text(soup.get_text(" ", strip=True))
+    headline = f"{title} {heading}".strip()
+    if ERROR_TITLE_RE.search(headline):
+        return True
+    if len(body_text) < 300 and ERROR_TITLE_RE.search(body_text):
+        return True
+    lowered = body_text.lower()
+    return len(body_text) < 120 and any(marker in lowered for marker in JS_SHELL_MARKERS)
+
+
+def _remove_html_noise(container: Tag) -> None:
+    for tag in container.find_all(
+        ["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "button", "iframe"]
+    ):
+        tag.decompose()
+    for tag in list(container.find_all(True)):
+        if tag.parent is None:
+            continue
+        attrs = " ".join(
+            [
+                " ".join(tag.get("class", [])),
+                str(tag.get("id", "")),
+                str(tag.get("role", "")),
+            ]
+        )
+        if NOISE_ATTR_RE.search(attrs) or tag.get("role") in {
+            "navigation",
+            "banner",
+            "contentinfo",
+            "search",
+        }:
+            tag.decompose()
+
+
+def _select_content_container(soup: BeautifulSoup) -> Tag:
+    # 先按站点常用的正文容器优先级查找；图片型正文即使没有文字也应保留容器。
+    strong_selectors = (
+        "article",
+        "main article",
+        ".wp_articlecontent",
+        ".v_news_content",
+        "#vsb_content",
+        ".article",
+        ".article-content",
+        ".news-content",
+        ".detail-content",
+        "#content",
+    )
+    for selector in strong_selectors:
+        nodes = [node for node in soup.select(selector) if isinstance(node, Tag)]
+        if nodes:
+            return max(nodes, key=lambda node: len(node.get_text(" ", strip=True)))
+
+    for selector in (".content", "main"):
+        nodes = [
+            node
+            for node in soup.select(selector)
+            if isinstance(node, Tag) and len(node.get_text(" ", strip=True)) >= 30
+        ]
+        if nodes:
+            return max(nodes, key=lambda node: len(node.get_text(" ", strip=True)))
+    return soup.body or soup
+
+
+def _html_to_text(data: bytes) -> tuple[str, str | None]:
+    soup = BeautifulSoup(data, "lxml")
+    if _looks_like_error_page(soup):
+        raise DocumentParseError("页面为 404/错误页或纯 JavaScript 空壳，未提取到正文")
+
+    title = _extract_html_title(soup)
+    container = _select_content_container(soup)
+    _remove_html_noise(container)
+    for br in container.find_all("br"):
+        br.replace_with("\n")
+
+    # 只在块级元素前后插入换行，避免嵌套 span 把“浙财大学〔2020〕6号”拆成多行。
+    block_tags = {
+        "p",
+        "div",
+        "li",
+        "tr",
+        "td",
+        "th",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "section",
+        "article",
+        "blockquote",
+        "ul",
+        "ol",
+        "table",
+    }
+    for block in list(container.find_all(block_tags)):
+        block.insert_before("\n")
+        block.insert_after("\n")
+
+    raw_text = container.get_text("", strip=False)
+    kept_lines = [
+        line
+        for line in raw_text.splitlines()
+        if not META_LINE_RE.match(line.strip()) and not SITE_LINE_RE.match(line.strip())
+    ]
+    text = normalize_text("\n".join(kept_lines))
+    if len(text) < 5:
+        raise DocumentParseError("HTML 正文清洗后为空")
+    return text, title
+
+
+def _clean_pdf_pages(page_texts: Iterable[str]) -> str:
+    pages = [
+        [line.strip() for line in page_text.splitlines() if line.strip()]
+        for page_text in page_texts
+    ]
+    if not pages:
+        return ""
+
+    edge_counts: dict[str, int] = {}
+    for lines in pages:
+        for line in lines[:3] + lines[-3:]:
+            if len(line) <= 80:
+                edge_counts[line] = edge_counts.get(line, 0) + 1
+    threshold = max(2, math.ceil(len(pages) * 0.6))
+    repeated_edges = {line for line, count in edge_counts.items() if count >= threshold}
+
+    cleaned_pages: list[str] = []
+    for lines in pages:
+        kept = [
+            line
+            for line in lines
+            if line not in repeated_edges and not PAGE_NUMBER_RE.match(line)
+        ]
+        if kept:
+            cleaned_pages.append("\n".join(kept))
+    return normalize_text("\n\n".join(cleaned_pages))
+
+
+def _parse_pdf(data: bytes) -> tuple[str, str | None]:
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            try:
+                reader.decrypt("")
+            except Exception as exc:  # 加密 PDF 无法在无口令场景下读取
+                raise DocumentParseError("PDF 已加密，无法提取正文") from exc
+        page_texts = [page.extract_text() or "" for page in reader.pages]
+    except DocumentParseError:
+        raise
+    except Exception as exc:
+        raise DocumentParseError("PDF 解析失败，文件可能已损坏") from exc
+
+    text = _clean_pdf_pages(page_texts)
+    if not text:
+        raise DocumentParseError("PDF 未提取到文字，可能为扫描件或损坏文件")
+    return text, _guess_title(text)
+
+
+def _parse_docx(data: bytes) -> tuple[str, str | None]:
+    try:
+        document = DocxDocument(io.BytesIO(data))
+        blocks: list[str] = []
+        for block in document.iter_inner_content():
+            if isinstance(block, Paragraph):
+                blocks.append(block.text)
+            elif isinstance(block, Table):
+                for row in block.rows:
+                    cells = [normalize_text(cell.text) for cell in row.cells]
+                    if any(cells):
+                        blocks.append(" | ".join(cells))
+    except Exception as exc:
+        raise DocumentParseError("DOCX 解析失败，文件可能已损坏") from exc
+
+    text = normalize_text("\n".join(blocks))
+    if not text:
+        raise DocumentParseError("DOCX 未提取到正文")
+    return text, _guess_title(text)
+
+
+def _parse_txt(data: bytes) -> tuple[str, str | None]:
+    decoded, warning = _decode_text(data)
+    text = normalize_text(decoded)
+    if not text:
+        raise DocumentParseError("TXT 文件为空")
+    if warning:
+        logger.warning(warning)
+    return text, _guess_title(text)
+
+
+def _guess_title(text: str) -> str | None:
+    for line in text.splitlines()[:10]:
+        candidate = line.strip()
+        if not (4 <= len(candidate) <= 120):
+            continue
+        if re.match(r"^第[一二三四五六七八九十百零〇\d]+[章节条]", candidate):
+            continue
+        if re.search(r"[〔\[\(（]\s*(?:19|20)\d{2}\s*[〕\]\)）]\s*\d+\s*号", candidate):
+            continue
+        if re.fullmatch(r"\d{4}年\d{1,2}月\d{1,2}日", candidate):
+            continue
+        return candidate
+    return None
+
+
+def parse_document(
+    data: bytes,
+    *,
+    filename: str | None = None,
+    content_type: str | None = None,
+    source_url: str | None = None,
+) -> ParsedDocument:
+    """解析原始内容；所有可预期失败均转为 parse_error，交由入库层置为待核验。"""
+
+    file_type = detect_file_type(filename, content_type, data)
+    try:
+        validate_magic(data, file_type)
+        if file_type == "html":
+            text, title = _html_to_text(data)
+        elif file_type == "pdf":
+            text, title = _parse_pdf(data)
+        elif file_type == "docx":
+            text, title = _parse_docx(data)
+        elif file_type == "txt":
+            text, title = _parse_txt(data)
+        else:
+            raise DocumentParseError(f"不支持的文件类型：{file_type}")
+        return ParsedDocument(
+            text=text,
+            title=title,
+            file_type=file_type,
+            content_hash=sha256_text(text),
+        )
+    except DocumentParseError as exc:
+        return ParsedDocument(
+            file_type=file_type,
+            content_hash=sha256_bytes(data),
+            parse_error=str(exc),
+        )
+    except Exception as exc:
+        logger.exception("解析 %s 时发生未预期异常", source_url or filename or "未知来源")
+        return ParsedDocument(
+            file_type=file_type,
+            content_hash=sha256_bytes(data),
+            parse_error=f"文件解析失败：{type(exc).__name__}",
+        )
+
+
+def parse_file(
+    path: Path,
+    *,
+    content_type: str | None = None,
+    source_url: str | None = None,
+) -> ParsedDocument:
+    """从本地原始文件解析正文；文件不存在时返回可入库的解析错误。"""
+
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return ParsedDocument(parse_error=f"原始文件读取失败：{exc.strerror or exc}")
+    return parse_document(
+        data,
+        filename=path.name,
+        content_type=content_type,
+        source_url=source_url,
+    )

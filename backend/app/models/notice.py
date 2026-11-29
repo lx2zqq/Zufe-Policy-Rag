@@ -3,7 +3,6 @@
 from datetime import date, datetime
 from typing import Any
 
-from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -16,10 +15,9 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import ID_TYPE, Base
+from app.models.base import EMBEDDING_TYPE, ID_TYPE, JSON_TYPE, Base
 
 
 class NoticeSnapshot(Base):
@@ -50,15 +48,15 @@ class NoticeSnapshot(Base):
     )
     content: Mapped[str | None] = mapped_column(Text, nullable=True)
     attachment_links: Mapped[list[str]] = mapped_column(
-        JSONB,
+        JSON_TYPE,
         nullable=False,
         default=list,
-        server_default=text("'[]'::jsonb"),
+        server_default=text("'[]'"),
     )
     is_expired: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(EMBEDDING_TYPE, nullable=True)
 
 
 class ProcessChecklist(Base):
@@ -69,22 +67,22 @@ class ProcessChecklist(Base):
     process_name: Mapped[str] = mapped_column(String(200), nullable=False)
     category: Mapped[str | None] = mapped_column(String(100), nullable=True)
     steps_json: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+        JSON_TYPE,
         nullable=False,
         default=dict,
-        server_default=text("'{}'::jsonb"),
+        server_default=text("'{}'"),
     )
     source_doc_ids: Mapped[list[int]] = mapped_column(
-        JSONB,
+        JSON_TYPE,
         nullable=False,
         default=list,
-        server_default=text("'[]'::jsonb"),
+        server_default=text("'[]'"),
     )
     source_notice_ids: Mapped[list[int]] = mapped_column(
-        JSONB,
+        JSON_TYPE,
         nullable=False,
         default=list,
-        server_default=text("'[]'::jsonb"),
+        server_default=text("'[]'"),
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

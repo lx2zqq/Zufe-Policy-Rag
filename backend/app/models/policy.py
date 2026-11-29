@@ -3,7 +3,6 @@
 from datetime import date
 from typing import Any
 
-from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     CheckConstraint,
     Date,
@@ -15,10 +14,16 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import ID_TYPE, Base, CreatedAtMixin, TimestampMixin
+from app.models.base import (
+    EMBEDDING_TYPE,
+    ID_TYPE,
+    JSON_TYPE,
+    Base,
+    CreatedAtMixin,
+    TimestampMixin,
+)
 
 
 class PolicyDocument(Base, TimestampMixin):
@@ -46,16 +51,16 @@ class PolicyDocument(Base, TimestampMixin):
         String(20), nullable=False, default="pending_review", server_default="pending_review"
     )
     applicable_grades: Mapped[list[str]] = mapped_column(
-        JSONB,
+        JSON_TYPE,
         nullable=False,
         default=lambda: ["all"],
-        server_default=text("'[\"all\"]'::jsonb"),
+        server_default=text("'[\"all\"]'"),
     )
     applicable_student_types: Mapped[list[str]] = mapped_column(
-        JSONB,
+        JSON_TYPE,
         nullable=False,
         default=lambda: ["all"],
-        server_default=text("'[\"all\"]'::jsonb"),
+        server_default=text("'[\"all\"]'"),
     )
     raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -111,10 +116,10 @@ class PolicyChunk(Base, CreatedAtMixin):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     token_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(EMBEDDING_TYPE, nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+        JSON_TYPE,
         nullable=False,
         default=dict,
-        server_default=text("'{}'::jsonb"),
+        server_default=text("'{}'"),
     )

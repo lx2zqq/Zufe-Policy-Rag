@@ -2,7 +2,7 @@
 
 基于检索增强生成（RAG）的学生政策问答系统。项目采用规格驱动开发（SDD），以 [`docs/SPEC.md`](docs/SPEC.md) 为单一事实来源，面向政策知识库与时效通知双通道场景，提供版本感知检索、原文引用溯源与 Agent 多步问答能力。
 
-> 当前进度：**Phase 1 已完成**。本阶段只包含仓库骨架、数据库迁移、健康检查、基础认证与前端占位页面，不包含采集、检索、Agent 或 SSE 业务逻辑。
+> 当前进度：**Phase 2 已完成**。已实现公开白名单采集、PDF/DOCX/HTML/TXT 解析、章—节—条切分、废止关系提取、通知独立快照与幂等入库；尚未接入 Phase 3 的外部模型、向量化、检索或 Agent。
 
 ## 技术栈
 
@@ -11,8 +11,9 @@
 | 后端 | Python 3.11+ / FastAPI / Pydantic v2 |
 | ORM 与迁移 | SQLAlchemy 2.0 async / asyncpg / Alembic |
 | 数据库 | PostgreSQL 16 + pgvector |
+| 文档解析 | BeautifulSoup + lxml / pypdf / python-docx |
 | 前端 | Vue 3 + TypeScript + Vite + Pinia + Vue Router + Element Plus |
-| 容器 | Docker Compose（Phase 1 编排 PostgreSQL/pgvector） |
+| 容器 | Docker Compose（当前编排 PostgreSQL/pgvector） |
 
 ## 目录结构
 
@@ -25,11 +26,14 @@ zufe-policy-rag/
 │   │   ├── core/                 # 配置、数据库、安全、错误与日志
 │   │   ├── models/               # 9 张表的 SQLAlchemy 模型
 │   │   ├── schemas/              # Pydantic v2 Schema
-│   │   ├── services/             # 管理员种子账号逻辑
-│   │   ├── cli.py                # 管理员初始化命令
+│   │   ├── services/
+│   │   │   ├── ingestion/        # 解析、元数据、切分、版本关系与幂等入库
+│   │   │   └── admin_seed.py     # 管理员种子账号逻辑
+│   │   ├── cli.py                # 管理员初始化与 ingest 命令
 │   │   └── main.py               # FastAPI 入口
 │   ├── alembic/                  # 初始迁移与异步迁移环境
-│   ├── tests/                    # 健康检查、认证与模型约束测试
+│   ├── tests/                    # Phase 1 回归与 Phase 2 离线夹具测试
+│   │   └── fixtures/ingestion/   # 本地 HTML/TXT 政策与错误页夹具
 │   └── pyproject.toml
 ├── frontend/
 │   ├── src/
@@ -40,9 +44,14 @@ zufe-policy-rag/
 │   │   ├── styles/               # 全局设计令牌
 │   │   └── views/                # 登录页与 5 个业务占位页
 │   └── package.json
-├── scripts/initdb/               # 数据库首次初始化脚本
+├── scripts/
+│   ├── initdb/                   # 数据库首次初始化脚本
+│   ├── crawl_policies.py         # 三来源公开政策白名单采集
+│   ├── crawl_notices.py          # 通知、办事指南与校历快照采集
+│   ├── ingest_corpus.py          # 核验清单批量入库脚本
+│   └── _crawl_common.py          # 请求限速、白名单、断点与清单工具
 ├── eval/dataset/                 # 评测集目录（后续阶段）
-├── data/                         # 原始文档与导出结果（后续阶段）
+├── data/                         # 原始文件、核验清单与日志（不提交 Git）
 ├── docker-compose.yml
 ├── .env.example
 └── README.md
@@ -109,6 +118,12 @@ cd backend
 python -m venv .venv
 ```
 
+Windows PowerShell：
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
 Windows Git Bash：
 
 ```bash
@@ -166,6 +181,95 @@ npm run dev
 
 如需前后端分离部署，可复制 `frontend/.env.example` 为 `frontend/.env`，填写完整的 `VITE_API_BASE_URL`（例如 `https://api.example.edu.cn/api/v1`）。
 
+## Phase 2：采集、解析与入库
+
+以下命令使用 **PowerShell**，默认在仓库根目录执行，并确保 PostgreSQL 容器已启动、`.env` 与 Alembic 迁移已就绪。
+
+### 1. 激活后端环境
+
+```powershell
+.\backend\.venv\Scripts\Activate.ps1
+```
+
+### 2. 首批政策 smoke 采集
+
+```powershell
+python .\scripts\crawl_policies.py --smoke
+```
+
+- 只访问 `open.zufe.edu.cn`、`xsgl.zufe.edu.cn`、`jwc.zufe.edu.cn`。
+- 单次请求间隔 0.5–1.0 秒；已下载文件存在时自动断点跳过。
+- 统一身份认证跳转、401/403 与纯 JavaScript 空壳页只记日志、不强行抓取。
+- 生成 `data/manifests/policies_manifest.json`、`data/manifests/policies_manifest.csv` 与 `data/raw/{portal}/` 原始文件。
+- 全量模式使用 `--full`，最多扩展至 120 份。
+
+### 3. 通知、指南与 2026–2027 校历
+
+```powershell
+python .\scripts\crawl_notices.py --smoke
+```
+
+生成 `data/manifests/notices_manifest.json`，每条记录包含 `publish_date` 与精确的 `fetched_at`。图片型正文会保留正文图片链接到 `attachment_links` 并标记待核对。
+
+### 4. 人工复核核验清单
+
+```powershell
+Get-Content .\data\manifests\policies_manifest.json -Raw | ConvertFrom-Json
+```
+
+重点检查每条记录的：
+
+- `doc_number`、`issue_date`、`effective_date`
+- `applicable_grades`、`applicable_student_types`
+- `review_required`、`review_reasons`
+- `file_path` 是否存在，`source_url` 是否可公开访问
+
+可直接编辑 JSON/CSV 中的人工字段。元数据补全并确认后，将 `review_required` 改为 `false`，重新执行入库即可更新状态。旧版 `.doc` 二进制文件会统一留待人工转换或复核，不会由程序猜测正文。
+
+适用年级约定：`["all"]` 表示不限年级；`["2023", "2024"]` 表示明确年级；`"2023+"` 表示“2023级及以后”的开放区间。适用学生类别默认 `["本科生"]`。
+
+全量采集可执行：
+
+```powershell
+python .\scripts\crawl_policies.py --full
+python .\scripts\crawl_notices.py --full
+```
+
+### 5. 幂等批量入库
+
+```powershell
+python -m app.cli ingest `
+  --policies .\data\manifests\policies_manifest.json `
+  --notices .\data\manifests\notices_manifest.json
+```
+
+也可使用脚本入口：
+
+```powershell
+python .\scripts\ingest_corpus.py --policies .\data\manifests\policies_manifest.json --notices .\data\manifests\notices_manifest.json
+```
+
+入库行为：
+
+- `embedding` 明确写入 `NULL`，留给 Phase 3 向量化。
+- 按 `content_hash`、`source_url` 与“文号 + 标题”去重；重复执行不会新增重复文档、切片或关系。
+- 附件错链、空文件、404 HTML、损坏文件与元数据缺失统一置为 `pending_review`。
+- 正文中明确废止旧版的条款会建立 `repeals` 关系，并将旧版状态同步为 `repealed`。
+- 通知只写入 `notice_snapshots`，不会混入 `policy_chunks`。
+- 预置缓考、勤工助学、成绩证明、休学、复学与奖助学金流程清单，缺失字段固定为“未在公开材料中找到”。
+
+### 6. 核验入库结果
+
+```powershell
+docker compose exec db psql -U postgres -d zufe_policy -c "SELECT status, count(*) FROM policy_documents GROUP BY status;"
+docker compose exec db psql -U postgres -d zufe_policy -c "SELECT count(*) AS chunks FROM policy_chunks;"
+docker compose exec db psql -U postgres -d zufe_policy -c "SELECT n.doc_number AS new_doc, o.doc_number AS old_doc, r.relation_type FROM policy_relations r JOIN policy_documents n ON n.id=r.new_doc_id JOIN policy_documents o ON o.id=r.old_doc_id ORDER BY n.id;"
+docker compose exec db psql -U postgres -d zufe_policy -c "SELECT notice_type, count(*) FROM notice_snapshots GROUP BY notice_type;"
+docker compose exec db psql -U postgres -d zufe_policy -c "SELECT process_name, steps_json FROM process_checklists ORDER BY id;"
+```
+
+当前真实页面中，学生处 2020/2025 两版勤工助学页面未在正文自身提供发文文号和落款日期，因此会按治理规则进入 `pending_review`；但两版之间的 `repeals` 关系仍会从附则中提取，旧版会同步标记为 `repealed`。补全人工核验字段后重新入库即可转为 `effective`。
+
 ## 数据库 Schema
 
 Phase 1 已按 SPEC 第 5 节建立 9 张表：
@@ -213,13 +317,15 @@ Authorization: Bearer <access_token>
 
 在仓库根目录执行。
 
-后端：
+后端（PowerShell）：
 
-```bash
-source backend/.venv/Scripts/activate   # macOS / Linux 使用 backend/.venv/bin/activate
+```powershell
+.\backend\.venv\Scripts\Activate.ps1
 ruff check backend
 pytest backend/tests
 ```
+
+macOS / Linux 将第一行替换为 `source backend/.venv/bin/activate`。
 
 前端：
 
