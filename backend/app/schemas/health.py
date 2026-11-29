@@ -7,8 +7,11 @@ from pydantic import BaseModel
 
 
 class ComponentHealth(BaseModel):
-    status: Literal["ok", "error", "not_initialized"]
+    status: Literal["ok", "error", "not_initialized", "ready"]
     detail: str
+    policy_chunks: int | None = None
+    notices: int | None = None
+    rebuilt_at: str | None = None
 
 
 class HealthResponse(BaseModel):

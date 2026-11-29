@@ -1,0 +1,197 @@
+"""查询槽位抽取：只识别用户明确表达的信息，不做推断。"""
+
+from __future__ import annotations
+
+import re
+
+from app.services.retrieval.types import Intent, QuerySlots
+
+GRADE_RE = re.compile(r"(?<!\d)(20\d{2})\s*级")
+YEAR_VERSION_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*(?:年)?\s*(?:版|版本|修订版)")
+YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*年")
+ACADEMIC_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-—–至]\s*((?:19|20)\d{2})\s*学年")
+SEMESTER_RE = re.compile(r"((?:19|20)\d{2}\s*[-—–至]\s*(?:19|20)\d{2}\s*学年\s*第?[一二1-2]学期)")
+
+VERSION_COMPARE_KEYWORDS = (
+    "对比",
+    "比较",
+    "区别",
+    "差异",
+    "不同",
+    "变化",
+    "相比",
+    "差别",
+)
+VERSION_CHECK_KEYWORDS = (
+    "还能用吗",
+    "还能不能用",
+    "还有效吗",
+    "是否有效",
+    "有效吗",
+    "失效",
+    "作废",
+    "废止",
+    "旧版",
+    "老版",
+    "现行版本",
+    "最新版本",
+    "哪一版",
+    "被替代",
+    "版本状态",
+)
+NOTICE_KEYWORDS = (
+    "通知",
+    "公告",
+    "公示",
+    "名单",
+    "截止",
+    "报名",
+    "校历",
+    "日程",
+    "时间安排",
+    "办理时间",
+    "什么时候",
+    "哪天",
+    "几号",
+)
+PROCESS_KEYWORDS = (
+    "流程",
+    "步骤",
+    "材料",
+    "怎么办理",
+    "如何办理",
+    "怎么办",
+    "怎么申请",
+    "如何申请",
+    "去哪里",
+    "办理地点",
+    "所需材料",
+)
+
+STUDENT_TYPE_ALIASES: tuple[tuple[str, str], ...] = (
+    ("博士研究生", "研究生"),
+    ("硕士研究生", "研究生"),
+    ("博士生", "研究生"),
+    ("硕士生", "研究生"),
+    ("本科生", "本科生"),
+    ("专科生", "专科生"),
+    ("留学生", "留学生"),
+    ("研究生", "研究生"),
+    ("本科", "本科生"),
+)
+
+TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "勤工助学": ("勤工助学", "勤工俭学"),
+    "奖助学金": ("奖助学金", "助学贷款", "困难补助"),
+    "奖学金": ("奖学金",),
+    "助学金": ("助学金",),
+    "荣誉称号": ("荣誉称号", "评优", "优秀学生"),
+    "学籍": ("学籍",),
+    "违纪处分": ("违纪处分", "纪律处分", "处分"),
+    "学生申诉": ("学生申诉", "申诉"),
+    "综合测评": ("综合测评", "综测"),
+    "缓考": ("缓考",),
+    "成绩证明": ("成绩证明", "成绩单"),
+    "学分绩点": ("学分绩点", "绩点", "学分"),
+    "休学": ("休学",),
+    "复学": ("复学",),
+    "转专业": ("转专业",),
+    "推免": ("推免", "推荐免试"),
+    "课程考核": ("课程考核", "考试管理", "考试"),
+    "课程替代": ("课程替代", "免修", "课程认定"),
+    "大类分流": ("大类分流", "专业准入", "专业准出", "大类培养"),
+    "公寓": ("公寓", "宿舍"),
+    "资助": ("资助",),
+}
+
+
+def extract_slots(
+    question: str,
+    *,
+    grade_hint: str | None = None,
+    student_type_hint: str | None = None,
+) -> QuerySlots:
+    """抽取显式槽位；请求或用户资料中的槽位仅作为缺省值。"""
+
+    text = question.strip()
+    grade_match = GRADE_RE.search(text)
+    student_type = _extract_student_type(text)
+    time_ref = _extract_time_ref(text)
+    intent = _extract_intent(text, time_ref)
+    topic = _extract_topic(text)
+
+    return QuerySlots(
+        grade=grade_match.group(1) if grade_match else _normalize_grade(grade_hint),
+        student_type=student_type or _normalize_student_type(student_type_hint),
+        policy_topic=topic,
+        time_ref=time_ref,
+        intent=intent,
+    )
+
+
+def _normalize_grade(grade: str | None) -> str | None:
+    if not grade:
+        return None
+    value = str(grade).strip()
+    return value if re.fullmatch(r"20\d{2}", value) else None
+
+
+def _normalize_student_type(student_type: str | None) -> str | None:
+    if not student_type:
+        return None
+    value = student_type.strip()
+    for alias, canonical in STUDENT_TYPE_ALIASES:
+        if value == alias or alias in value:
+            return canonical
+    return value or None
+
+
+def _extract_student_type(text: str) -> str | None:
+    for alias, canonical in STUDENT_TYPE_ALIASES:
+        if alias in text:
+            return canonical
+    return None
+
+
+def _extract_time_ref(text: str) -> str | None:
+    semester_match = SEMESTER_RE.search(text)
+    if semester_match:
+        return re.sub(r"\s+", "", semester_match.group(1))
+    academic_match = ACADEMIC_YEAR_RE.search(text)
+    if academic_match:
+        return f"{academic_match.group(1)}-{academic_match.group(2)}学年"
+    version_match = YEAR_VERSION_RE.search(text)
+    if version_match:
+        return version_match.group(1)
+    year_match = YEAR_RE.search(text)
+    if year_match:
+        return year_match.group(1)
+    return None
+
+
+def _extract_intent(text: str, time_ref: str | None) -> Intent:
+    if any(keyword in text for keyword in VERSION_COMPARE_KEYWORDS):
+        return "version_compare"
+    if any(keyword in text for keyword in VERSION_CHECK_KEYWORDS):
+        return "version_check"
+    if time_ref and (YEAR_VERSION_RE.search(text) or "版本" in text or "版" in text):
+        return "version_check"
+    if any(keyword in text for keyword in NOTICE_KEYWORDS):
+        return "notice_query"
+    if any(keyword in text for keyword in PROCESS_KEYWORDS):
+        return "process_query"
+    return "policy_qa"
+
+
+def _extract_topic(text: str) -> str | None:
+    matches: list[tuple[int, int, str]] = []
+    for canonical, keywords in TOPIC_KEYWORDS.items():
+        for keyword in keywords:
+            position = text.find(keyword)
+            if position >= 0:
+                # 关键词越长越具体；同位置时优先更具体的主题。
+                matches.append((position, -len(keyword), canonical))
+    if not matches:
+        return None
+    matches.sort()
+    return matches[0][2]

@@ -2,7 +2,7 @@
 
 基于检索增强生成（RAG）的学生政策问答系统。项目采用规格驱动开发（SDD），以 [`docs/SPEC.md`](docs/SPEC.md) 为单一事实来源，面向政策知识库与时效通知双通道场景，提供版本感知检索、原文引用溯源与 Agent 多步问答能力。
 
-> 当前进度：**Phase 2 已完成**。已实现公开白名单采集、PDF/DOCX/HTML/TXT 解析、章—节—条切分、废止关系提取、通知独立快照与幂等入库；尚未接入 Phase 3 的外部模型、向量化、检索或 Agent。
+> 当前进度：**Phase 3 已完成**。已在 Phase 2 真实语料基础上接入 DeepSeek、智谱 Embedding、`bge-reranker-v2-m3`，完成 402 条政策切片与 14 条通知的批量向量化、版本感知混合检索、引用校验与 G0/G1/G2 同步问答；尚未实现 Phase 4 的 G3 Agent 与 SSE 流式接口。
 
 ## 技术栈
 
@@ -28,8 +28,13 @@ zufe-policy-rag/
 │   │   ├── schemas/              # Pydantic v2 Schema
 │   │   ├── services/
 │   │   │   ├── ingestion/        # 解析、元数据、切分、版本关系与幂等入库
+│   │   │   ├── llm/              # DeepSeek、智谱 Embedding 与 Rerank 统一封装
+│   │   │   ├── retrieval/        # BM25、版本过滤、RRF、Rerank、MMR 与通知通道
+│   │   │   ├── grounding/        # 后置引用校验
+│   │   │   ├── qa/               # G0/G1/G2 问答编排与降级
+│   │   │   ├── embedding/        # 批量幂等向量化
 │   │   │   └── admin_seed.py     # 管理员种子账号逻辑
-│   │   ├── cli.py                # 管理员初始化与 ingest 命令
+│   │   ├── cli.py                # 管理员初始化、ingest 与 embed 命令
 │   │   └── main.py               # FastAPI 入口
 │   ├── alembic/                  # 初始迁移与异步迁移环境
 │   ├── tests/                    # Phase 1 回归与 Phase 2 离线夹具测试
@@ -84,8 +89,8 @@ Copy-Item .env.example .env
 | 变量 | 说明 |
 | :--- | :--- |
 | `DATABASE_URL` | asyncpg 连接串，默认 `postgresql+asyncpg://postgres:postgres@localhost:5432/zufe_policy` |
-| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | DeepSeek 对话模型凭据（Phase 3 起使用） |
-| `ZHIPU_API_KEY` / `ZHIPU_EMBEDDING_MODEL` | 智谱向量模型凭据与模型名 |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | DeepSeek 对话模型凭据（G0/G1/G2 生成与重排降级） |
+| `ZHIPU_API_KEY` / `ZHIPU_BASE_URL` / `ZHIPU_EMBEDDING_MODEL` | 智谱向量模型凭据、接口地址与模型名 |
 | `EMBEDDING_DIM` | 向量维度，默认且当前 Schema 固定为 `1024` |
 | `RERANK_API_KEY` / `RERANK_BASE_URL` / `RERANK_MODEL` | 重排服务配置，模型默认 `BAAI/bge-reranker-v2-m3` |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | 管理员种子账号，密码至少 8 位 |
@@ -270,6 +275,91 @@ docker compose exec db psql -U postgres -d zufe_policy -c "SELECT process_name, 
 
 当前真实页面中，学生处 2020/2025 两版勤工助学页面未在正文自身提供发文文号和落款日期，因此会按治理规则进入 `pending_review`；但两版之间的 `repeals` 关系仍会从附则中提取，旧版会同步标记为 `repealed`。补全人工核验字段后重新入库即可转为 `effective`。
 
+## Phase 3：向量化、版本感知检索与 G0/G1/G2
+
+### 1. 批量向量化
+
+确认 PostgreSQL 已入库、`.env` 中已配置 `ZHIPU_API_KEY`，然后在仓库根目录执行：
+
+```powershell
+.\backend\.venv\Scripts\Activate.ps1
+python -m app.cli embed --batch-size 16
+```
+
+- 默认只处理 `embedding IS NULL` 的政策切片与通知快照，重复执行会全部跳过。
+- `--force` 忽略已有向量并全量重算。
+- 真实 smoke 基线实测：政策切片 402 条、通知 14 条，共 416 条写入成功，26 次 Embedding 请求，消耗 50,504 Token，耗时约 6.9 秒。
+- 通知正文为空时使用“标题 + 附件链接”兜底；仍无内容则跳过并报告。
+
+### 2. 启动后端与索引
+
+```powershell
+uvicorn app.main:app --reload --port 8000
+```
+
+启动时自动加载内存 `jieba + rank_bm25` 索引。健康检查应显示：
+
+```powershell
+Invoke-RestMethod http://localhost:8000/api/v1/health | ConvertTo-Json -Depth 6
+```
+
+其中 `bm25.status` 为 `ready`，并显示 `policy_chunks` 与 `notices` 索引数量。
+
+### 3. 登录并调用三种问答模式
+
+```powershell
+$login = Invoke-RestMethod `
+  -Method Post `
+  -Uri http://localhost:8000/api/v1/auth/login `
+  -ContentType "application/json; charset=utf-8" `
+  -Body (@{ username = "admin"; password = "你的管理员密码" } | ConvertTo-Json)
+
+$headers = @{ Authorization = "Bearer $($login.access_token)" }
+
+$body = @{
+  question = "勤工助学管理办法 2020 版还能用吗？"
+  mode = "G2"
+  student_type = "本科生"
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+  -Method Post `
+  -Uri http://localhost:8000/api/v1/qa/ask `
+  -Headers $headers `
+  -ContentType "application/json; charset=utf-8" `
+  -Body $body | ConvertTo-Json -Depth 12
+```
+
+将 `mode` 依次改为 `G0`、`G1`、`G2` 即可对比：
+
+| 模式 | 行为 |
+| :--- | :--- |
+| `G0` | 仅 DeepSeek 生成，不检索、不提供引用 |
+| `G1` | 全库纯向量检索，不做版本过滤、重排与通知 |
+| `G2` | Pre-filtering + BM25/向量 + RRF + Rerank + MMR + 通知通道 + 引用校验 |
+
+curl 示例（Git Bash / WSL）：
+
+```bash
+curl -s -X POST http://localhost:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"你的管理员密码"}'
+
+curl -s -X POST http://localhost:8000/api/v1/qa/ask \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <上一步返回的 access_token>" \
+  -d '{"question":"勤工助学管理办法 2020 版还能用吗？","mode":"G2","student_type":"本科生"}'
+```
+
+真实 G2 回归中，系统会识别 2020 版为已废止、较新版本为待核验，并在 `trace.version` 中给出 `valid_doc_ids`、`is_target`、废止关系与局限提示；`citations` 返回实际引用的条款、效力状态、原文链接与摘录。
+
+### 4. 降级行为
+
+- `bge-reranker-v2-m3` 不可用：自动降级为 DeepSeek 列表式重排，`trace.rerank_fallback=true`。
+- 查询 Embedding 不可用：G2 自动退回 BM25 召回；G1 因纯向量要求会明确拒答。
+- DeepSeek 生成不可用：G1/G2 直接返回原文条款、版本关系、原文链接与预置流程清单，不生成无依据文本；G0 明确说明无法回答。
+- 检索不到有效证据：G2 拒答，不调用生成模型。
+
 ## 数据库 Schema
 
 Phase 1 已按 SPEC 第 5 节建立 9 张表：
@@ -286,7 +376,7 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 
 `policy_chunks.embedding` 与 `notice_snapshots.embedding` 使用 `VECTOR(1024)`，并建立 HNSW 余弦距离索引；其他业务索引、唯一约束与外键均由 Alembic 初始迁移创建。
 
-## API（Phase 1）
+## API（Phase 1–3）
 
 所有接口统一前缀 `/api/v1`，错误响应格式为：
 
@@ -304,6 +394,7 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 | `POST` | `/auth/register` | 学生注册并返回 JWT |
 | `POST` | `/auth/login` | 学生或管理员登录并返回 JWT |
 | `GET` | `/auth/me` | 读取当前登录用户信息 |
+| `POST` | `/qa/ask` | G0/G1/G2 同步问答，返回答案、结构化引用、版本冲突、拒答标记、耗时、Token 与 Trace |
 
 鉴权请求头：
 
@@ -311,7 +402,7 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 Authorization: Bearer <access_token>
 ```
 
-> Phase 1 中 BM25 状态为 `not_initialized`，待 Phase 3 接入内存索引。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
+> Phase 3 启动后 BM25 状态为 `ready` 并附带索引数量；若未启动应用生命周期或索引加载失败则显示 `not_initialized`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
 
 ## 验收命令
 

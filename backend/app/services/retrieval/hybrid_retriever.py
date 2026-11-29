@@ -1,0 +1,641 @@
+"""版本感知的双路召回、RRF、精排、MMR 与通知检索。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.notice import NoticeSnapshot
+from app.models.policy import PolicyChunk, PolicyDocument
+from app.services.llm.client import RerankOutcome
+from app.services.retrieval.bm25_index import (
+    Bm25Hit,
+    Bm25NoticeEntry,
+    Bm25PolicyEntry,
+    bm25_index,
+)
+from app.services.retrieval.ranking import (
+    NOTICE_TOKEN_BUDGET,
+    POLICY_TOKEN_BUDGET,
+    reciprocal_rank_fusion,
+    select_mmr,
+    trim_by_token_budget,
+)
+from app.services.retrieval.types import (
+    QuerySlots,
+    RetrievalBundle,
+    RetrievalCandidate,
+    VersionContext,
+)
+
+logger = logging.getLogger(__name__)
+
+VECTOR_TOP_K = 20
+BM25_TOP_K = 20
+FUSION_TOP_K = 15
+NOTICE_FUSION_TOP_K = 8
+NOTICE_VECTOR_TOP_K = 20
+NOTICE_BM25_TOP_K = 20
+NOTICE_RERANK_MIN_SCORE = 0.1
+NOTICE_POLICY_QUERY_MIN_SCORE = 0.5
+POLICY_RERANK_MIN_SCORE = 0.1
+
+NOTICE_SOURCE_TYPES = {
+    "notice": "时效通知",
+    "guide": "办事指南",
+    "calendar": "校历",
+}
+
+
+class RetrievalError(RuntimeError):
+    """离线或外部依赖不可用导致检索无法完成。"""
+
+
+class HybridRetriever:
+    """在版本过滤后的文档集合内执行混合检索。"""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        embedding_client: Any,
+        reranker: Any,
+        deepseek: Any,
+        bm25: Any = bm25_index,
+    ) -> None:
+        self.session = session
+        self.embedding_client = embedding_client
+        self.reranker = reranker
+        self.deepseek = deepseek
+        self.bm25 = bm25
+
+    async def retrieve(
+        self,
+        question: str,
+        slots: QuerySlots,
+        version_context: VersionContext,
+    ) -> RetrievalBundle:
+        trace: dict[str, Any] = {
+            "vector_top_k": VECTOR_TOP_K,
+            "bm25_top_k": BM25_TOP_K,
+            "fusion_top_k": FUSION_TOP_K,
+            "policy_budget": POLICY_TOKEN_BUDGET,
+            "notice_budget": NOTICE_TOKEN_BUDGET,
+            "include_notices": True,
+        }
+        query_embedding = await self._embed_query(question, trace)
+
+        policy_candidates, policy_trace = await self._retrieve_policy(
+            question,
+            query_embedding,
+            version_context,
+        )
+        notice_candidates, notice_trace = await self._retrieve_notices(
+            question,
+            query_embedding,
+            slots=slots,
+        )
+        trace["policy"] = policy_trace
+        trace["notices"] = notice_trace
+        trace["rerank_fallback"] = bool(
+            policy_trace.get("rerank_fallback")
+            or notice_trace.get("rerank_fallback")
+        )
+
+        policy_evidence = [
+            candidate.to_evidence(index)
+            for index, candidate in enumerate(policy_candidates, start=1)
+        ]
+        notice_start = len(policy_evidence) + 1
+        notice_evidence = [
+            candidate.to_evidence(notice_start + offset)
+            for offset, candidate in enumerate(notice_candidates)
+        ]
+        trace["policy_evidence_count"] = len(policy_evidence)
+        trace["notice_evidence_count"] = len(notice_evidence)
+        return RetrievalBundle(
+            policy_evidence=policy_evidence,
+            notice_evidence=notice_evidence,
+            trace=trace,
+        )
+
+    async def retrieve_vector_only(
+        self,
+        question: str,
+        *,
+        top_k: int = FUSION_TOP_K,
+    ) -> RetrievalBundle:
+        """G1 基线：全库纯向量检索，不使用版本过滤、重排与通知。"""
+
+        trace: dict[str, Any] = {"mode": "G1_vector_only", "top_k": top_k}
+        query_embedding = await self._embed_query(question, trace)
+        if query_embedding is None:
+            raise RetrievalError("查询向量化失败，G1 纯向量检索不可用")
+
+        try:
+            candidates = await self._vector_policy_candidates(
+                query_embedding,
+                valid_doc_ids=None,
+                limit=top_k,
+            )
+        except Exception as exc:
+            logger.exception("G1 向量检索失败")
+            raise RetrievalError(f"G1 向量检索失败：{exc}") from exc
+
+        trimmed = trim_by_token_budget(candidates, budget=POLICY_TOKEN_BUDGET)
+        trace["vector_candidates"] = len(candidates)
+        trace["policy_evidence_count"] = len(trimmed)
+        trace["version_filter"] = False
+        trace["rerank"] = False
+        trace["include_notices"] = False
+        evidence = [
+            candidate.to_evidence(index)
+            for index, candidate in enumerate(trimmed, start=1)
+        ]
+        return RetrievalBundle(policy_evidence=evidence, trace=trace)
+
+    async def _embed_query(
+        self,
+        question: str,
+        trace: dict[str, Any],
+    ) -> list[float] | None:
+        client = self.embedding_client
+        if client is None or not getattr(client, "is_configured", False):
+            trace["query_embedding"] = {"status": "not_configured"}
+            return None
+        try:
+            outcome = await client.embed_query(question)
+        except Exception as exc:
+            logger.warning("查询向量化失败，混合检索将仅使用 BM25：%s", exc)
+            trace["query_embedding"] = {
+                "status": "error",
+                "error": str(exc),
+            }
+            return None
+        if not outcome.vectors:
+            trace["query_embedding"] = {"status": "empty"}
+            return None
+        trace["query_embedding"] = {
+            "status": "ok",
+            "metadata": outcome.metadata.model_dump(),
+        }
+        return outcome.vectors[0]
+
+    async def _retrieve_policy(
+        self,
+        question: str,
+        query_embedding: list[float] | None,
+        version_context: VersionContext,
+    ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
+        trace: dict[str, Any] = {
+            "valid_doc_ids": version_context.valid_doc_ids,
+            "vector_status": "skipped",
+            "bm25_status": "skipped",
+        }
+        valid_ids = version_context.valid_doc_ids
+        if not valid_ids:
+            trace["reason"] = "no_valid_documents"
+            return [], trace
+
+        vector_task = self._vector_policy_candidates(
+            query_embedding,
+            valid_doc_ids=set(valid_ids),
+            limit=VECTOR_TOP_K,
+        )
+        bm25_task = asyncio.to_thread(
+            self.bm25.search_policy,
+            question,
+            valid_doc_ids=set(valid_ids),
+            top_k=BM25_TOP_K,
+        )
+        vector_result, bm25_result = await _gather_scored_calls(
+            vector_task,
+            bm25_task,
+        )
+
+        vector_candidates: list[RetrievalCandidate] = []
+        if isinstance(vector_result, Exception):
+            trace["vector_status"] = "error"
+            trace["vector_error"] = str(vector_result)
+        elif query_embedding is None:
+            trace["vector_status"] = "unavailable"
+        else:
+            vector_candidates = vector_result
+            trace["vector_status"] = "ok"
+            trace["vector_candidates"] = len(vector_candidates)
+
+        bm25_hits: list[Bm25Hit] = []
+        if isinstance(bm25_result, Exception):
+            trace["bm25_status"] = "error"
+            trace["bm25_error"] = str(bm25_result)
+        else:
+            bm25_hits = bm25_result
+            trace["bm25_status"] = "ok"
+            trace["bm25_candidates"] = len(bm25_hits)
+
+        fused = self._fuse_policy(vector_candidates, bm25_hits)
+        trace["rrf_candidates"] = len(fused)
+        trace["rrf_k"] = 60
+        reranked, rerank_trace = await rerank_candidates(
+            question,
+            fused,
+            primary=self.reranker,
+            fallback=self.deepseek,
+            top_n=FUSION_TOP_K,
+        )
+        trace.update(rerank_trace)
+        if rerank_trace.get("rerank_status") in {"ok", "fallback_ok"}:
+            before_filter = len(reranked)
+            reranked = [
+                candidate
+                for candidate in reranked
+                if candidate.rerank_score is not None
+                and candidate.rerank_score >= POLICY_RERANK_MIN_SCORE
+            ]
+            trace["low_score_filtered"] = before_filter - len(reranked)
+
+        relevance = [
+            candidate.rerank_score
+            if candidate.rerank_score is not None
+            else candidate.rrf_score
+            for candidate in reranked
+        ]
+        deduplicated = select_mmr(reranked, relevance, lambda_=0.7)
+        trimmed = trim_by_token_budget(deduplicated, budget=POLICY_TOKEN_BUDGET)
+        trace["mmr_candidates"] = len(deduplicated)
+        trace["final_candidates"] = len(trimmed)
+        return trimmed, trace
+
+    def _fuse_policy(
+        self,
+        vector_candidates: list[RetrievalCandidate],
+        bm25_hits: list[Bm25Hit],
+    ) -> list[RetrievalCandidate]:
+        vector_keys = [candidate.key for candidate in vector_candidates]
+        bm25_keys = [_policy_key(hit.entry) for hit in bm25_hits]
+        fused_scores = reciprocal_rank_fusion([vector_keys, bm25_keys], k=60)
+
+        candidates: dict[str, RetrievalCandidate] = {
+            candidate.key: candidate for candidate in vector_candidates
+        }
+        for hit in bm25_hits:
+            entry = hit.entry
+            if not isinstance(entry, Bm25PolicyEntry):
+                continue
+            key = _policy_key(entry)
+            candidate = candidates.get(key)
+            if candidate is None:
+                candidate = _candidate_from_bm25_policy(entry)
+                candidates[key] = candidate
+            candidate.bm25_score = hit.score
+
+        for key, score in fused_scores.items():
+            candidate = candidates.get(key)
+            if candidate is not None:
+                candidate.rrf_score = score
+        ordered = sorted(
+            candidates.values(),
+            key=lambda candidate: (-candidate.rrf_score, candidate.key),
+        )
+        return ordered[:FUSION_TOP_K]
+
+    async def _retrieve_notices(
+        self,
+        question: str,
+        query_embedding: list[float] | None,
+        *,
+        slots: QuerySlots,
+    ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
+        trace: dict[str, Any] = {
+            "vector_status": "skipped",
+            "bm25_status": "skipped",
+            "include_expired": False,
+            "intent": slots.intent,
+        }
+        vector_result, bm25_result = await _gather_scored_calls(
+            self._vector_notice_candidates(
+                query_embedding,
+                limit=NOTICE_VECTOR_TOP_K,
+            ),
+            asyncio.to_thread(
+                self.bm25.search_notices,
+                question,
+                top_k=NOTICE_BM25_TOP_K,
+                include_expired=False,
+            ),
+        )
+
+        vector_candidates: list[RetrievalCandidate] = []
+        if isinstance(vector_result, Exception):
+            trace["vector_status"] = "error"
+            trace["vector_error"] = str(vector_result)
+        elif query_embedding is None:
+            trace["vector_status"] = "unavailable"
+        else:
+            vector_candidates = vector_result
+            trace["vector_status"] = "ok"
+            trace["vector_candidates"] = len(vector_candidates)
+
+        bm25_hits: list[Bm25Hit] = []
+        if isinstance(bm25_result, Exception):
+            trace["bm25_status"] = "error"
+            trace["bm25_error"] = str(bm25_result)
+        else:
+            bm25_hits = bm25_result
+            trace["bm25_status"] = "ok"
+            trace["bm25_candidates"] = len(bm25_hits)
+
+        vector_keys = [candidate.key for candidate in vector_candidates]
+        bm25_keys = [_notice_key(hit.entry) for hit in bm25_hits]
+        fused_scores = reciprocal_rank_fusion([vector_keys, bm25_keys], k=60)
+
+        candidates: dict[str, RetrievalCandidate] = {
+            candidate.key: candidate for candidate in vector_candidates
+        }
+        for hit in bm25_hits:
+            entry = hit.entry
+            if not isinstance(entry, Bm25NoticeEntry):
+                continue
+            key = _notice_key(entry)
+            candidate = candidates.get(key)
+            if candidate is None:
+                candidate = _candidate_from_bm25_notice(entry)
+                candidates[key] = candidate
+            candidate.bm25_score = hit.score
+
+        for key, score in fused_scores.items():
+            candidate = candidates.get(key)
+            if candidate is not None:
+                candidate.rrf_score = score
+        fused = sorted(
+            candidates.values(),
+            key=lambda candidate: (-candidate.rrf_score, candidate.key),
+        )[:NOTICE_FUSION_TOP_K]
+        trace["rrf_candidates"] = len(fused)
+
+        reranked, rerank_trace = await rerank_candidates(
+            question,
+            fused,
+            primary=self.reranker,
+            fallback=self.deepseek,
+            top_n=NOTICE_FUSION_TOP_K,
+        )
+        trace.update(rerank_trace)
+        if rerank_trace.get("rerank_status") in {"ok", "fallback_ok"}:
+            min_score = (
+                NOTICE_RERANK_MIN_SCORE
+                if slots.intent in {"notice_query", "process_query"}
+                else NOTICE_POLICY_QUERY_MIN_SCORE
+            )
+            before_filter = len(reranked)
+            reranked = [
+                candidate
+                for candidate in reranked
+                if candidate.rerank_score is not None
+                and candidate.rerank_score >= min_score
+            ]
+            trace["notice_min_score"] = min_score
+            trace["low_score_filtered"] = before_filter - len(reranked)
+        relevance = [
+            candidate.rerank_score
+            if candidate.rerank_score is not None
+            else candidate.rrf_score
+            for candidate in reranked
+        ]
+        deduplicated = select_mmr(reranked, relevance, lambda_=0.7)
+        trimmed = trim_by_token_budget(deduplicated, budget=NOTICE_TOKEN_BUDGET)
+        trace["mmr_candidates"] = len(deduplicated)
+        trace["final_candidates"] = len(trimmed)
+        return trimmed, trace
+
+    async def _vector_policy_candidates(
+        self,
+        query_embedding: list[float] | None,
+        *,
+        valid_doc_ids: set[int] | None,
+        limit: int,
+    ) -> list[RetrievalCandidate]:
+        if query_embedding is None:
+            return []
+        if valid_doc_ids is not None and not valid_doc_ids:
+            return []
+        statement = (
+            select(PolicyChunk, PolicyDocument)
+            .join(PolicyDocument, PolicyChunk.document_id == PolicyDocument.id)
+            .where(PolicyChunk.embedding.is_not(None))
+            .order_by(PolicyChunk.embedding.cosine_distance(query_embedding))
+            .limit(limit)
+        )
+        if valid_doc_ids is not None:
+            statement = statement.where(PolicyChunk.document_id.in_(valid_doc_ids))
+        rows = (await self.session.execute(statement)).all()
+        candidates: list[RetrievalCandidate] = []
+        for chunk, document in rows:
+            distance = getattr(chunk, "_distance", None)
+            candidates.append(
+                RetrievalCandidate(
+                    key=f"policy:{chunk.id}",
+                    source_type="正式政策",
+                    content=chunk.content,
+                    doc_title=document.title,
+                    doc_number=document.doc_number,
+                    clause_number=chunk.clause_number,
+                    section_title=chunk.section_title,
+                    status=document.status,
+                    source_url=document.source_url,
+                    doc_id=document.id,
+                    chunk_id=chunk.id,
+                    source_portal=document.source_portal,
+                    embedding=_as_float_list(chunk.embedding),
+                    vector_score=float(1.0 - distance) if distance is not None else None,
+                )
+            )
+        return candidates
+
+    async def _vector_notice_candidates(
+        self,
+        query_embedding: list[float] | None,
+        *,
+        limit: int,
+    ) -> list[RetrievalCandidate]:
+        if query_embedding is None:
+            return []
+        statement = (
+            select(NoticeSnapshot)
+            .where(
+                NoticeSnapshot.embedding.is_not(None),
+                NoticeSnapshot.is_expired.is_(False),
+            )
+            .order_by(NoticeSnapshot.embedding.cosine_distance(query_embedding))
+            .limit(limit)
+        )
+        notices = list(await self.session.scalars(statement))
+        return [_candidate_from_notice(notice) for notice in notices]
+
+
+async def _gather_scored_calls(
+    vector_task: Any,
+    bm25_task: Any,
+) -> tuple[Any, Any]:
+    return await asyncio.gather(vector_task, bm25_task, return_exceptions=True)
+
+
+async def rerank_candidates(
+    query: str,
+    candidates: list[RetrievalCandidate],
+    *,
+    primary: Any,
+    fallback: Any,
+    top_n: int,
+) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
+    """优先 BGE；失败后降级 DeepSeek，仍失败则保留 RRF 顺序。"""
+
+    trace: dict[str, Any] = {
+        "rerank_fallback": False,
+        "rerank_provider": None,
+    }
+    if not candidates:
+        trace["rerank_status"] = "empty"
+        return [], trace
+
+    documents = [candidate.content for candidate in candidates]
+    primary_available = bool(primary and getattr(primary, "is_configured", False))
+    if primary_available:
+        try:
+            outcome: RerankOutcome = await primary.rerank(
+                query,
+                documents,
+                top_n=top_n,
+            )
+            trace["rerank_status"] = "ok"
+            trace["rerank_provider"] = outcome.metadata.provider
+            trace["rerank_metadata"] = outcome.metadata.model_dump()
+            return _apply_rerank(candidates, outcome, top_n), trace
+        except Exception as exc:
+            logger.warning("bge-reranker-v2-m3 不可用，降级为 DeepSeek 重排：%s", exc)
+            trace["primary_error"] = str(exc)
+            trace["rerank_fallback"] = True
+    else:
+        trace["rerank_status"] = "primary_not_configured"
+        trace["rerank_fallback"] = True
+
+    fallback_available = bool(fallback and getattr(fallback, "is_configured", False))
+    if fallback_available:
+        try:
+            outcome = await fallback.rerank_documents(
+                query,
+                documents,
+                top_n=top_n,
+                fallback_used=True,
+            )
+            trace["rerank_status"] = "fallback_ok"
+            trace["rerank_provider"] = outcome.metadata.provider
+            trace["rerank_metadata"] = outcome.metadata.model_dump()
+            return _apply_rerank(candidates, outcome, top_n), trace
+        except Exception as exc:
+            logger.warning("DeepSeek 列表式重排也失败，保留 RRF 排序：%s", exc)
+            trace["fallback_error"] = str(exc)
+
+    trace["rerank_status"] = "degraded_rrf_order"
+    trace["rerank_fallback"] = True
+    ordered = sorted(
+        candidates,
+        key=lambda candidate: (-candidate.rrf_score, candidate.key),
+    )[:top_n]
+    return ordered, trace
+
+
+def _apply_rerank(
+    candidates: list[RetrievalCandidate],
+    outcome: RerankOutcome,
+    top_n: int,
+) -> list[RetrievalCandidate]:
+    for item in outcome.items:
+        if 0 <= item.index < len(candidates):
+            candidates[item.index].rerank_score = item.score
+    ordered = sorted(
+        candidates,
+        key=lambda candidate: (
+            candidate.rerank_score is None,
+            -(candidate.rerank_score or 0.0),
+            -candidate.rrf_score,
+            candidate.key,
+        ),
+    )
+    return ordered[:top_n]
+
+
+def _candidate_from_bm25_policy(entry: Bm25PolicyEntry) -> RetrievalCandidate:
+    return RetrievalCandidate(
+        key=_policy_key(entry),
+        source_type="正式政策",
+        content=entry.content,
+        doc_title=entry.title,
+        doc_number=entry.doc_number,
+        clause_number=entry.clause_number,
+        section_title=entry.section_title,
+        status=entry.status,
+        source_url=entry.source_url,
+        doc_id=entry.document_id,
+        chunk_id=entry.chunk_id,
+        source_portal=entry.source_portal,
+        embedding=entry.embedding,
+    )
+
+
+def _candidate_from_bm25_notice(entry: Bm25NoticeEntry) -> RetrievalCandidate:
+    return RetrievalCandidate(
+        key=_notice_key(entry),
+        source_type=NOTICE_SOURCE_TYPES.get(entry.notice_type, "时效通知"),
+        content=entry.content or entry.title,
+        doc_title=entry.title,
+        status="expired" if entry.is_expired else "active",
+        source_url=entry.source_url,
+        fetched_at=entry.fetched_at,
+        publish_date=entry.publish_date,
+        is_expired=entry.is_expired,
+        notice_id=entry.notice_id,
+        source_portal=entry.source_portal,
+        embedding=entry.embedding,
+    )
+
+
+def _candidate_from_notice(notice: NoticeSnapshot) -> RetrievalCandidate:
+    return RetrievalCandidate(
+        key=f"notice:{notice.id}",
+        source_type=NOTICE_SOURCE_TYPES.get(notice.notice_type, "时效通知"),
+        content=(notice.content or notice.title).strip(),
+        doc_title=notice.title,
+        status="expired" if notice.is_expired else "active",
+        source_url=notice.source_url,
+        fetched_at=notice.fetched_at.isoformat() if notice.fetched_at else None,
+        publish_date=notice.publish_date.isoformat() if notice.publish_date else None,
+        is_expired=notice.is_expired,
+        notice_id=notice.id,
+        source_portal=notice.source_portal,
+        embedding=_as_float_list(notice.embedding),
+    )
+
+
+def _policy_key(entry: Bm25PolicyEntry) -> str:
+    return f"policy:{entry.chunk_id}"
+
+
+def _notice_key(entry: Bm25NoticeEntry) -> str:
+    return f"notice:{entry.notice_id}"
+
+
+def _as_float_list(value: Any) -> list[float] | None:
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [float(item) for item in value]
+    if hasattr(value, "tolist"):
+        converted = value.tolist()
+        if isinstance(converted, list):
+            return [float(item) for item in converted]
+    return None

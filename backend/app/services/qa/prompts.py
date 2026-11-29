@@ -1,0 +1,110 @@
+"""G0 / G1 / G2 提示词构造。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from app.services.retrieval.types import Evidence, QuerySlots, VersionContext
+
+G0_SYSTEM_PROMPT = """你是浙江财经大学学生政策咨询助手。
+本轮没有提供任何检索证据，请仅依据你已有的通识回答，并明确说明：
+1. 不得编造具体文号、条款号、原文链接或校内办理地点；
+2. 涉及学校具体规定时必须提醒用户以学校正式文件为准；
+3. 不确定时直接说明不确定，不得强行给出确定性结论。"""
+
+G1_SYSTEM_PROMPT = """你是浙江财经大学学生政策问答助手。
+请仅依据下方编号证据回答问题，不要使用常识补全。
+要求：
+1. 每个关键结论后必须标注证据编号，如 [1][2]；
+2. 证据可能包含已废止或待核验文件，必须如实说明其效力状态；
+3. 证据不足时明确说明，不得编造文号、条款或链接。"""
+
+G2_SYSTEM_PROMPT = """你是浙江财经大学学生政策问答助手，严格执行引用落地。
+请仅依据下方编号证据与系统版本信息回答，禁止使用证据之外的知识补全。
+强制规则：
+1. 每个关键结论后必须标注证据编号，如 [1][2]；
+2. 不得引用证据列表之外的编号；
+3. 现行有效政策优先；已废止、待核验版本不得作为现行依据；
+4. 同一事项存在多个有效版本、通知已过期或证据不足时，必须明确说明局限；
+5. 正式制度与时效通知冲突时，以正式制度为准，并提示通知仅供当年办理参考；
+6. 不得给出“符合/不符合”的个人资格判定，只能说明公开条件；
+7. 只讨论编号证据中实际出现的内容，不得声称另存在未被列出的证据。"""
+
+
+def build_g0_messages(question: str) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": G0_SYSTEM_PROMPT},
+        {"role": "user", "content": f"学生问题：{question}"},
+    ]
+
+
+def build_g1_messages(question: str, evidence: list[Evidence]) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": G1_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"学生问题：{question}\n\n"
+                "编号证据：\n"
+                + "\n\n".join(item.to_prompt_block() for item in evidence)
+            ),
+        },
+    ]
+
+
+def build_g2_messages(
+    question: str,
+    slots: QuerySlots,
+    evidence: list[Evidence],
+    version_context: VersionContext,
+    process_context: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    sections = [
+        f"学生问题：{question}",
+        "显式槽位："
+        + json.dumps(slots.to_dict(), ensure_ascii=False, separators=(",", ":")),
+        "系统版本信息：\n" + format_version_context(version_context),
+    ]
+    if process_context:
+        sections.append(
+            "系统预置流程清单（仅作办理参考，不可替代政策依据）：\n"
+            + json.dumps(process_context, ensure_ascii=False, indent=2)
+        )
+    sections.append(
+        "编号证据：\n" + "\n\n".join(item.to_prompt_block() for item in evidence)
+    )
+    return [
+        {"role": "system", "content": G2_SYSTEM_PROMPT},
+        {"role": "user", "content": "\n\n".join(sections)},
+    ]
+
+
+def format_version_context(context: VersionContext) -> str:
+    if not context.matched_documents:
+        return "未匹配到具体版本记录。"
+
+    status_labels = {
+        "effective": "现行有效",
+        "repealed": "已废止",
+        "pending_review": "待核验",
+    }
+    lines: list[str] = []
+    for document in context.matched_documents:
+        target = "；用户询问的目标版本" if document.is_target else ""
+        version = f"；版本年份 {document.version_year}" if document.version_year else ""
+        lines.append(
+            f"- id={document.id} 《{document.title}》"
+            f"文号：{document.doc_number or '未标注'}；"
+            f"状态：{status_labels.get(document.status, document.status)}"
+            f"{version}{target}；原文：{document.source_url or '未提供'}"
+        )
+    for relation in context.relations:
+        lines.append(
+            f"- 关系：新版 id={relation.new_doc_id} "
+            f"{relation.relation_type} 旧版 id={relation.old_doc_id}；"
+            f"附则依据：{relation.evidence_clause or '未提供'}"
+        )
+    if context.warnings:
+        lines.append("- 系统提示：" + "；".join(context.warnings))
+    return "\n".join(lines)

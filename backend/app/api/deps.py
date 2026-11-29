@@ -1,6 +1,6 @@
-"""路由公共依赖：当前用户与管理员权限。"""
+"""路由公共依赖：当前用户、管理员权限与问答服务。"""
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.security import decode_access_token
 from app.models.user import User
+from app.services.qa.service import QAService
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -54,3 +55,16 @@ async def require_admin(current_user: User = Depends(get_current_user)) -> User:
             message="该操作仅限管理员执行",
         )
     return current_user
+
+
+def get_qa_service(request: Request) -> QAService:
+    """从应用生命周期取出共享模型客户端与问答服务。"""
+
+    service = getattr(request.app.state, "qa_service", None)
+    if service is None:
+        raise AppError(
+            status_code=503,
+            code="QA_SERVICE_UNAVAILABLE",
+            message="问答服务尚未初始化，请稍后重试",
+        )
+    return service

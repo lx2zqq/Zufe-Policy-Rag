@@ -30,12 +30,21 @@ class Settings(BaseSettings):
 
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-chat"
     zhipu_api_key: str = ""
+    zhipu_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     zhipu_embedding_model: str = "embedding-3"
     embedding_dim: int = Field(default=1024, ge=1)
     rerank_api_key: str = ""
     rerank_base_url: str = ""
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
+
+    # 外部模型统一超时与重试策略（Phase 3）。
+    embedding_timeout_seconds: float = Field(default=15.0, gt=0)
+    rerank_timeout_seconds: float = Field(default=15.0, gt=0)
+    chat_timeout_seconds: float = Field(default=45.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+    llm_backoff_base_seconds: float = Field(default=0.5, ge=0)
 
     admin_username: str = "admin"
     admin_password: str = ""
