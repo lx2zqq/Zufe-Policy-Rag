@@ -1,0 +1,216 @@
+"""管理端 API Schema。"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.schemas.feedback import AdminStatus, IssueTag, Rating
+from app.schemas.notices import NoticeListItem
+from app.schemas.policies import (
+    PolicyListItem,
+    PolicyRelationLink,
+    PolicyStatus,
+    RelationType,
+)
+
+SourcePortal = Literal["open", "xsgl", "jwc"]
+NoticeType = Literal["notice", "guide", "calendar"]
+
+
+class PolicyUploadMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: str | None = Field(default=None, max_length=500)
+    doc_number: str | None = Field(default=None, max_length=100)
+    category: str | None = Field(default=None, max_length=100)
+    source_portal: SourcePortal = "open"
+    source_url: str | None = Field(default=None, max_length=2000)
+    issue_date: date | None = None
+    effective_date: date | None = None
+    status: PolicyStatus | None = None
+    applicable_grades: list[str] | None = None
+    applicable_student_types: list[str] | None = None
+
+    @field_validator("applicable_grades", "applicable_student_types")
+    @classmethod
+    def normalize_lists(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized = [item.strip() for item in value if item.strip()]
+        return normalized or None
+
+
+class PolicyChunkPreview(BaseModel):
+    clause_number: str | None = None
+    section_title: str | None = None
+    content: str
+    token_count: int
+    chunk_index: int
+
+
+class PolicyUploadResponse(BaseModel):
+    document: PolicyListItem
+    created: bool
+    status: PolicyStatus
+    review_reasons: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    chunk_count: int
+    preview: list[PolicyChunkPreview]
+
+
+class PolicyUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    doc_number: str | None = Field(default=None, max_length=100)
+    category: str | None = Field(default=None, max_length=100)
+    source_url: str | None = Field(default=None, max_length=2000)
+    attachment_url: str | None = Field(default=None, max_length=2000)
+    issue_date: date | None = None
+    effective_date: date | None = None
+    status: PolicyStatus | None = None
+    applicable_grades: list[str] | None = None
+    applicable_student_types: list[str] | None = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> PolicyUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("至少提供一个待修改字段")
+        return self
+
+
+class PolicyMutationResponse(BaseModel):
+    document: PolicyListItem
+    chunk_count: int
+    message: str
+
+
+class PolicyRelationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    new_doc_id: int = Field(gt=0)
+    old_doc_id: int = Field(gt=0)
+    relation_type: RelationType
+    evidence_clause: str | None = Field(default=None, max_length=5000)
+
+    @model_validator(mode="after")
+    def validate_relation(self) -> PolicyRelationRequest:
+        if self.new_doc_id == self.old_doc_id:
+            raise ValueError("新旧文档不能相同")
+        return self
+
+
+class PolicyRelationResponse(BaseModel):
+    relation: PolicyRelationLink
+    old_status: str
+    new_status: str
+    message: str
+
+
+class IndexRebuildRequest(BaseModel):
+    batch_size: int = Field(default=16, ge=1, le=64)
+    force: bool = False
+
+
+class IndexRebuildResponse(BaseModel):
+    embedded_policy_chunks: int
+    embedded_notices: int
+    skipped_empty: int
+    failed: int
+    prompt_tokens: int
+    elapsed_seconds: float
+    bm25: dict[str, Any]
+    errors: list[str] = Field(default_factory=list)
+
+
+class NoticeRefreshRequest(BaseModel):
+    mode: Literal["smoke", "full"] = "smoke"
+
+
+class NoticeRefreshResponse(BaseModel):
+    mode: Literal["smoke", "full"]
+    notices_new: int
+    notices_updated: int
+    notices_skipped: int
+    notices_failed: int
+    total_notices: int
+    elapsed_seconds: float
+    bm25: dict[str, Any]
+    log_tail: str | None = None
+
+
+class NoticeUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    notice_type: NoticeType | None = None
+    publish_date: date | None = None
+    content: str | None = None
+    attachment_links: list[str] | None = None
+    is_expired: bool | None = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> NoticeUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("至少提供一个待修改字段")
+        return self
+
+
+class NoticeUpdateResponse(BaseModel):
+    notice: NoticeListItem
+    embedding_cleared: bool
+    message: str
+
+
+class AdminFeedbackItem(BaseModel):
+    id: int
+    qa_record_id: int
+    user_id: int | None = None
+    rating: Rating
+    issue_tag: IssueTag | None = None
+    comment: str | None = None
+    admin_status: AdminStatus
+    admin_note: str | None = None
+    created_at: datetime
+    question: str | None = None
+
+
+class AdminFeedbackListResponse(BaseModel):
+    items: list[AdminFeedbackItem]
+    page: int
+    page_size: int
+    total: int
+    pages: int
+
+
+class AdminFeedbackUpdate(BaseModel):
+    admin_status: AdminStatus | None = None
+    admin_note: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def require_change(self) -> AdminFeedbackUpdate:
+        if not self.model_fields_set:
+            raise ValueError("至少提供一个待修改字段")
+        return self
+
+
+class AdminFeedbackResponse(BaseModel):
+    feedback: AdminFeedbackItem
+    message: str
+
+
+class HealthReportResponse(BaseModel):
+    generated_at: datetime
+    pending_review_documents: int
+    repealed_documents: int
+    expired_notices: int
+    missing_policy_embeddings: int
+    missing_notice_embeddings: int
+    pending_feedbacks: int
+    total_policy_chunks: int
+    total_notices: int
+    bm25: dict[str, Any]
+    bm25_synced: bool

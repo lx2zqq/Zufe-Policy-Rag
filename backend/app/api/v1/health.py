@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import __version__
 from app.core.config import settings
 from app.core.database import get_db
-from app.schemas.health import ComponentHealth, HealthResponse
+from app.schemas.health import Bm25Health, ComponentHealth, HealthResponse
 from app.services.retrieval.bm25_index import bm25_index
 
 DATABASE_ERROR_MESSAGE = "PostgreSQL 连接失败，请检查数据库服务"
@@ -60,7 +60,7 @@ async def health_check(
         pgvector = ComponentHealth(status="error", detail="数据库不可用，跳过扩展检查")
 
     bm25_state = bm25_index.health()
-    bm25 = ComponentHealth(
+    bm25 = Bm25Health(
         status=bm25_state["status"],
         detail=str(bm25_state["detail"]),
         policy_chunks=bm25_state.get("policy_chunks"),

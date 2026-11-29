@@ -12,7 +12,7 @@ from app.services.llm.client import (
     RerankItem,
     RerankOutcome,
 )
-from app.services.llm.deepseek import ChatResult, DeepSeekClient
+from app.services.llm.deepseek import ChatResult, ChatStreamChunk, DeepSeekClient
 from app.services.llm.reranker import RerankerClient
 from app.services.llm.zhipu import EmbeddingOutcome, ZhipuEmbeddingClient
 
@@ -48,6 +48,7 @@ __all__ = [
     "BaseHTTPClient",
     "CallMetadata",
     "ChatResult",
+    "ChatStreamChunk",
     "DeepSeekClient",
     "EmbeddingOutcome",
     "LLMClients",

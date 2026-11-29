@@ -1,0 +1,678 @@
+"""G3 六个正交工具的实现与严格参数校验注册表。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyChunk, PolicyDocument
+from app.services.agent.schemas import (
+    AskClarificationArgs,
+    ComparePolicyVersionsArgs,
+    GetPolicyClausesArgs,
+    GetProcessChecklistArgs,
+    SearchNoticesArgs,
+    SearchPolicyArgs,
+    ToolArgs,
+)
+from app.services.agent.state import AgentState, ClarificationRequest
+from app.services.ingestion.metadata_extractor import normalize_doc_number
+from app.services.ingestion.process_defaults import normalize_checklist_fields
+from app.services.policy_diff import (
+    PolicyDiffError,
+    compare_policy_ids,
+    document_summary,
+    resolve_version_pair,
+)
+from app.services.retrieval.slot_extractor import extract_slots
+from app.services.retrieval.types import Evidence, VersionContext
+
+NOTICE_TYPE_LABELS = {
+    "notice": "时效通知",
+    "guide": "办事指南",
+    "calendar": "校历",
+}
+
+
+class ToolValidationError(ValueError):
+    """工具名称未知或参数不符合 Schema。"""
+
+
+class ToolExecutionError(RuntimeError):
+    """工具执行过程中的业务错误。"""
+
+
+@dataclass(slots=True)
+class ToolContext:
+    db: AsyncSession
+    retriever: Any
+    version_resolver: Any
+
+
+@dataclass(slots=True)
+class ToolResult:
+    tool_name: str
+    ok: bool
+    summary: str
+    data: dict[str, Any] = field(default_factory=dict)
+    evidence: list[Evidence] = field(default_factory=list)
+    version_context: VersionContext | None = None
+    process_context: dict[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class ToolSpec:
+    name: str
+    description: str
+    args_model: type[ToolArgs]
+    handler: Any
+
+
+class ToolRegistry:
+    """工具注册、Schema 生成、严格校验与统一执行入口。"""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, ToolSpec] = {}
+
+    def register(self, spec: ToolSpec) -> None:
+        if spec.name in self._tools:
+            raise ValueError(f"工具重复注册：{spec.name}")
+        self._tools[spec.name] = spec
+
+    @property
+    def names(self) -> list[str]:
+        return list(self._tools)
+
+    def prompt_payload(self, *, exclude: set[str] | None = None) -> list[dict[str, Any]]:
+        excluded = exclude or set()
+        return [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.args_model.model_json_schema(),
+            }
+            for name, spec in self._tools.items()
+            if name not in excluded
+        ]
+
+    async def execute(
+        self,
+        name: str,
+        raw_args: dict[str, Any],
+        *,
+        state: AgentState,
+        context: ToolContext,
+    ) -> ToolResult:
+        spec = self._tools.get(name)
+        if spec is None:
+            raise ToolValidationError(f"未知工具：{name or '空'}")
+        if name == "ask_clarification" and state.clarification_asked:
+            raise ToolExecutionError("本轮已追问过，禁止重复追问，应直接给出条件式回答")
+        try:
+            args = spec.args_model.model_validate(raw_args)
+        except ValidationError as exc:
+            raise ToolValidationError(_format_validation_error(exc)) from exc
+
+        result: ToolResult = await spec.handler(args, state=state, context=context)
+        state.add_evidence(result.evidence)
+        if result.version_context is not None:
+            state.version_context = result.version_context
+        if result.process_context is not None:
+            state.add_process_context(result.process_context)
+        state.add_observation(
+            {
+                "tool_name": result.tool_name,
+                "ok": result.ok,
+                "summary": result.summary,
+                "evidence_count": len(result.evidence),
+            }
+        )
+        return result
+
+
+def build_default_registry() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(
+        ToolSpec(
+            name="search_policy",
+            description="在现行有效政策中做版本感知混合检索；需要历史版本时设置 include_repealed=true。",
+            args_model=SearchPolicyArgs,
+            handler=_search_policy,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="get_policy_clauses",
+            description="按文档 ID 或文号与条款号精确读取条款，并返回相邻上下文。",
+            args_model=GetPolicyClausesArgs,
+            handler=_get_policy_clauses,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="compare_policy_versions",
+            description="解析政策废止/修订链并输出条款级差异。",
+            args_model=ComparePolicyVersionsArgs,
+            handler=_compare_policy_versions,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="search_notices_and_calendar",
+            description="检索本地时效通知、办事指南与校历，返回抓取时间和附件链接。",
+            args_model=SearchNoticesArgs,
+            handler=_search_notices_and_calendar,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="get_process_checklist",
+            description="查询结构化办事流程清单；缺失字段固定显示未在公开材料中找到。",
+            args_model=GetProcessChecklistArgs,
+            handler=_get_process_checklist,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="ask_clarification",
+            description="仅在关键槽位缺失且影响适用版本时追问一次；已追问过则不得再次调用。",
+            args_model=AskClarificationArgs,
+            handler=_ask_clarification,
+        )
+    )
+    return registry
+
+
+async def _search_policy(
+    args: SearchPolicyArgs,
+    *,
+    state: AgentState,
+    context: ToolContext,
+) -> ToolResult:
+    slots = extract_slots(
+        args.query,
+        grade_hint=args.grade or state.slots.grade,
+        student_type_hint=args.student_type or state.slots.student_type,
+    )
+    if args.include_repealed:
+        slots.intent = "version_check"
+    version_context = await context.version_resolver.resolve(
+        context.db,
+        slots,
+        question=args.query,
+    )
+    bundle = await context.retriever.retrieve_policy_only(
+        args.query,
+        slots,
+        version_context,
+        top_k=args.top_k,
+    )
+    evidence = bundle.policy_evidence
+    summary = f"命中 {len(evidence)} 条政策条款"
+    if version_context.version_conflict:
+        summary += "，检测到多版本冲突"
+    return ToolResult(
+        tool_name="search_policy",
+        ok=bool(evidence),
+        summary=summary,
+        data={
+            "query": args.query,
+            "evidence": _evidence_summaries(evidence),
+            "version_conflict": version_context.version_conflict,
+            "warnings": version_context.warnings,
+            "matched_documents": [
+                document.to_dict() for document in version_context.matched_documents
+            ],
+            "trace": bundle.trace,
+        },
+        evidence=evidence,
+        version_context=version_context,
+    )
+
+
+async def _get_policy_clauses(
+    args: GetPolicyClausesArgs,
+    *,
+    state: AgentState,
+    context: ToolContext,
+) -> ToolResult:
+    document = await _resolve_document(
+        context.db,
+        doc_id=args.doc_id,
+        doc_number=args.doc_number,
+    )
+    if document is None:
+        return ToolResult(
+            tool_name="get_policy_clauses",
+            ok=False,
+            summary="未找到指定政策文档",
+            data={"doc_id": args.doc_id, "doc_number": args.doc_number},
+        )
+
+    chunks = list(
+        await context.db.scalars(
+            select(PolicyChunk)
+            .where(PolicyChunk.document_id == document.id)
+            .order_by(PolicyChunk.chunk_index, PolicyChunk.id)
+        )
+    )
+    requested = {_clause_core(value) for value in args.clause_numbers}
+    matched_positions = [
+        index
+        for index, chunk in enumerate(chunks)
+        if chunk.clause_number and _clause_core(chunk.clause_number) in requested
+    ]
+    if not matched_positions:
+        return ToolResult(
+            tool_name="get_policy_clauses",
+            ok=False,
+            summary=f"《{document.title}》中未找到指定条款",
+            data={
+                "document": document_summary(document),
+                "clause_numbers": args.clause_numbers,
+            },
+        )
+
+    context_positions = sorted(
+        {
+            position
+            for matched in matched_positions
+            for position in (matched - 1, matched, matched + 1)
+            if 0 <= position < len(chunks)
+        }
+    )
+    evidence = [_chunk_to_evidence(chunks[position], document) for position in context_positions]
+    requested_evidence = [
+        _chunk_to_evidence(chunks[position], document) for position in matched_positions
+    ]
+    return ToolResult(
+        tool_name="get_policy_clauses",
+        ok=True,
+        summary=f"读取《{document.title}》{len(matched_positions)} 条目标条款及上下文",
+        data={
+            "document": document_summary(document),
+            "requested_clause_numbers": args.clause_numbers,
+            "requested": _evidence_summaries(requested_evidence),
+            "context": _evidence_summaries(evidence),
+        },
+        evidence=evidence,
+        version_context=state.version_context,
+    )
+
+
+async def _compare_policy_versions(
+    args: ComparePolicyVersionsArgs,
+    *,
+    state: AgentState,
+    context: ToolContext,
+) -> ToolResult:
+    try:
+        old_document, new_document, relations = await resolve_version_pair(
+            context.db,
+            topic_or_doc_number=args.topic_or_doc_number,
+            old_doc_id=args.old_doc_id,
+            new_doc_id=args.new_doc_id,
+        )
+        old_document, new_document, relations, diff = await compare_policy_ids(
+            context.db,
+            old_doc_id=old_document.id,
+            new_doc_id=new_document.id,
+        )
+    except PolicyDiffError as exc:
+        return ToolResult(
+            tool_name="compare_policy_versions",
+            ok=False,
+            summary=str(exc),
+            data={"topic_or_doc_number": args.topic_or_doc_number},
+        )
+
+    evidence = _diff_evidence(old_document, new_document, diff)
+    changed_count = len(diff["added"]) + len(diff["removed"]) + len(diff["changed"])
+    summary = (
+        f"对比《{old_document.title}》与《{new_document.title}》，"
+        f"发现 {changed_count} 处条款差异"
+    )
+    return ToolResult(
+        tool_name="compare_policy_versions",
+        ok=True,
+        summary=summary,
+        data={
+            "old_document": document_summary(old_document),
+            "new_document": document_summary(new_document),
+            "relations": [
+                {
+                    "relation_type": relation.relation_type,
+                    "evidence_clause": relation.evidence_clause,
+                }
+                for relation in relations
+            ],
+            "diff": {
+                "added": diff["added"][:12],
+                "removed": diff["removed"][:12],
+                "changed": diff["changed"][:12],
+                "unchanged_count": diff["unchanged_count"],
+            },
+        },
+        evidence=evidence,
+        version_context=state.version_context,
+    )
+
+
+async def _search_notices_and_calendar(
+    args: SearchNoticesArgs,
+    *,
+    state: AgentState,
+    context: ToolContext,
+) -> ToolResult:
+    slots = extract_slots(
+        args.query,
+        grade_hint=state.slots.grade,
+        student_type_hint=state.slots.student_type,
+    )
+    slots.intent = "notice_query"
+    retrieval_top_k = args.top_k if args.notice_type is None else max(args.top_k * 2, 8)
+    bundle = await context.retriever.retrieve_notices_only(
+        args.query,
+        slots=slots,
+        include_expired=not args.only_active,
+        top_k=retrieval_top_k,
+    )
+    evidence = bundle.notice_evidence
+    if args.notice_type:
+        expected_source = NOTICE_TYPE_LABELS[args.notice_type]
+        evidence = [item for item in evidence if item.source_type == expected_source]
+    evidence = evidence[: args.top_k]
+
+    notice_ids = [item.notice_id for item in evidence if item.notice_id is not None]
+    attachments: dict[int, list[str]] = {}
+    if notice_ids:
+        notices = list(
+            await context.db.scalars(
+                select(NoticeSnapshot).where(NoticeSnapshot.id.in_(notice_ids))
+            )
+        )
+        attachments = {notice.id: list(notice.attachment_links or []) for notice in notices}
+
+    data_items = []
+    for item in evidence:
+        data_items.append(
+            {
+                **_evidence_summary(item),
+                "attachment_links": attachments.get(item.notice_id or 0, []),
+                "is_expired": item.is_expired,
+            }
+        )
+    return ToolResult(
+        tool_name="search_notices_and_calendar",
+        ok=bool(evidence),
+        summary=f"命中 {len(evidence)} 条通知/指南/校历快照",
+        data={
+            "query": args.query,
+            "notice_type": args.notice_type,
+            "only_active": args.only_active,
+            "items": data_items,
+            "trace": bundle.trace,
+        },
+        evidence=evidence,
+    )
+
+
+async def _get_process_checklist(
+    args: GetProcessChecklistArgs,
+    *,
+    state: AgentState,
+    context: ToolContext,
+) -> ToolResult:
+    checklists = list(
+        await context.db.scalars(
+            select(ProcessChecklist).order_by(ProcessChecklist.id)
+        )
+    )
+    query = args.process_name.strip()
+    exact = next((item for item in checklists if item.process_name == query), None)
+    fuzzy = next(
+        (
+            item
+            for item in checklists
+            if query in item.process_name or item.process_name in query
+        ),
+        None,
+    )
+    checklist = exact or fuzzy
+    if checklist is None:
+        return ToolResult(
+            tool_name="get_process_checklist",
+            ok=False,
+            summary=f"未找到“{args.process_name}”流程清单",
+            data={"process_name": args.process_name},
+        )
+
+    fields = normalize_checklist_fields(checklist.steps_json)
+    process_context = {
+        "process_name": checklist.process_name,
+        "category": checklist.category,
+        "steps": fields,
+        "updated_at": checklist.updated_at.isoformat() if checklist.updated_at else None,
+    }
+    return ToolResult(
+        tool_name="get_process_checklist",
+        ok=True,
+        summary=f"读取“{checklist.process_name}”流程清单",
+        data={
+            "process_name": checklist.process_name,
+            "category": checklist.category,
+            **fields,
+            "source_doc_ids": list(checklist.source_doc_ids or []),
+            "source_notice_ids": list(checklist.source_notice_ids or []),
+            "updated_at": process_context["updated_at"],
+        },
+        process_context=process_context,
+    )
+
+
+async def _ask_clarification(
+    args: AskClarificationArgs,
+    *,
+    state: AgentState,
+    context: ToolContext,
+) -> ToolResult:
+    slot_attr = {
+        "grade": "grade",
+        "student_type": "student_type",
+        "topic": "policy_topic",
+    }[args.missing_slot]
+    current_value = getattr(state.slots, slot_attr, None)
+    if current_value:
+        raise ToolExecutionError(
+            f"{args.missing_slot} 已明确，不满足追问条件，请直接检索或回答"
+        )
+    clarification = ClarificationRequest(
+        missing_slot=args.missing_slot,
+        question_to_user=args.question_to_user,
+        options=args.options,
+    )
+    state.clarification = clarification
+    state.final_ready = True
+    return ToolResult(
+        tool_name="ask_clarification",
+        ok=True,
+        summary=args.question_to_user,
+        data=clarification.to_dict(),
+    )
+
+
+async def _resolve_document(
+    session: AsyncSession,
+    *,
+    doc_id: int | None,
+    doc_number: str | None,
+) -> PolicyDocument | None:
+    by_id: PolicyDocument | None = None
+    if doc_id is not None:
+        by_id = await session.get(PolicyDocument, doc_id)
+        if by_id is None:
+            return None
+    if not doc_number:
+        return by_id
+
+    normalized = normalize_doc_number(doc_number)
+    documents = list(await session.scalars(select(PolicyDocument).order_by(PolicyDocument.id)))
+    by_number = next(
+        (
+            document
+            for document in documents
+            if document.doc_number
+            and normalize_doc_number(document.doc_number) == normalized
+        ),
+        None,
+    )
+    if by_id is not None:
+        if by_number is None or by_number.id != by_id.id:
+            return None
+        return by_id
+    return by_number
+
+
+def _chunk_to_evidence(chunk: PolicyChunk, document: PolicyDocument) -> Evidence:
+    return Evidence(
+        index=0,
+        source_type="正式政策",
+        content=chunk.content,
+        doc_title=document.title,
+        doc_number=document.doc_number,
+        clause_number=chunk.clause_number,
+        section_title=chunk.section_title,
+        status=document.status,
+        source_url=document.source_url,
+        doc_id=document.id,
+        chunk_id=chunk.id,
+        source_portal=document.source_portal,
+    )
+
+
+def _diff_evidence(
+    old_document: PolicyDocument,
+    new_document: PolicyDocument,
+    diff: dict[str, Any],
+) -> list[Evidence]:
+    evidence: list[Evidence] = []
+    for status, document in (
+        ("removed", old_document),
+        ("changed", old_document),
+        ("added", new_document),
+        ("changed", new_document),
+    ):
+        entries = diff.get(status if status != "changed" else "changed", [])
+        for entry in entries:
+            if status == "removed":
+                content = entry.get("old_content")
+            elif status == "added":
+                content = entry.get("new_content")
+            else:
+                content = (
+                    entry.get("old_content")
+                    if document.id == old_document.id
+                    else entry.get("new_content")
+                )
+            if not content:
+                continue
+            evidence.append(
+                Evidence(
+                    index=0,
+                    source_type="正式政策",
+                    content=content,
+                    doc_title=document.title,
+                    doc_number=document.doc_number,
+                    clause_number=entry.get("clause_number"),
+                    section_title=entry.get("section_title"),
+                    status=document.status,
+                    source_url=document.source_url,
+                    doc_id=document.id,
+                    source_portal=document.source_portal,
+                )
+            )
+            if len(evidence) >= 8:
+                return evidence
+    return evidence
+
+
+def _evidence_summary(evidence: Evidence) -> dict[str, Any]:
+    return {
+        "index": evidence.index,
+        "source_type": evidence.source_type,
+        "doc_title": evidence.doc_title,
+        "doc_number": evidence.doc_number,
+        "clause_number": evidence.clause_number,
+        "status": evidence.status,
+        "source_url": evidence.source_url,
+        "fetched_at": evidence.fetched_at,
+        "excerpt": evidence.content[:160],
+    }
+
+
+def _evidence_summaries(evidence: list[Evidence]) -> list[dict[str, Any]]:
+    return [_evidence_summary(item) for item in evidence]
+
+
+def _format_validation_error(exc: ValidationError) -> str:
+    messages: list[str] = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", ())) or "参数"
+        messages.append(f"{location}：{error.get('msg', '取值不合法')}")
+    return "工具参数校验失败：" + "；".join(messages)
+
+
+_CHINESE_DIGITS = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_CLAUSE_TOKEN_RE = re.compile(r"第?([零〇一二三四五六七八九十百\d]+)条")
+
+
+def _clause_core(value: str) -> str:
+    compact = re.sub(r"\s+", "", value)
+    match = _CLAUSE_TOKEN_RE.search(compact)
+    token = match.group(1) if match else compact.strip("第条")
+    number = _parse_clause_number(token)
+    return str(number) if number is not None else token
+
+
+def _parse_clause_number(token: str) -> int | None:
+    if token.isdigit():
+        return int(token)
+    if "百" in token:
+        return None
+    if "十" in token:
+        parts = token.split("十", 1)
+        tens = _CHINESE_DIGITS.get(parts[0], 1) if parts[0] else 1
+        ones = _CHINESE_DIGITS.get(parts[1], 0) if len(parts) > 1 and parts[1] else 0
+        return tens * 10 + ones
+    if len(token) == 1:
+        return _CHINESE_DIGITS.get(token)
+    return None
+
+
+__all__ = [
+    "ToolContext",
+    "ToolExecutionError",
+    "ToolRegistry",
+    "ToolResult",
+    "ToolSpec",
+    "ToolValidationError",
+    "build_default_registry",
+]

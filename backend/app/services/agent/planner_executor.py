@@ -1,0 +1,273 @@
+"""自研 Planner–Executor 状态机与失败安全回退。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import ValidationError
+
+from app.services.agent.prompts import build_planner_messages
+from app.services.agent.schemas import PlannerDecision
+from app.services.agent.state import AgentState, ClarificationRequest
+from app.services.agent.tools import (
+    ToolContext,
+    ToolExecutionError,
+    ToolRegistry,
+    ToolValidationError,
+)
+from app.services.llm.client import CallMetadata
+from app.services.retrieval.types import Evidence, VersionContext
+
+logger = logging.getLogger(__name__)
+
+TraceEmitter = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+@dataclass(slots=True)
+class AgentRunResult:
+    state: AgentState
+    trace: dict[str, Any]
+    evidence: list[Evidence]
+    version_context: VersionContext | None
+    process_context: list[dict[str, Any]]
+    clarification: ClarificationRequest | None
+    fallback_to_g2: bool
+    fallback_reason: str | None
+    model_calls: list[CallMetadata] = field(default_factory=list)
+
+
+class PlannerExecutor:
+    """每步由 DeepSeek 规划、严格校验后执行一个工具。"""
+
+    def __init__(
+        self,
+        *,
+        deepseek: Any,
+        registry: ToolRegistry,
+        max_steps: int = 4,
+    ) -> None:
+        self.deepseek = deepseek
+        self.registry = registry
+        self.max_steps = max_steps
+
+    async def run(
+        self,
+        state: AgentState,
+        *,
+        context: ToolContext,
+        prior_context: list[dict[str, str]] | None = None,
+        trace_emitter: TraceEmitter | None = None,
+    ) -> AgentRunResult:
+        state.max_steps = self.max_steps
+        model_calls: list[CallMetadata] = []
+        consecutive_invalid_json = 0
+        consecutive_tool_errors = 0
+
+        while state.step_count < state.max_steps and not state.final_ready:
+            messages = build_planner_messages(
+                state,
+                self.registry,
+                prior_context=prior_context,
+            )
+            started = time.perf_counter()
+            try:
+                chat_result = await self.deepseek.chat(
+                    messages,
+                    temperature=0.0,
+                    max_tokens=900,
+                )
+                model_calls.append(chat_result.metadata)
+            except Exception as exc:
+                logger.warning("G3 Planner 调用失败：%s", exc)
+                state.add_trace(
+                    phase="planner",
+                    status="error",
+                    elapsed_ms=int((time.perf_counter() - started) * 1000),
+                    summary="Planner 模型调用失败",
+                )
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                state.mark_fallback("Planner 模型不可用")
+                break
+
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            try:
+                payload = _extract_json_object(chat_result.content)
+                decision = PlannerDecision.model_validate(payload)
+            except (ValueError, ValidationError):
+                consecutive_invalid_json += 1
+                state.invalid_attempts += 1
+                state.add_trace(
+                    phase="planner",
+                    status="error",
+                    elapsed_ms=elapsed_ms,
+                    summary=(
+                        "Planner JSON 或 Schema 校验失败"
+                        f"（连续 {consecutive_invalid_json} 次）"
+                    ),
+                )
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                if consecutive_invalid_json >= 2:
+                    state.mark_fallback("Planner 连续 2 次输出非法 JSON")
+                    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                    break
+                continue
+
+            consecutive_invalid_json = 0
+            if decision.action == "final":
+                state.final_ready = True
+                state.add_trace(
+                    phase="planner",
+                    status="ok",
+                    elapsed_ms=elapsed_ms,
+                    summary="Planner 判断证据已足够，准备生成回答",
+                    thought=decision.thought,
+                )
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                break
+
+            state.step_count += 1
+            tool_started = time.perf_counter()
+            try:
+                tool_result = await self.registry.execute(
+                    decision.tool_name or "",
+                    decision.tool_args,
+                    state=state,
+                    context=context,
+                )
+            except (ToolValidationError, ToolExecutionError) as exc:
+                consecutive_tool_errors += 1
+                state.invalid_attempts += 1
+                state.add_trace(
+                    phase="tool",
+                    status="error",
+                    elapsed_ms=int((time.perf_counter() - tool_started) * 1000),
+                    summary=(
+                        f"{decision.tool_name or '未知工具'}：{exc}"
+                        f"（连续 {consecutive_tool_errors} 次）"
+                    ),
+                    tool_name=decision.tool_name,
+                    arguments=decision.tool_args,
+                    thought=decision.thought,
+                )
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                if consecutive_tool_errors >= 2:
+                    state.mark_fallback("工具参数连续校验失败")
+                    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                    break
+                continue
+            except Exception:
+                logger.exception("G3 工具执行异常：%s", decision.tool_name)
+                consecutive_tool_errors += 1
+                state.add_trace(
+                    phase="tool",
+                    status="error",
+                    elapsed_ms=int((time.perf_counter() - tool_started) * 1000),
+                    summary=f"{decision.tool_name or '未知工具'}执行异常",
+                    tool_name=decision.tool_name,
+                    arguments=decision.tool_args,
+                    thought=decision.thought,
+                )
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                if consecutive_tool_errors >= 2:
+                    state.mark_fallback("工具连续执行失败")
+                    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                    break
+                continue
+
+            consecutive_tool_errors = 0
+            phase = "clarification" if tool_result.tool_name == "ask_clarification" else "tool"
+            state.add_trace(
+                phase=phase,
+                status="ok" if tool_result.ok else "error",
+                elapsed_ms=int((time.perf_counter() - tool_started) * 1000),
+                summary=tool_result.summary,
+                tool_name=decision.tool_name,
+                arguments=decision.tool_args,
+                thought=decision.thought,
+            )
+            await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+            if state.final_ready:
+                break
+
+        if state.clarification is not None:
+            return _build_result(state, model_calls)
+
+        if not state.final_ready:
+            state.mark_fallback("达到最大步数仍未收敛")
+            await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+        elif (
+            not state.fallback_to_g2
+            and not state.evidence_pool
+            and not state.process_context
+        ):
+            state.mark_fallback("Agent 未收集到可用于回答的证据")
+            await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+
+        return _build_result(state, model_calls)
+
+
+def _build_result(
+    state: AgentState,
+    model_calls: list[CallMetadata],
+) -> AgentRunResult:
+    state.renumber_evidence()
+    return AgentRunResult(
+        state=state,
+        trace=state.to_trace(),
+        evidence=state.evidence_pool,
+        version_context=state.version_context,
+        process_context=state.process_context,
+        clarification=state.clarification,
+        fallback_to_g2=state.fallback_to_g2,
+        fallback_reason=state.fallback_reason,
+        model_calls=model_calls,
+    )
+
+
+async def _emit_agent_trace(
+    state: AgentState,
+    step: Any,
+    emitter: TraceEmitter | None,
+) -> None:
+    if emitter is None:
+        return
+    await emitter(
+        {
+            "stage": "agent_step",
+            "step": step.step,
+            "phase": step.phase,
+            "status": step.status,
+            "tool_name": step.tool_name,
+            "elapsed_ms": step.elapsed_ms,
+            "summary": step.summary,
+            "step_count": state.step_count,
+            "fallback_to_g2": state.fallback_to_g2,
+        }
+    )
+
+
+def _extract_json_object(content: str) -> dict[str, Any]:
+    stripped = content.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.strip("`").strip()
+        if stripped.lower().startswith("json"):
+            stripped = stripped[4:].strip()
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        start = stripped.find("{")
+        end = stripped.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("Planner 未返回 JSON 对象") from None
+        try:
+            parsed = json.loads(stripped[start : end + 1])
+        except json.JSONDecodeError as exc:
+            raise ValueError("Planner JSON 解析失败") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("Planner 输出不是 JSON 对象")
+    return parsed

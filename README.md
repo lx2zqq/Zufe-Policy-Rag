@@ -2,7 +2,7 @@
 
 基于检索增强生成（RAG）的学生政策问答系统。项目采用规格驱动开发（SDD），以 [`docs/SPEC.md`](docs/SPEC.md) 为单一事实来源，面向政策知识库与时效通知双通道场景，提供版本感知检索、原文引用溯源与 Agent 多步问答能力。
 
-> 当前进度：**Phase 3 已完成**。已在 Phase 2 真实语料基础上接入 DeepSeek、智谱 Embedding、`bge-reranker-v2-m3`，完成 402 条政策切片与 14 条通知的批量向量化、版本感知混合检索、引用校验与 G0/G1/G2 同步问答；尚未实现 Phase 4 的 G3 Agent 与 SSE 流式接口。
+> 当前进度：**Phase 4 已完成**。已在 Phase 3 真实语料与检索链路上完成 G3 自研 Planner–Executor Agent、6 个正交工具、单次追问与 G2 回退、G0–G3 SSE 流式问答，以及学生端与管理端完整 REST API；前端业务页面仍留待 Phase 5。
 
 ## 技术栈
 
@@ -22,7 +22,7 @@ zufe-policy-rag/
 ├── docs/SPEC.md                  # 规格文档（单一事实来源）
 ├── backend/
 │   ├── app/
-│   │   ├── api/v1/               # health 与 auth 路由
+│   │   ├── api/v1/               # health、auth、qa、policies、notices、feedback、admin
 │   │   ├── core/                 # 配置、数据库、安全、错误与日志
 │   │   ├── models/               # 9 张表的 SQLAlchemy 模型
 │   │   ├── schemas/              # Pydantic v2 Schema
@@ -31,13 +31,15 @@ zufe-policy-rag/
 │   │   │   ├── llm/              # DeepSeek、智谱 Embedding 与 Rerank 统一封装
 │   │   │   ├── retrieval/        # BM25、版本过滤、RRF、Rerank、MMR 与通知通道
 │   │   │   ├── grounding/        # 后置引用校验
-│   │   │   ├── qa/               # G0/G1/G2 问答编排与降级
+│   │   │   ├── qa/               # G0–G3 问答编排、SSE 事件与降级
+│   │   │   ├── agent/            # G3 Planner–Executor、状态机与 6 个工具
+│   │   │   ├── admin/            # 政策上传、索引重建与通知刷新服务
 │   │   │   ├── embedding/        # 批量幂等向量化
 │   │   │   └── admin_seed.py     # 管理员种子账号逻辑
 │   │   ├── cli.py                # 管理员初始化、ingest 与 embed 命令
 │   │   └── main.py               # FastAPI 入口
 │   ├── alembic/                  # 初始迁移与异步迁移环境
-│   ├── tests/                    # Phase 1 回归与 Phase 2 离线夹具测试
+│   ├── tests/                    # Phase 1–4 离线回归与 API 测试
 │   │   └── fixtures/ingestion/   # 本地 HTML/TXT 政策与错误页夹具
 │   └── pyproject.toml
 ├── frontend/
@@ -89,7 +91,7 @@ Copy-Item .env.example .env
 | 变量 | 说明 |
 | :--- | :--- |
 | `DATABASE_URL` | asyncpg 连接串，默认 `postgresql+asyncpg://postgres:postgres@localhost:5432/zufe_policy` |
-| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | DeepSeek 对话模型凭据（G0/G1/G2 生成与重排降级） |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | DeepSeek 对话模型凭据（G0–G3 生成、Agent 规划与重排降级） |
 | `ZHIPU_API_KEY` / `ZHIPU_BASE_URL` / `ZHIPU_EMBEDDING_MODEL` | 智谱向量模型凭据、接口地址与模型名 |
 | `EMBEDDING_DIM` | 向量维度，默认且当前 Schema 固定为 `1024` |
 | `RERANK_API_KEY` / `RERANK_BASE_URL` / `RERANK_MODEL` | 重排服务配置，模型默认 `BAAI/bge-reranker-v2-m3` |
@@ -360,6 +362,76 @@ curl -s -X POST http://localhost:8000/api/v1/qa/ask \
 - DeepSeek 生成不可用：G1/G2 直接返回原文条款、版本关系、原文链接与预置流程清单，不生成无依据文本；G0 明确说明无法回答。
 - 检索不到有效证据：G2 拒答，不调用生成模型。
 
+## Phase 4：G3 Agent、SSE 与完整 REST API
+
+### 1. G3 Planner–Executor
+
+- 自研 Agent 位于 `backend/app/services/agent/`，不依赖 LangChain/LlamaIndex。
+- Planner 每步仅输出严格 JSON，经 Pydantic Schema 校验后执行 1 个工具，最多 4 步。
+- 6 个工具：政策混合检索、精确条款读取、版本对比、通知/校历检索、流程清单、单次追问。
+- 连续 2 次非法 JSON 或工具参数失败、超过步数上限时自动回退 G2，并在 Trace 写入 `fallback_to_g2=true`。
+- `POST /api/v1/qa/ask` 支持 `mode: "G3"`、`clarification_asked` 与 `session_id` 多轮续答。
+
+### 2. SSE 流式问答
+
+`POST /api/v1/qa/stream` 支持 G0/G1/G2/G3，事件顺序为：
+
+```text
+trace -> citations -> token -> done
+```
+
+触发追问时推送 `clarification`；`done` 包含 `qa_record_id`、`session_id`、耗时、Token 与引用/冲突/拒答标记。
+
+### 3. PowerShell 测试 G3 流式与管理健康报告
+
+```powershell
+$base = "http://localhost:8000/api/v1"
+
+$login = Invoke-RestMethod `
+  -Method Post `
+  -Uri "$base/auth/login" `
+  -ContentType "application/json; charset=utf-8" `
+  -Body (@{ username = "admin"; password = "你的管理员密码" } | ConvertTo-Json)
+
+$headers = @{ Authorization = "Bearer $($login.access_token)" }
+
+$body = @{
+  question = "勤工助学管理办法 2020 版还能用吗？"
+  mode = "G3"
+  grade = "2024"
+  student_type = "本科生"
+} | ConvertTo-Json -Compress
+
+# Windows 自带 curl.exe，-N 关闭缓冲以观察实时事件
+curl.exe -N -X POST "$base/qa/stream" `
+  -H "Authorization: Bearer $($login.access_token)" `
+  -H "Content-Type: application/json; charset=utf-8" `
+  -d $body
+
+# 管理端健康报告
+Invoke-RestMethod `
+  -Method Get `
+  -Uri "$base/admin/health-report" `
+  -Headers @{ Authorization = "Bearer $($login.access_token)" } `
+  | ConvertTo-Json -Depth 8
+```
+
+### 4. 管理端索引与通知维护
+
+```powershell
+# 补缺失向量并热重建 BM25
+Invoke-RestMethod -Method Post -Uri "$base/admin/index/rebuild" `
+  -Headers $headers -ContentType "application/json" `
+  -Body '{"batch_size":16}'
+
+# 触发白名单通知/校历刷新
+Invoke-RestMethod -Method Post -Uri "$base/admin/notices/refresh" `
+  -Headers $headers -ContentType "application/json" `
+  -Body '{"mode":"smoke"}'
+```
+
+> 管理端全部接口要求 `role == "admin"`，学生访问返回 403。上传接口新增 `python-multipart` 依赖，重新执行 `python -m pip install -e ".[dev]"` 即可安装。
+
 ## 数据库 Schema
 
 Phase 1 已按 SPEC 第 5 节建立 9 张表：
@@ -376,7 +448,7 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 
 `policy_chunks.embedding` 与 `notice_snapshots.embedding` 使用 `VECTOR(1024)`，并建立 HNSW 余弦距离索引；其他业务索引、唯一约束与外键均由 Alembic 初始迁移创建。
 
-## API（Phase 1–3）
+## API（Phase 1–4）
 
 所有接口统一前缀 `/api/v1`，错误响应格式为：
 
@@ -394,7 +466,26 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 | `POST` | `/auth/register` | 学生注册并返回 JWT |
 | `POST` | `/auth/login` | 学生或管理员登录并返回 JWT |
 | `GET` | `/auth/me` | 读取当前登录用户信息 |
-| `POST` | `/qa/ask` | G0/G1/G2 同步问答，返回答案、结构化引用、版本冲突、拒答标记、耗时、Token 与 Trace |
+| `POST` | `/qa/ask` | G0–G3 同步问答，返回答案、引用、版本冲突、拒答标记、耗时、Token 与 Trace |
+| `POST` | `/qa/stream` | G0–G3 SSE 流式问答 |
+| `GET` | `/qa/sessions` | 当前用户历史会话列表 |
+| `GET` | `/qa/sessions/{session_id}` | 会话详情与全部问答记录 |
+| `DELETE` | `/qa/sessions/{session_id}` | 删除会话及其记录 |
+| `POST` | `/feedback` | 提交问答反馈 |
+| `GET` | `/policies` | 分页浏览/搜索政策 |
+| `GET` | `/policies/{doc_id}` | 政策详情、条款与版本关系链 |
+| `GET` | `/policies/compare` | 两份政策的条款级 Diff |
+| `GET` | `/notices` | 查询通知、指南与校历快照 |
+| `GET` | `/processes` | 查询结构化办事流程清单 |
+| `POST` | `/admin/policies/upload` | 上传政策并解析/切分预览 |
+| `PATCH` | `/admin/policies/{doc_id}` | 编辑政策元数据 |
+| `POST` | `/admin/policy-relations` | 登记或修改版本关系 |
+| `POST` | `/admin/index/rebuild` | 补全向量并热重建 BM25 |
+| `POST` | `/admin/notices/refresh` | 触发通知/校历白名单刷新 |
+| `PATCH` | `/admin/notices/{notice_id}` | 标记通知过期或修正元数据 |
+| `GET` | `/admin/feedbacks` | 查看学生反馈 |
+| `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈 |
+| `GET` | `/admin/health-report` | 知识库健康报告 |
 
 鉴权请求头：
 
@@ -402,7 +493,7 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 Authorization: Bearer <access_token>
 ```
 
-> Phase 3 启动后 BM25 状态为 `ready` 并附带索引数量；若未启动应用生命周期或索引加载失败则显示 `not_initialized`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
+> 共 24 个路径方法（4 系统与认证 + 11 学生端 + 9 管理端）。Phase 3 启动后 BM25 状态为 `ready` 并附带索引数量；若未启动应用生命周期或索引加载失败则显示 `not_initialized`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
 
 ## 验收命令
 
@@ -431,7 +522,7 @@ npm run build
 - **Phase 1**：骨架、数据库迁移、健康检查、基础认证、前端导航与占位页。
 - **Phase 2**：公开政策与通知采集、文档解析、章—节—条切分、废止关系提取与首批入库。
 - **Phase 3**：外部模型封装、版本感知混合检索、重排、引用校验与 G0–G2 链路。
-- **Phase 4**：Planner–Executor Agent、6 个工具、SSE 流式接口、历史会话与反馈。
+- **Phase 4**：Planner–Executor Agent、6 个工具、SSE 流式接口、完整学生端/管理端 REST API。
 - **Phase 5**：流式问答、Trace 面板、原文高亮、版本 Diff、流程与通知页面、管理后台联调。
 - **Phase 6**：评测集与评测管线、全栈 Docker Compose、README 与实验材料整理。
 

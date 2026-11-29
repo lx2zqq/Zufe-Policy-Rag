@@ -7,6 +7,11 @@ from pydantic import BaseModel
 
 
 class ComponentHealth(BaseModel):
+    status: Literal["ok", "error", "not_initialized"]
+    detail: str
+
+
+class Bm25Health(BaseModel):
     status: Literal["ok", "error", "not_initialized", "ready"]
     detail: str
     policy_chunks: int | None = None
@@ -21,4 +26,4 @@ class HealthResponse(BaseModel):
     timestamp: datetime
     database: ComponentHealth
     pgvector: ComponentHealth
-    bm25: ComponentHealth
+    bm25: Bm25Health

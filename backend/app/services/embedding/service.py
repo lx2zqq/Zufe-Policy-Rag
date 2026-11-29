@@ -31,6 +31,8 @@ class EmbeddingStats:
     policy_candidates: int = 0
     notice_candidates: int = 0
     embedded: int = 0
+    policy_embedded: int = 0
+    notice_embedded: int = 0
     skipped_empty: int = 0
     failed: int = 0
     prompt_tokens: int = 0
@@ -113,6 +115,12 @@ async def embed_missing(
                 task.record.embedding = vector
             await session.commit()
             stats.embedded += len(batch)
+            stats.policy_embedded += sum(
+                1 for task in batch if task.kind == "policy"
+            )
+            stats.notice_embedded += sum(
+                1 for task in batch if task.kind == "notice"
+            )
             stats.prompt_tokens += outcome.metadata.prompt_tokens
             stats.request_count += outcome.request_count
         except Exception as exc:  # 单批失败不应清空已写入的向量

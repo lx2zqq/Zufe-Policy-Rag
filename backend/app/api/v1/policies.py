@@ -1,0 +1,235 @@
+"""政策库浏览、详情与版本对比接口。"""
+
+from __future__ import annotations
+
+import math
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_user
+from app.core.database import get_db
+from app.core.errors import AppError
+from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.models.user import User
+from app.schemas.policies import (
+    ClauseDiffItem,
+    PolicyChunkItem,
+    PolicyCompareResponse,
+    PolicyDetailResponse,
+    PolicyListItem,
+    PolicyListResponse,
+    PolicyRelationLink,
+)
+from app.services.policy_diff import PolicyDiffError, compare_policy_ids
+
+router = APIRouter(prefix="/policies", tags=["政策库"])
+
+PolicyStatus = Literal["effective", "repealed", "pending_review"]
+SourcePortal = Literal["open", "xsgl", "jwc"]
+
+
+def _policy_item(document: PolicyDocument) -> PolicyListItem:
+    return PolicyListItem(
+        id=document.id,
+        title=document.title,
+        doc_number=document.doc_number,
+        source_portal=document.source_portal,
+        category=document.category,
+        source_url=document.source_url,
+        attachment_url=document.attachment_url,
+        issue_date=document.issue_date,
+        effective_date=document.effective_date,
+        status=document.status,
+        applicable_grades=list(document.applicable_grades or []),
+        applicable_student_types=list(document.applicable_student_types or []),
+        created_at=document.created_at,
+    )
+
+
+@router.get("", response_model=PolicyListResponse, summary="分页浏览与搜索政策")
+async def list_policies(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    category: str | None = Query(default=None, max_length=100),
+    status: PolicyStatus | None = Query(default=None),
+    source_portal: SourcePortal | None = Query(default=None),
+    keyword: str | None = Query(default=None, max_length=200),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> PolicyListResponse:
+    conditions = []
+    if category:
+        conditions.append(PolicyDocument.category == category.strip())
+    if status:
+        conditions.append(PolicyDocument.status == status)
+    if source_portal:
+        conditions.append(PolicyDocument.source_portal == source_portal)
+    if keyword and keyword.strip():
+        pattern = f"%{keyword.strip()}%"
+        conditions.append(
+            or_(
+                PolicyDocument.title.ilike(pattern),
+                PolicyDocument.doc_number.ilike(pattern),
+                PolicyDocument.category.ilike(pattern),
+            )
+        )
+
+    base = select(PolicyDocument)
+    count_statement = select(func.count(PolicyDocument.id))
+    if conditions:
+        base = base.where(*conditions)
+        count_statement = count_statement.where(*conditions)
+    total = int(await db.scalar(count_statement) or 0)
+    documents = list(
+        await db.scalars(
+            base.order_by(
+                PolicyDocument.status,
+                PolicyDocument.issue_date.desc(),
+                PolicyDocument.id.desc(),
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return PolicyListResponse(
+        items=[_policy_item(document) for document in documents],
+        page=page,
+        page_size=page_size,
+        total=total,
+        pages=math.ceil(total / page_size) if total else 0,
+    )
+
+
+@router.get(
+    "/compare",
+    response_model=PolicyCompareResponse,
+    summary="条款级对比两份政策版本",
+)
+async def compare_policies(
+    old_doc_id: int = Query(gt=0),
+    new_doc_id: int = Query(gt=0),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> PolicyCompareResponse:
+    try:
+        old_document, new_document, relations, diff = await compare_policy_ids(
+            db,
+            old_doc_id=old_doc_id,
+            new_doc_id=new_doc_id,
+        )
+    except PolicyDiffError as exc:
+        raise AppError(404, "POLICY_NOT_FOUND", str(exc)) from exc
+
+    documents = {old_document.id: old_document, new_document.id: new_document}
+    return PolicyCompareResponse(
+        old_document=_policy_item(old_document),
+        new_document=_policy_item(new_document),
+        relations=_relation_links(relations, documents),
+        added=[ClauseDiffItem.model_validate(item) for item in diff["added"]],
+        removed=[ClauseDiffItem.model_validate(item) for item in diff["removed"]],
+        changed=[ClauseDiffItem.model_validate(item) for item in diff["changed"]],
+        unchanged_count=diff["unchanged_count"],
+        old_clause_count=diff["old_clause_count"],
+        new_clause_count=diff["new_clause_count"],
+    )
+
+
+@router.get(
+    "/{doc_id}",
+    response_model=PolicyDetailResponse,
+    summary="查看政策详情、条款与版本关系链",
+)
+async def get_policy(
+    doc_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> PolicyDetailResponse:
+    document = await db.get(PolicyDocument, doc_id)
+    if document is None:
+        raise AppError(404, "POLICY_NOT_FOUND", "政策文档不存在")
+
+    chunks = list(
+        await db.scalars(
+            select(PolicyChunk)
+            .where(PolicyChunk.document_id == document.id)
+            .order_by(PolicyChunk.chunk_index, PolicyChunk.id)
+        )
+    )
+    all_relations = list(await db.scalars(select(PolicyRelation).order_by(PolicyRelation.id)))
+    all_documents = list(await db.scalars(select(PolicyDocument).order_by(PolicyDocument.id)))
+    document_map = {item.id: item for item in all_documents}
+
+    connected_ids = _connected_document_ids(document.id, all_relations)
+    connected_documents = [
+        document_map[item_id] for item_id in connected_ids if item_id in document_map
+    ]
+    related_relations = [
+        relation
+        for relation in all_relations
+        if relation.new_doc_id in connected_ids or relation.old_doc_id in connected_ids
+    ]
+    return PolicyDetailResponse(
+        document=_policy_item(document),
+        chunks=[
+            PolicyChunkItem(
+                id=chunk.id,
+                clause_number=chunk.clause_number,
+                section_title=chunk.section_title,
+                content=chunk.content,
+                token_count=chunk.token_count,
+                chunk_index=chunk.chunk_index,
+                metadata=dict(chunk.metadata_json or {}),
+            )
+            for chunk in chunks
+        ],
+        relations=_relation_links(related_relations, document_map),
+        version_chain=[_policy_item(item) for item in connected_documents],
+    )
+
+
+def _relation_links(
+    relations: list[PolicyRelation],
+    documents: dict[int, PolicyDocument],
+) -> list[PolicyRelationLink]:
+    links: list[PolicyRelationLink] = []
+    for relation in relations:
+        new_document = documents.get(relation.new_doc_id)
+        old_document = documents.get(relation.old_doc_id)
+        if new_document is None or old_document is None:
+            continue
+        links.append(
+            PolicyRelationLink(
+                id=relation.id,
+                relation_type=relation.relation_type,
+                new_doc_id=new_document.id,
+                new_title=new_document.title,
+                new_doc_number=new_document.doc_number,
+                old_doc_id=old_document.id,
+                old_title=old_document.title,
+                old_doc_number=old_document.doc_number,
+                evidence_clause=relation.evidence_clause,
+            )
+        )
+    return links
+
+
+def _connected_document_ids(
+    start_id: int,
+    relations: list[PolicyRelation],
+) -> list[int]:
+    adjacency: dict[int, set[int]] = {}
+    for relation in relations:
+        adjacency.setdefault(relation.new_doc_id, set()).add(relation.old_doc_id)
+        adjacency.setdefault(relation.old_doc_id, set()).add(relation.new_doc_id)
+    visited = {start_id}
+    queue = [start_id]
+    while queue:
+        current = queue.pop(0)
+        for neighbor in adjacency.get(current, set()):
+            if neighbor not in visited:
+                visited.add(neighbor)
+                queue.append(neighbor)
+    return sorted(visited)

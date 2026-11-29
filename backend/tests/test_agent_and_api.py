@@ -1,0 +1,1334 @@
+"""Phase 4 离线测试：Agent 工具、规划回退、SSE 与完整 REST API。"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.api.deps import (
+    get_current_user,
+    get_llm_clients,
+    get_notice_refresh_service,
+    get_qa_service,
+)
+from app.api.v1 import admin as admin_module
+from app.core.database import get_db
+from app.main import create_app
+from app.models.base import Base
+from app.models.feedback import Feedback
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.models.qa import QaRecord, QaSession
+from app.models.user import User
+from app.services.admin.notice_refresh import NoticeRefreshResult
+from app.services.agent.planner_executor import PlannerExecutor
+from app.services.agent.state import AgentState
+from app.services.agent.tools import (
+    ToolContext,
+    ToolValidationError,
+    build_default_registry,
+)
+from app.services.embedding.service import EmbeddingStats
+from app.services.llm.client import CallMetadata
+from app.services.llm.deepseek import ChatResult, ChatStreamChunk
+from app.services.qa.service import QAService
+from app.services.retrieval.types import (
+    Evidence,
+    QuerySlots,
+    RetrievalBundle,
+)
+from app.services.retrieval.version_resolver import VersionResolver
+
+TITLE = "浙江财经大学本科学生勤工助学管理办法"
+ACTIVE_TITLE = "浙江财经大学本科学生奖学金评审办法"
+
+
+@pytest_asyncio.fixture
+async def api_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    yield factory
+    await engine.dispose()
+
+
+async def _seed_corpus(factory: async_sessionmaker[AsyncSession]) -> dict[str, int]:
+    async with factory() as session:
+        active = PolicyDocument(
+            title=ACTIVE_TITLE,
+            doc_number="浙财大〔2025〕302号",
+            source_portal="open",
+            category="本科生管理类",
+            source_url="https://open.zufe.edu.cn/info/scholarship.htm",
+            issue_date=date(2025, 4, 1),
+            status="effective",
+            applicable_grades=["all"],
+            applicable_student_types=["本科生"],
+            raw_text="第十条 奖学金申请条件。",
+            content_hash="a" * 64,
+        )
+        new_version = PolicyDocument(
+            title=TITLE,
+            source_portal="xsgl",
+            category="学校规章",
+            source_url="https://xsgl.zufe.edu.cn/Website/Home/Detail?new",
+            status="pending_review",
+            applicable_grades=["all"],
+            applicable_student_types=["本科生"],
+            raw_text="第十八条 原办法同时废止。",
+            content_hash="c" * 64,
+        )
+        old_version = PolicyDocument(
+            title=TITLE,
+            source_portal="xsgl",
+            category="学校规章",
+            source_url="https://xsgl.zufe.edu.cn/Website/Home/Detail?old",
+            status="repealed",
+            applicable_grades=["all"],
+            applicable_student_types=["本科生"],
+            raw_text="第七条 三种方式。",
+            content_hash="d" * 64,
+        )
+        session.add_all([active, new_version, old_version])
+        await session.flush()
+
+        session.add_all(
+            [
+                PolicyChunk(
+                    document_id=active.id,
+                    clause_number="第十条",
+                    section_title="第二章 评审条件",
+                    content="第十条 奖学金申请应当满足学业成绩与综合测评条件。",
+                    token_count=30,
+                    chunk_index=0,
+                    embedding=None,
+                    metadata_json={"status": "effective"},
+                ),
+                PolicyChunk(
+                    document_id=old_version.id,
+                    clause_number="第七条",
+                    section_title="第二章 岗位设置",
+                    content="第七条 勤工助学岗位采用固定岗位、临时岗位和专业化团队三种方式。",
+                    token_count=32,
+                    chunk_index=0,
+                    embedding=None,
+                    metadata_json={"status": "repealed"},
+                ),
+                PolicyChunk(
+                    document_id=old_version.id,
+                    clause_number="第十八条",
+                    section_title="第六章 附则",
+                    content=(
+                        "第十八条 本办法自发文之日起执行，原《浙江财经大学本科学生"
+                        "勤工助学管理办法》（浙财大学〔2020〕6号）同时废止。"
+                    ),
+                    token_count=50,
+                    chunk_index=1,
+                    embedding=None,
+                    metadata_json={"status": "repealed"},
+                ),
+                PolicyChunk(
+                    document_id=new_version.id,
+                    clause_number="第七条",
+                    section_title="第二章 岗位设置",
+                    content="第七条 勤工助学岗位采用固定岗位、临时岗位两种方式。",
+                    token_count=28,
+                    chunk_index=0,
+                    embedding=None,
+                    metadata_json={"status": "pending_review"},
+                ),
+                PolicyChunk(
+                    document_id=new_version.id,
+                    clause_number="第十八条",
+                    section_title="第六章 附则",
+                    content=(
+                        "第十八条 本办法自发文之日起执行，原《浙江财经大学本科学生"
+                        "勤工助学管理办法》（浙财大学〔2020〕6号）同时废止。"
+                    ),
+                    token_count=50,
+                    chunk_index=1,
+                    embedding=None,
+                    metadata_json={"status": "pending_review"},
+                ),
+            ]
+        )
+        relation = PolicyRelation(
+            new_doc_id=new_version.id,
+            old_doc_id=old_version.id,
+            relation_type="repeals",
+            evidence_clause=(
+                "第十八条 本办法自发文之日起执行，原《浙江财经大学本科学生"
+                "勤工助学管理办法》（浙财大学〔2020〕6号）同时废止。"
+            ),
+        )
+        session.add(relation)
+        active_notice = NoticeSnapshot(
+            title="2026-2027学年校历",
+            source_portal="jwc",
+            notice_type="calendar",
+            source_url="https://jwc.zufe.edu.cn/info/calendar.htm",
+            publish_date=date(2026, 4, 24),
+            fetched_at=datetime(2026, 11, 29, 7, 2, 26, tzinfo=UTC),
+            content="2026-2027学年校历",
+            attachment_links=[],
+            is_expired=False,
+            embedding=None,
+        )
+        expired_notice = NoticeSnapshot(
+            title="2021-2022学年勤工助学通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/notice-old.htm",
+            publish_date=date(2021, 9, 1),
+            fetched_at=datetime(2021, 9, 2, tzinfo=UTC),
+            content="旧通知",
+            attachment_links=[],
+            is_expired=True,
+            embedding=None,
+        )
+        session.add_all([active_notice, expired_notice])
+        checklist = ProcessChecklist(
+            process_name="勤工助学申请",
+            category="学生资助",
+            steps_json={
+                "steps": ["未在公开材料中找到"],
+                "materials": "未在公开材料中找到",
+                "location": "未在公开材料中找到",
+                "deadline": "未在公开材料中找到",
+                "basis_clauses": "未在公开材料中找到",
+            },
+        )
+        qa_session = QaSession(user_id=1, title="历史会话")
+        other_session = QaSession(user_id=2, title="其他用户会话")
+        session.add_all([checklist, qa_session, other_session])
+        await session.flush()
+        record = QaRecord(
+            session_id=qa_session.id,
+            question="奖学金怎么申请？",
+            answer="请以学校文件为准。",
+            mode="G2",
+            slots_json={},
+            citations_json=[],
+            trace_json={},
+            has_version_conflict=False,
+            is_abstained=False,
+            latency_ms=10,
+            prompt_tokens=10,
+            completion_tokens=5,
+        )
+        other_record = QaRecord(
+            session_id=other_session.id,
+            question="其他",
+            answer="其他",
+            mode="G1",
+            slots_json={},
+            citations_json=[],
+            trace_json={},
+            has_version_conflict=False,
+            is_abstained=False,
+        )
+        session.add_all([record, other_record])
+        await session.flush()
+        feedback = Feedback(
+            qa_record_id=record.id,
+            user_id=1,
+            rating="unhelpful",
+            issue_tag="missing_citation",
+            comment="请补充引用",
+        )
+        session.add(feedback)
+        await session.commit()
+        return {
+            "active": active.id,
+            "new": new_version.id,
+            "old": old_version.id,
+            "relation": relation.id,
+            "active_notice": active_notice.id,
+            "expired_notice": expired_notice.id,
+            "session": qa_session.id,
+            "other_session": other_session.id,
+            "record": record.id,
+            "other_record": other_record.id,
+            "feedback": feedback.id,
+        }
+
+
+def _policy_evidence(doc_id: int, chunk_id: int = 1) -> Evidence:
+    return Evidence(
+        index=1,
+        source_type="正式政策",
+        content=(
+            "第十八条 本办法自发文之日起执行，原《浙江财经大学本科学生"
+            "勤工助学管理办法》（浙财大学〔2020〕6号）同时废止。"
+        ),
+        doc_title=TITLE,
+        clause_number="第十八条",
+        section_title="第六章 附则",
+        status="repealed",
+        source_url="https://xsgl.zufe.edu.cn/Website/Home/Detail?old",
+        doc_id=doc_id,
+        chunk_id=chunk_id,
+    )
+
+
+def _notice_evidence(notice_id: int) -> Evidence:
+    return Evidence(
+        index=2,
+        source_type="时效通知",
+        content="2026-2027学年勤工助学岗位招聘通知。",
+        doc_title="勤工助学岗位招聘通知",
+        status="active",
+        source_url="https://xsgl.zufe.edu.cn/notice.htm",
+        fetched_at="2026-11-29T01:02:03+00:00",
+        notice_id=notice_id,
+    )
+
+
+class FakeRetriever:
+    def __init__(
+        self,
+        policy_evidence: list[Evidence],
+        notice_evidence: list[Evidence],
+        calls: list[str],
+    ) -> None:
+        self.policy_evidence = policy_evidence
+        self.notice_evidence = notice_evidence
+        self.calls = calls
+
+    async def retrieve(
+        self,
+        question: str,
+        slots: QuerySlots,
+        version_context: Any,
+    ) -> RetrievalBundle:
+        self.calls.append("retrieve")
+        return RetrievalBundle(
+            policy_evidence=self.policy_evidence,
+            notice_evidence=self.notice_evidence,
+            trace={"mode": "fake_g2", "include_notices": True},
+        )
+
+    async def retrieve_policy_only(
+        self,
+        question: str,
+        slots: QuerySlots,
+        version_context: Any,
+        *,
+        top_k: int | None = None,
+    ) -> RetrievalBundle:
+        self.calls.append("retrieve_policy_only")
+        evidence = self.policy_evidence[:top_k] if top_k else self.policy_evidence
+        return RetrievalBundle(
+            policy_evidence=evidence,
+            trace={"mode": "fake_policy_only"},
+        )
+
+    async def retrieve_notices_only(
+        self,
+        question: str,
+        *,
+        slots: QuerySlots,
+        include_expired: bool = False,
+        top_k: int | None = None,
+    ) -> RetrievalBundle:
+        self.calls.append("retrieve_notices_only")
+        evidence = self.notice_evidence[:top_k] if top_k else self.notice_evidence
+        return RetrievalBundle(
+            notice_evidence=evidence,
+            trace={"mode": "fake_notices_only", "include_expired": include_expired},
+        )
+
+    async def retrieve_vector_only(self, question: str, *, top_k: int = 15) -> RetrievalBundle:
+        self.calls.append("retrieve_vector_only")
+        return RetrievalBundle(
+            policy_evidence=self.policy_evidence,
+            trace={"mode": "G1_vector_only", "include_notices": False},
+        )
+
+
+def _retriever_factory(
+    policy_evidence: list[Evidence],
+    notice_evidence: list[Evidence],
+    calls: list[str],
+):
+    def factory(*_: Any, **__: Any) -> FakeRetriever:
+        return FakeRetriever(policy_evidence, notice_evidence, calls)
+
+    return factory
+
+
+class ScriptedDeepSeek:
+    is_configured = True
+    model = "fake-deepseek"
+
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = list(responses)
+        self.calls: list[list[dict[str, str]]] = []
+
+    async def chat(self, messages: list[dict[str, str]], **_: Any) -> ChatResult:
+        self.calls.append(messages)
+        content = self.responses.pop(0) if self.responses else "[]"
+        return ChatResult(
+            content=content,
+            metadata=CallMetadata(
+                provider="deepseek",
+                model=self.model,
+                latency_ms=1,
+                prompt_tokens=10,
+                completion_tokens=5,
+            ),
+        )
+
+    async def stream_chat(self, messages: list[dict[str, str]], **_: Any):
+        content = self.responses.pop(0) if self.responses else "无回答[1]。"
+        for start in range(0, len(content), 8):
+            yield ChatStreamChunk(delta=content[start : start + 8])
+        yield ChatStreamChunk(
+            metadata=CallMetadata(
+                provider="deepseek",
+                model=self.model,
+                latency_ms=1,
+                prompt_tokens=10,
+                completion_tokens=5,
+            )
+        )
+
+
+class StreamingDeepSeek:
+    is_configured = True
+    model = "fake-stream"
+
+    async def chat(self, messages: list[dict[str, str]], **_: Any) -> ChatResult:
+        return ChatResult(
+            content="2020版已废止[1]。",
+            metadata=CallMetadata(
+                provider="deepseek",
+                model=self.model,
+                latency_ms=1,
+                prompt_tokens=10,
+                completion_tokens=5,
+            ),
+        )
+
+    async def stream_chat(self, messages: list[dict[str, str]], **_: Any):
+        for delta in ("2020版已废止", "[1]。"):
+            yield ChatStreamChunk(delta=delta)
+        yield ChatStreamChunk(
+            metadata=CallMetadata(
+                provider="deepseek",
+                model=self.model,
+                latency_ms=1,
+                prompt_tokens=10,
+                completion_tokens=5,
+            )
+        )
+
+
+class FakeBM25:
+    def __init__(self, policy_chunks: int = 5, notices: int = 2) -> None:
+        self.policy_chunks = policy_chunks
+        self.notices = notices
+
+    async def rebuild_from_db(self, session: AsyncSession) -> None:
+        return None
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "status": "ready",
+            "detail": "fake bm25 ready",
+            "policy_chunks": self.policy_chunks,
+            "notices": self.notices,
+            "rebuilt_at": "2026-11-29T00:00:00+00:00",
+        }
+
+
+class FakeRefreshService:
+    async def refresh(self, session: AsyncSession, *, mode: str) -> NoticeRefreshResult:
+        return NoticeRefreshResult(
+            mode=mode,
+            notices_new=1,
+            notices_updated=0,
+            notices_skipped=1,
+            notices_failed=0,
+            total_notices=3,
+            elapsed_seconds=0.1,
+            bm25={"status": "ready", "policy_chunks": 5, "notices": 3},
+            log_tail="fake crawl log",
+        )
+
+
+def _user(user_id: int = 1, role: str = "student") -> User:
+    return User(
+        id=user_id,
+        username=f"user{user_id}",
+        password_hash="not-used",
+        role=role,
+        grade=None,
+        student_type="本科生",
+    )
+
+
+@asynccontextmanager
+async def _api_client(
+    factory: async_sessionmaker[AsyncSession],
+    state: dict[str, Any],
+    *,
+    qa_service: Any = None,
+    llm_clients: Any = None,
+    refresh_service: Any = None,
+) -> AsyncIterator[AsyncClient]:
+    app = create_app()
+
+    async def override_get_db() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            try:
+                yield session
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def override_user() -> User:
+        return state["user"]
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_user
+    if qa_service is not None:
+        app.dependency_overrides[get_qa_service] = lambda: qa_service
+    if llm_clients is not None:
+        app.dependency_overrides[get_llm_clients] = lambda: llm_clients
+    if refresh_service is not None:
+        app.dependency_overrides[get_notice_refresh_service] = lambda: refresh_service
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_tool_registry_schema_validation(api_db: async_sessionmaker[AsyncSession]) -> None:
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+    assert set(registry.names) == {
+        "search_policy",
+        "get_policy_clauses",
+        "compare_policy_versions",
+        "search_notices_and_calendar",
+        "get_process_checklist",
+        "ask_clarification",
+    }
+    state = AgentState(
+        question="勤工助学",
+        slots=QuerySlots(student_type="本科生"),
+    )
+    async with api_db() as session:
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever([_policy_evidence(ids["old"])], [], []),
+            version_resolver=VersionResolver(),
+        )
+        with pytest.raises(ToolValidationError):
+            await registry.execute(
+                "search_policy",
+                {"query": "勤工助学", "top_k": 99},
+                state=state,
+                context=context,
+            )
+        with pytest.raises(ToolValidationError):
+            await registry.execute(
+                "search_policy",
+                {"query": "勤工助学", "unknown": True},
+                state=state,
+                context=context,
+            )
+        with pytest.raises(ToolValidationError):
+            await registry.execute("not_exists", {}, state=state, context=context)
+        with pytest.raises(ToolValidationError):
+            await registry.execute(
+                "get_policy_clauses",
+                {"clause_numbers": ["第一条"]},
+                state=state,
+                context=context,
+            )
+
+
+@pytest.mark.asyncio
+async def test_six_tools_execute_and_normalize(api_db: async_sessionmaker[AsyncSession]) -> None:
+    ids = await _seed_corpus(api_db)
+    calls: list[str] = []
+    registry = build_default_registry()
+    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    notice_evidence = [_notice_evidence(ids["active_notice"])]
+    state = AgentState(
+        question="勤工助学 2020 版还能用吗？",
+        slots=QuerySlots(student_type="本科生"),
+    )
+    async with api_db() as session:
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever(policy_evidence, notice_evidence, calls),
+            version_resolver=VersionResolver(),
+        )
+        search = await registry.execute(
+            "search_policy",
+            {"query": "勤工助学 2020 版", "include_repealed": True, "top_k": 3},
+            state=state,
+            context=context,
+        )
+        assert search.ok is True
+        assert state.evidence_pool
+
+        clauses = await registry.execute(
+            "get_policy_clauses",
+            {"doc_id": ids["old"], "clause_numbers": ["第七条"]},
+            state=state,
+            context=context,
+        )
+        assert clauses.ok is True
+        assert clauses.data["requested"]
+
+        comparison = await registry.execute(
+            "compare_policy_versions",
+            {"topic_or_doc_number": "浙财大学〔2020〕6号 勤工助学管理办法"},
+            state=state,
+            context=context,
+        )
+        assert comparison.ok is True
+        assert comparison.data["diff"]["changed"]
+
+        notices = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "勤工助学通知", "notice_type": "notice"},
+            state=state,
+            context=context,
+        )
+        assert notices.ok is True
+        assert notices.data["items"][0]["fetched_at"]
+
+        process = await registry.execute(
+            "get_process_checklist",
+            {"process_name": "勤工助学申请"},
+            state=state,
+            context=context,
+        )
+        assert process.ok is True
+        assert process.data["materials"] == "未在公开材料中找到"
+        assert process.data["steps"] == ["未在公开材料中找到"]
+
+        clarification_state = AgentState(
+            question="我能申请吗？",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        clarification = await registry.execute(
+            "ask_clarification",
+            {
+                "missing_slot": "grade",
+                "question_to_user": "请选择你的年级",
+                "options": ["2024级", "2025级"],
+            },
+            state=clarification_state,
+            context=context,
+        )
+        assert clarification.ok is True
+        assert clarification_state.clarification is not None
+        assert clarification_state.final_ready is True
+
+
+@pytest.mark.asyncio
+async def test_planner_multistep_trace_and_max_steps(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    calls: list[str] = []
+    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    registry = build_default_registry()
+    async with api_db() as session:
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever(policy_evidence, [], calls),
+            version_resolver=VersionResolver(),
+        )
+        responses = [
+            json.dumps(
+                {
+                    "thought": "先检索政策",
+                    "action": "tool",
+                    "tool_name": "search_policy",
+                    "tool_args": {"query": "勤工助学", "top_k": 3},
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "thought": "读取精确条款",
+                    "action": "tool",
+                    "tool_name": "get_policy_clauses",
+                    "tool_args": {
+                        "doc_id": ids["old"],
+                        "clause_numbers": ["第七条"],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "thought": "证据足够",
+                    "action": "final",
+                    "tool_name": None,
+                    "tool_args": {},
+                },
+                ensure_ascii=False,
+            ),
+        ]
+        state = AgentState(
+            question="勤工助学 2020 版还能用吗？",
+            slots=QuerySlots(student_type="本科生"),
+            max_steps=4,
+        )
+        result = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(responses),
+            registry=registry,
+            max_steps=4,
+        ).run(state, context=context)
+        assert result.fallback_to_g2 is False
+        assert result.state.final_ready is True
+        assert result.state.step_count == 2
+        assert len(result.state.trace_steps) >= 3
+        assert any(step.tool_name == "search_policy" for step in result.state.trace_steps)
+
+        always_tool = [
+            json.dumps(
+                {
+                    "thought": "继续检索",
+                    "action": "tool",
+                    "tool_name": "search_policy",
+                    "tool_args": {"query": "勤工助学", "top_k": 3},
+                },
+                ensure_ascii=False,
+            )
+            for _ in range(10)
+        ]
+        max_state = AgentState(
+            question="勤工助学 2020 版还能用吗？",
+            slots=QuerySlots(student_type="本科生"),
+            max_steps=4,
+        )
+        fake = ScriptedDeepSeek(always_tool)
+        max_result = await PlannerExecutor(
+            deepseek=fake,
+            registry=registry,
+            max_steps=4,
+        ).run(max_state, context=context)
+        assert max_result.fallback_to_g2 is True
+        assert max_result.state.step_count == 4
+        assert len(fake.calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_clarification_only_once(api_db: async_sessionmaker[AsyncSession]) -> None:
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+    clarification_response = json.dumps(
+        {
+            "thought": "年级缺失",
+            "action": "tool",
+            "tool_name": "ask_clarification",
+            "tool_args": {
+                "missing_slot": "grade",
+                "question_to_user": "请选择你的年级",
+                "options": ["2024级", "2025级"],
+            },
+        },
+        ensure_ascii=False,
+    )
+    async with api_db() as session:
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever([_policy_evidence(ids["old"])], [], []),
+            version_resolver=VersionResolver(),
+        )
+        first_state = AgentState(
+            question="我能申请勤工助学吗？",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        first = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek([clarification_response]),
+            registry=registry,
+        ).run(first_state, context=context)
+        assert first.clarification is not None
+        assert first.clarification.missing_slot == "grade"
+
+        second_state = AgentState(
+            question="我能申请勤工助学吗？",
+            slots=QuerySlots(student_type="本科生"),
+            clarification_asked=True,
+        )
+        second = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek([clarification_response, clarification_response]),
+            registry=registry,
+        ).run(second_state, context=context)
+        assert second.clarification is None
+        assert second.fallback_to_g2 is True
+
+
+@pytest.mark.asyncio
+async def test_invalid_planner_json_falls_back_to_g2(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    service = QAService(
+        deepseek=ScriptedDeepSeek(["not json", "still not json", "2020版已废止[1]。"]),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(policy_evidence, [], []),
+    )
+    async with api_db() as session:
+        result = await service.ask(
+            session,
+            question="勤工助学 2020 版还能用吗？",
+            mode="G3",
+            student_type="本科生",
+            user_id=1,
+        )
+    assert result.mode == "G3"
+    assert result.trace["fallback_to_g2"] is True
+    assert result.trace["agent"]["fallback_to_g2"] is True
+    assert result.answer.startswith("2020版已废止")
+    assert result.citations
+
+
+@pytest.mark.asyncio
+async def test_sse_event_order_and_persistence(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    service = QAService(
+        deepseek=StreamingDeepSeek(),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(policy_evidence, [], []),
+    )
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "勤工助学 2020 版还能用吗？",
+                "mode": "G2",
+                "student_type": "本科生",
+            },
+        )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = _parse_sse(response.text)
+    names = [event[0] for event in events]
+    assert names.count("trace") >= 2
+    assert "citations" in names
+    assert "token" in names
+    assert names[-1] == "done"
+    assert names.index("citations") < names.index("token")
+    done = events[-1][1]
+    assert done["qa_record_id"]
+    assert done["session_id"]
+
+    async with api_db() as session:
+        records = list(await session.scalars(select(QaRecord)))
+        assert len(records) == 3
+        assert any(record.mode == "G2" for record in records)
+
+
+@pytest.mark.asyncio
+async def test_sessions_feedback_policies_notices_and_processes(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state) as client:
+        sessions = await client.get("/api/v1/qa/sessions")
+        assert sessions.status_code == 200
+        assert sessions.json()["total"] == 1
+        assert sessions.json()["items"][0]["record_count"] == 1
+
+        detail = await client.get(f"/api/v1/qa/sessions/{ids['session']}")
+        assert detail.status_code == 200
+        assert len(detail.json()["records"]) == 1
+        forbidden_session = await client.get(f"/api/v1/qa/sessions/{ids['other_session']}")
+        assert forbidden_session.status_code == 403
+
+        feedback = await client.post(
+            "/api/v1/feedback",
+            json={
+                "qa_record_id": ids["record"],
+                "rating": "helpful",
+                "comment": "回答清楚",
+            },
+        )
+        assert feedback.status_code == 201
+
+        policies = await client.get("/api/v1/policies", params={"keyword": "奖学金"})
+        assert policies.status_code == 200
+        assert policies.json()["total"] >= 1
+        policy_detail = await client.get(f"/api/v1/policies/{ids['old']}")
+        assert policy_detail.status_code == 200
+        assert policy_detail.json()["chunks"]
+        assert policy_detail.json()["relations"]
+        comparison = await client.get(
+            "/api/v1/policies/compare",
+            params={"old_doc_id": ids["old"], "new_doc_id": ids["new"]},
+        )
+        assert comparison.status_code == 200
+        assert comparison.json()["changed"]
+
+        notices = await client.get("/api/v1/notices", params={"only_active": False})
+        assert notices.status_code == 200
+        assert notices.json()["total"] == 2
+        active_notices = await client.get("/api/v1/notices", params={"only_active": True})
+        assert active_notices.json()["total"] == 1
+        processes = await client.get("/api/v1/processes")
+        assert processes.status_code == 200
+        assert processes.json()[0]["steps"]["materials"] == "未在公开材料中找到"
+
+        state["user"] = _user(2, "student")
+        other_feedback = await client.post(
+            "/api/v1/feedback",
+            json={"qa_record_id": ids["record"], "rating": "unhelpful"},
+        )
+        assert other_feedback.status_code == 403
+
+        state["user"] = _user(1, "student")
+        deleted = await client.delete(f"/api/v1/qa/sessions/{ids['session']}")
+        assert deleted.status_code == 204
+        missing = await client.get(f"/api/v1/qa/sessions/{ids['session']}")
+        assert missing.status_code == 404
+
+
+def _parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    for block in text.strip().split("\n\n"):
+        event_name = None
+        data: dict[str, Any] | None = None
+        for line in block.splitlines():
+            if line.startswith("event: "):
+                event_name = line[7:]
+            elif line.startswith("data: "):
+                data = json.loads(line[6:])
+        if event_name and data is not None:
+            events.append((event_name, data))
+    return events
+
+
+@pytest.mark.asyncio
+async def test_admin_requires_admin_for_all_endpoints(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = await _seed_corpus(api_db)
+    monkeypatch.setattr(admin_module, "bm25_index", FakeBM25())
+    state = {"user": _user(1)}
+    fake_clients = SimpleNamespace(
+        embedding=SimpleNamespace(is_configured=True),
+    )
+    async with _api_client(
+        api_db,
+        state,
+        llm_clients=fake_clients,
+        refresh_service=FakeRefreshService(),
+    ) as client:
+        requests = [
+            (
+                "post",
+                "/api/v1/admin/policies/upload",
+                {
+                    "files": {"file": ("policy.txt", "第一条 测试内容。", "text/plain")},
+                    "data": {"metadata": "{}"},
+                },
+            ),
+            (
+                "patch",
+                f"/api/v1/admin/policies/{ids['active']}",
+                {"json": {"status": "effective"}},
+            ),
+            (
+                "post",
+                "/api/v1/admin/policy-relations",
+                {
+                    "json": {
+                        "new_doc_id": ids["new"],
+                        "old_doc_id": ids["old"],
+                        "relation_type": "repeals",
+                    }
+                },
+            ),
+            ("post", "/api/v1/admin/index/rebuild", {"json": {}}),
+            ("post", "/api/v1/admin/notices/refresh", {"json": {"mode": "smoke"}}),
+            (
+                "patch",
+                f"/api/v1/admin/notices/{ids['active_notice']}",
+                {"json": {"is_expired": True}},
+            ),
+            ("get", "/api/v1/admin/feedbacks", {}),
+            (
+                "patch",
+                f"/api/v1/admin/feedbacks/{ids['feedback']}",
+                {"json": {"admin_status": "reviewed"}},
+            ),
+            ("get", "/api/v1/admin/health-report", {}),
+        ]
+        for method, path, kwargs in requests:
+            response = await getattr(client, method)(path, **kwargs)
+            assert response.status_code == 403, (method, path, response.text)
+
+
+@pytest.mark.asyncio
+async def test_admin_full_endpoints_and_health_report(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = await _seed_corpus(api_db)
+    monkeypatch.setattr(admin_module, "bm25_index", FakeBM25())
+    state = {"user": _user(1, "admin")}
+    fake_clients = SimpleNamespace(
+        embedding=SimpleNamespace(is_configured=True),
+    )
+
+    async def fake_embed_missing(*_: Any, **__: Any) -> EmbeddingStats:
+        return EmbeddingStats(
+            policy_embedded=1,
+            notice_embedded=1,
+            embedded=2,
+            failed=0,
+            prompt_tokens=20,
+            elapsed_seconds=0.01,
+        )
+
+    monkeypatch.setattr(admin_module, "embed_missing", fake_embed_missing)
+    async with _api_client(
+        api_db,
+        state,
+        llm_clients=fake_clients,
+        refresh_service=FakeRefreshService(),
+    ) as client:
+        upload = await client.post(
+            "/api/v1/admin/policies/upload",
+            files={
+                "file": (
+                    "new-policy.txt",
+                    "第一条 为规范管理，制定本规定。\n第二条 本办法自发布之日起施行。",
+                    "text/plain",
+                )
+            },
+            data={
+                "metadata": json.dumps(
+                    {
+                        "title": "浙江财经大学测试管理办法",
+                        "doc_number": "浙财大〔2026〕999号",
+                        "issue_date": "2026-10-01",
+                        "status": "effective",
+                    },
+                    ensure_ascii=False,
+                )
+            },
+        )
+        assert upload.status_code == 200, upload.text
+        uploaded = upload.json()
+        assert uploaded["created"] is True
+        assert uploaded["chunk_count"] >= 1
+        new_doc_id = uploaded["document"]["id"]
+
+        patch_policy = await client.patch(
+            f"/api/v1/admin/policies/{new_doc_id}",
+            json={"category": "测试分类", "status": "pending_review"},
+        )
+        assert patch_policy.status_code == 200
+        assert patch_policy.json()["document"]["status"] == "pending_review"
+
+        relation = await client.post(
+            "/api/v1/admin/policy-relations",
+            json={
+                "new_doc_id": ids["new"],
+                "old_doc_id": ids["old"],
+                "relation_type": "repeals",
+                "evidence_clause": "原办法同时废止。",
+            },
+        )
+        assert relation.status_code == 200
+        assert relation.json()["old_status"] == "repealed"
+
+        rebuild = await client.post("/api/v1/admin/index/rebuild", json={"batch_size": 8})
+        assert rebuild.status_code == 200, rebuild.text
+        assert rebuild.json()["embedded_policy_chunks"] == 1
+
+        refresh = await client.post(
+            "/api/v1/admin/notices/refresh",
+            json={"mode": "smoke"},
+        )
+        assert refresh.status_code == 200
+        assert refresh.json()["notices_new"] == 1
+
+        patch_notice = await client.patch(
+            f"/api/v1/admin/notices/{ids['active_notice']}",
+            json={"title": "更新后的校历", "content": "更新内容"},
+        )
+        assert patch_notice.status_code == 200
+        assert patch_notice.json()["embedding_cleared"] is True
+
+        feedbacks = await client.get("/api/v1/admin/feedbacks")
+        assert feedbacks.status_code == 200
+        assert feedbacks.json()["items"][0]["question"]
+        updated_feedback = await client.patch(
+            f"/api/v1/admin/feedbacks/{ids['feedback']}",
+            json={"admin_status": "resolved", "admin_note": "已处理"},
+        )
+        assert updated_feedback.status_code == 200
+        assert updated_feedback.json()["feedback"]["admin_status"] == "resolved"
+
+        health = await client.get("/api/v1/admin/health-report")
+        assert health.status_code == 200
+        body = health.json()
+        assert body["pending_review_documents"] >= 1
+        assert body["missing_policy_embeddings"] >= 1
+        assert body["bm25"]["status"] == "ready"
+        assert isinstance(body["bm25_synced"], bool)
+
+    async with api_db() as session:
+        assert int(await session.scalar(select(func.count(QaRecord.id))) or 0) == 2
+        assert int(await session.scalar(select(func.count(Feedback.id))) or 0) == 1
+
+
+def _g3_planner_responses() -> list[str]:
+    return [
+        json.dumps(
+            {
+                "thought": "先检索历史政策",
+                "action": "tool",
+                "tool_name": "search_policy",
+                "tool_args": {
+                    "query": "勤工助学 2020 版",
+                    "include_repealed": True,
+                    "top_k": 3,
+                },
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "thought": "证据已经足够",
+                "action": "final",
+                "tool_name": None,
+                "tool_args": {},
+            },
+            ensure_ascii=False,
+        ),
+        "2020版已废止[1]。",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_g3_ask_and_stream_end_to_end(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    client_calls: list[str] = []
+    service = QAService(
+        deepseek=ScriptedDeepSeek(_g3_planner_responses()),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(policy_evidence, [], client_calls),
+    )
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/ask",
+            json={
+                "question": "勤工助学 2020 版还能用吗？",
+                "mode": "G3",
+                "student_type": "本科生",
+            },
+        )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mode"] == "G3"
+    assert body["trace"]["agent"]["step_count"] == 1
+    assert body["trace"]["agent"]["final_ready"] is True
+    assert body["citations"]
+
+    stream_service = QAService(
+        deepseek=ScriptedDeepSeek(_g3_planner_responses()),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(policy_evidence, [], []),
+    )
+    async with _api_client(api_db, state, qa_service=stream_service) as client:
+        stream_response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "勤工助学 2020 版还能用吗？",
+                "mode": "G3",
+                "student_type": "本科生",
+            },
+        )
+    assert stream_response.status_code == 200
+    events = _parse_sse(stream_response.text)
+    names = [event[0] for event in events]
+    assert any(
+        event_name == "trace" and data.get("stage") == "agent_step"
+        for event_name, data in events
+    )
+    assert names.index("citations") < names.index("token")
+    assert names[-1] == "done"
+    assert events[-1][1]["mode"] == "G3"
+
+
+class FailingStreamDeepSeek:
+    is_configured = True
+    model = "failing-stream"
+
+    async def chat(self, messages: list[dict[str, str]], **_: Any) -> ChatResult:
+        raise RuntimeError("DeepSeek down")
+
+    async def stream_chat(self, messages: list[dict[str, str]], **_: Any):
+        raise RuntimeError("DeepSeek down")
+        yield ChatStreamChunk()
+
+
+@pytest.mark.asyncio
+async def test_sse_deepseek_failure_streams_retrieval_fallback(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    service = QAService(
+        deepseek=FailingStreamDeepSeek(),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(policy_evidence, [], []),
+    )
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "勤工助学申请流程和材料是什么？",
+                "mode": "G2",
+                "student_type": "本科生",
+            },
+        )
+    events = _parse_sse(response.text)
+    names = [event[0] for event in events]
+    token_text = "".join(
+        data.get("delta", "") for name, data in events if name == "token"
+    )
+    assert "citations" in names
+    assert names[-1] == "done"
+    assert "当前生成模型暂时不可用" in token_text
+    assert "勤工助学申请" in token_text
+    assert events[-1][1]["degraded"] is True
+
+
+@pytest.mark.parametrize("mode", ["G0", "G1"])
+@pytest.mark.asyncio
+async def test_sse_supports_g0_and_g1(
+    api_db: async_sessionmaker[AsyncSession],
+    mode: str,
+) -> None:
+    ids = await _seed_corpus(api_db)
+    service = QAService(
+        deepseek=StreamingDeepSeek(),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(
+            [_policy_evidence(ids["old"], chunk_id=3)],
+            [],
+            [],
+        ),
+    )
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "勤工助学 2020 版还能用吗？",
+                "mode": mode,
+                "student_type": "本科生",
+            },
+        )
+    events = _parse_sse(response.text)
+    names = [event[0] for event in events]
+    assert response.status_code == 200
+    assert "trace" in names
+    assert "citations" in names
+    assert "token" in names
+    assert names[-1] == "done"
+    assert events[-1][1]["mode"] == mode
+
+
+@pytest.mark.asyncio
+async def test_stream_invalid_session_returns_unified_error(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    service = QAService(
+        deepseek=StreamingDeepSeek(),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory([], [], []),
+    )
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={"question": "测试", "mode": "G2", "session_id": 999},
+        )
+    assert response.status_code == 404
+    assert response.json()["code"] == "SESSION_NOT_FOUND"
+
+
+def test_openapi_contains_all_24_operations() -> None:
+    spec = create_app().openapi()
+    operations = {
+        (method.upper(), path)
+        for path, methods in spec["paths"].items()
+        for method in methods
+    }
+    assert len(operations) == 24
+    expected = {
+        ("POST", "/api/v1/qa/ask"),
+        ("POST", "/api/v1/qa/stream"),
+        ("GET", "/api/v1/qa/sessions"),
+        ("GET", "/api/v1/qa/sessions/{session_id}"),
+        ("DELETE", "/api/v1/qa/sessions/{session_id}"),
+        ("POST", "/api/v1/feedback"),
+        ("GET", "/api/v1/policies"),
+        ("GET", "/api/v1/policies/{doc_id}"),
+        ("GET", "/api/v1/policies/compare"),
+        ("GET", "/api/v1/notices"),
+        ("GET", "/api/v1/processes"),
+        ("POST", "/api/v1/admin/policies/upload"),
+        ("PATCH", "/api/v1/admin/policies/{doc_id}"),
+        ("POST", "/api/v1/admin/policy-relations"),
+        ("POST", "/api/v1/admin/index/rebuild"),
+        ("POST", "/api/v1/admin/notices/refresh"),
+        ("PATCH", "/api/v1/admin/notices/{notice_id}"),
+        ("GET", "/api/v1/admin/feedbacks"),
+        ("PATCH", "/api/v1/admin/feedbacks/{id}"),
+        ("GET", "/api/v1/admin/health-report"),
+    }
+    assert expected <= operations

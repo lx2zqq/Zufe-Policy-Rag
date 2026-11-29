@@ -166,7 +166,9 @@ zufe-policy-rag/
 - **单次追问规则**：若 `grade` 或 `student_type` 缺失且确实影响适用版本，且 `clarification_asked == False`，调用 `ask_clarification`；若用户追问后仍未明确，则给出分情况条件式回答，不再二次追问。
 - **失败回退**：若 Planner 连续 2 次输出非法 JSON、工具参数校验失败或超过步数上限仍未收敛，自动回退到 **G2 固定流水线** 完成回答，并在 `trace_json` 记录 `fallback_to_g2 = true`。
 
-## 8. REST API 与 SSE 接口契约（22 个端点）
+## 8. REST API 与 SSE 接口契约（24 个端点）
+
+计数口径：4 个系统与认证端点 + 11 个学生端业务端点 + 9 个管理端端点 = 24。
 
 所有接口统一前缀 `/api/v1`，错误响应统一格式：`{"code": "ERROR_CODE", "message": "中文提示", "detail": ...}`。
 
@@ -179,7 +181,7 @@ zufe-policy-rag/
 | `POST` | `/auth/login` | 学生/管理员登录，返回 JWT Token 与角色信息 |
 | `GET` | `/auth/me` | 获取当前登录用户信息与默认槽位（年级/类别） |
 
-### 8.2 学生端业务接口（10 个）
+### 8.2 学生端业务接口（11 个）
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
@@ -192,9 +194,10 @@ zufe-policy-rag/
 | `GET` | `/policies` | 分页浏览/搜索政策文档（支持按分类、效力状态、来源过滤） |
 | `GET` | `/policies/{doc_id}` | 查看单份政策详情、条款列表与版本关系链 |
 | `GET` | `/policies/compare` | 对比两份政策版本（`old_doc_id`, `new_doc_id`），返回条款差异 |
-| `GET` | `/notices` & `GET` `/processes` | 两个独立端点：分别查询时效通知/校历快照列表，以及办事流程结构化清单 |
+| `GET` | `/notices` | 查询时效通知、办事指南与校历快照列表 |
+| `GET` | `/processes` | 查询办事流程结构化清单 |
 
-### 8.3 管理端业务接口（8 个，需 `role == 'admin'`）
+### 8.3 管理端业务接口（9 个，需 `role == 'admin'`）
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
@@ -204,8 +207,9 @@ zufe-policy-rag/
 | `POST` | `/admin/index/rebuild` | 重建 `pgvector` 向量与内存 `jieba + rank-bm25` 索引 |
 | `POST` | `/admin/notices/refresh` | 触发白名单栏目通知/校历快照抓取与更新 |
 | `PATCH` | `/admin/notices/{notice_id}` | 手动标记通知过期或修正元数据 |
-| `GET` | `/admin/feedbacks` & `PATCH` `/admin/feedbacks/{id}` | 查看并处理学生反馈，标记核验/解决状态 |
-| `GET` | `/admin/health-report` | 知识库健康检查（待核验文档数、错链数、过期通知数、无向量片段数、BM25 同步状态） |
+| `GET` | `/admin/feedbacks` | 查看学生反馈列表 |
+| `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈，标记核验/解决状态 |
+| `GET` | `/admin/health-report` | 知识库健康检查（待核验文档数、废止文档数、过期通知数、缺失向量片段数、BM25 同步状态与待处理反馈数） |
 
 ## 9. 前端交互规格（Vue 3 + TypeScript）
 

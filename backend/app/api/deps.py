@@ -8,6 +8,8 @@ from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.security import decode_access_token
 from app.models.user import User
+from app.services.admin.notice_refresh import NoticeRefreshService
+from app.services.llm import LLMClients
 from app.services.qa.service import QAService
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -68,3 +70,20 @@ def get_qa_service(request: Request) -> QAService:
             message="问答服务尚未初始化，请稍后重试",
         )
     return service
+
+
+def get_llm_clients(request: Request) -> LLMClients:
+    clients = getattr(request.app.state, "llm_clients", None)
+    if clients is None:
+        raise AppError(
+            status_code=503,
+            code="LLM_CLIENTS_UNAVAILABLE",
+            message="外部模型服务尚未初始化，请稍后重试",
+        )
+    return clients
+
+
+def get_notice_refresh_service() -> NoticeRefreshService:
+    """默认使用子进程白名单爬虫；测试可覆盖该依赖。"""
+
+    return NoticeRefreshService()

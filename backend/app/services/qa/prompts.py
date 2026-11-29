@@ -11,7 +11,8 @@ G0_SYSTEM_PROMPT = """你是浙江财经大学学生政策咨询助手。
 本轮没有提供任何检索证据，请仅依据你已有的通识回答，并明确说明：
 1. 不得编造具体文号、条款号、原文链接或校内办理地点；
 2. 涉及学校具体规定时必须提醒用户以学校正式文件为准；
-3. 不确定时直接说明不确定，不得强行给出确定性结论。"""
+3. 不确定时直接说明不确定，不得强行给出确定性结论；
+4. 本轮没有编号证据，不得输出 [1][2] 形式的引用编号。"""
 
 G1_SYSTEM_PROMPT = """你是浙江财经大学学生政策问答助手。
 请仅依据下方编号证据回答问题，不要使用常识补全。
@@ -53,6 +54,14 @@ def build_g1_messages(question: str, evidence: list[Evidence]) -> list[dict[str,
     ]
 
 
+G3_SYSTEM_PROMPT = (
+    G2_SYSTEM_PROMPT
+    + """
+8. 本轮回答由 Planner–Executor 收集证据，只能使用 Agent 证据池中的编号证据；
+9. 如 Agent 调用了版本对比或流程清单工具，可在遵循证据约束的前提下说明差异与办理步骤。"""
+)
+
+
 def build_g2_messages(
     question: str,
     slots: QuerySlots,
@@ -76,6 +85,48 @@ def build_g2_messages(
     )
     return [
         {"role": "system", "content": G2_SYSTEM_PROMPT},
+        {"role": "user", "content": "\n\n".join(sections)},
+    ]
+
+
+def build_g3_messages(
+    question: str,
+    slots: QuerySlots,
+    evidence: list[Evidence],
+    version_context: VersionContext,
+    process_context: list[dict[str, Any]],
+    agent_observations: list[dict[str, Any]] | None = None,
+    prior_context: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    sections = [
+        f"学生问题：{question}",
+        "显式槽位："
+        + json.dumps(slots.to_dict(), ensure_ascii=False, separators=(",", ":")),
+        "版本信息：\n" + format_version_context(version_context),
+    ]
+    if prior_context:
+        sections.append(
+            "最近会话上下文：\n"
+            + json.dumps(prior_context[-2:], ensure_ascii=False, indent=2)
+        )
+    if agent_observations:
+        sections.append(
+            "Agent 工具执行摘要：\n"
+            + json.dumps(agent_observations[-8:], ensure_ascii=False, indent=2)
+        )
+    if process_context:
+        sections.append(
+            "流程清单（仅作办理参考，不可替代政策依据）：\n"
+            + json.dumps(process_context, ensure_ascii=False, indent=2)
+        )
+    if evidence:
+        sections.append(
+            "编号证据：\n" + "\n\n".join(item.to_prompt_block() for item in evidence)
+        )
+    else:
+        sections.append("编号证据：无。若没有流程清单，应明确拒答。")
+    return [
+        {"role": "system", "content": G3_SYSTEM_PROMPT},
         {"role": "user", "content": "\n\n".join(sections)},
     ]
 

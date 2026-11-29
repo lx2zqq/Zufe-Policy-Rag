@@ -123,6 +123,72 @@ class HybridRetriever:
             trace=trace,
         )
 
+    async def retrieve_policy_only(
+        self,
+        question: str,
+        slots: QuerySlots,
+        version_context: VersionContext,
+        *,
+        top_k: int | None = None,
+    ) -> RetrievalBundle:
+        """供 G3 search_policy 工具调用的政策专用通道。"""
+
+        trace: dict[str, Any] = {
+            "channel": "policy_only",
+            "vector_top_k": VECTOR_TOP_K,
+            "bm25_top_k": BM25_TOP_K,
+            "fusion_top_k": FUSION_TOP_K,
+            "policy_budget": POLICY_TOKEN_BUDGET,
+        }
+        query_embedding = await self._embed_query(question, trace)
+        candidates, policy_trace = await self._retrieve_policy(
+            question,
+            query_embedding,
+            version_context,
+        )
+        trace["policy"] = policy_trace
+        trace["rerank_fallback"] = bool(policy_trace.get("rerank_fallback"))
+        if top_k is not None:
+            candidates = candidates[:top_k]
+        evidence = [
+            candidate.to_evidence(index)
+            for index, candidate in enumerate(candidates, start=1)
+        ]
+        trace["policy_evidence_count"] = len(evidence)
+        return RetrievalBundle(policy_evidence=evidence, trace=trace)
+
+    async def retrieve_notices_only(
+        self,
+        question: str,
+        *,
+        slots: QuerySlots,
+        include_expired: bool = False,
+        top_k: int | None = None,
+    ) -> RetrievalBundle:
+        """供 G3 search_notices_and_calendar 工具调用的通知专用通道。"""
+
+        trace: dict[str, Any] = {
+            "channel": "notices_only",
+            "include_expired": include_expired,
+        }
+        query_embedding = await self._embed_query(question, trace)
+        candidates, notice_trace = await self._retrieve_notices(
+            question,
+            query_embedding,
+            slots=slots,
+            include_expired=include_expired,
+        )
+        trace["notices"] = notice_trace
+        trace["rerank_fallback"] = bool(notice_trace.get("rerank_fallback"))
+        if top_k is not None:
+            candidates = candidates[:top_k]
+        evidence = [
+            candidate.to_evidence(index)
+            for index, candidate in enumerate(candidates, start=1)
+        ]
+        trace["notice_evidence_count"] = len(evidence)
+        return RetrievalBundle(notice_evidence=evidence, trace=trace)
+
     async def retrieve_vector_only(
         self,
         question: str,
@@ -309,23 +375,25 @@ class HybridRetriever:
         query_embedding: list[float] | None,
         *,
         slots: QuerySlots,
+        include_expired: bool = False,
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         trace: dict[str, Any] = {
             "vector_status": "skipped",
             "bm25_status": "skipped",
-            "include_expired": False,
+            "include_expired": include_expired,
             "intent": slots.intent,
         }
         vector_result, bm25_result = await _gather_scored_calls(
             self._vector_notice_candidates(
                 query_embedding,
                 limit=NOTICE_VECTOR_TOP_K,
+                include_expired=include_expired,
             ),
             asyncio.to_thread(
                 self.bm25.search_notices,
                 question,
                 top_k=NOTICE_BM25_TOP_K,
-                include_expired=False,
+                include_expired=include_expired,
             ),
         )
 
@@ -461,18 +529,18 @@ class HybridRetriever:
         query_embedding: list[float] | None,
         *,
         limit: int,
+        include_expired: bool = False,
     ) -> list[RetrievalCandidate]:
         if query_embedding is None:
             return []
         statement = (
             select(NoticeSnapshot)
-            .where(
-                NoticeSnapshot.embedding.is_not(None),
-                NoticeSnapshot.is_expired.is_(False),
-            )
+            .where(NoticeSnapshot.embedding.is_not(None))
             .order_by(NoticeSnapshot.embedding.cosine_distance(query_embedding))
             .limit(limit)
         )
+        if not include_expired:
+            statement = statement.where(NoticeSnapshot.is_expired.is_(False))
         notices = list(await self.session.scalars(statement))
         return [_candidate_from_notice(notice) for notice in notices]
 

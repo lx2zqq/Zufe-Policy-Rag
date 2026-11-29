@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
+import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -19,12 +23,22 @@ from app.services.llm.client import (
     SleepFunction,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class ChatResult(BaseModel):
     """对话生成结果。"""
 
     content: str
     metadata: CallMetadata
+
+
+class ChatStreamChunk(BaseModel):
+    """流式对话分片；最后一个分片携带汇总元数据。"""
+
+    delta: str = ""
+    finish_reason: str | None = None
+    metadata: CallMetadata | None = None
 
 
 class DeepSeekClient(BaseHTTPClient):
@@ -96,6 +110,133 @@ class DeepSeekClient(BaseHTTPClient):
             fallback_used=False,
         )
         return ChatResult(content=content.strip(), metadata=metadata)
+
+    async def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.1,
+        max_tokens: int = 1200,
+    ) -> AsyncIterator[ChatStreamChunk]:
+        """流式调用 DeepSeek；最后一个分片携带 Token 与耗时元数据。"""
+
+        if not self.is_configured:
+            raise LLMError("DeepSeek 未配置 API Key", provider=self.provider)
+
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        url = self._resolve_url("chat/completions")
+        started = time.perf_counter()
+        prompt_estimate = _estimate_text_tokens(
+            "\n".join(message.get("content", "") for message in messages)
+        )
+        last_error: Exception | None = None
+
+        for attempt in range(self.max_retries + 1):
+            emitted = False
+            content_parts: list[str] = []
+            usage: dict[str, Any] = {}
+            finish_reason: str | None = None
+            try:
+                async with self._client.stream(
+                    "POST",
+                    url,
+                    json=payload,
+                    headers=self._headers(),
+                ) as response:
+                    if response.status_code == 429 or response.status_code >= 500:
+                        last_error = LLMError(
+                            f"DeepSeek 流式接口暂时不可用：HTTP {response.status_code}",
+                            provider=self.provider,
+                            status_code=response.status_code,
+                            retryable=True,
+                        )
+                        if attempt < self.max_retries:
+                            await self._backoff(attempt)
+                            continue
+                        raise last_error
+                    if response.status_code >= 400:
+                        raise LLMError(
+                            f"DeepSeek 流式接口返回 HTTP {response.status_code}",
+                            provider=self.provider,
+                            status_code=response.status_code,
+                            retryable=False,
+                        )
+
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(chunk, dict):
+                            continue
+                        chunk_usage = chunk.get("usage")
+                        if isinstance(chunk_usage, dict):
+                            usage = chunk_usage
+                        choices = chunk.get("choices")
+                        if not isinstance(choices, list) or not choices:
+                            continue
+                        choice = choices[0]
+                        if not isinstance(choice, dict):
+                            continue
+                        if choice.get("finish_reason"):
+                            finish_reason = str(choice["finish_reason"])
+                        delta = choice.get("delta")
+                        content = delta.get("content") if isinstance(delta, dict) else None
+                        if isinstance(content, str) and content:
+                            emitted = True
+                            content_parts.append(content)
+                            yield ChatStreamChunk(delta=content)
+
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                completion_estimate = _estimate_text_tokens("".join(content_parts))
+                metadata = CallMetadata(
+                    provider=self.provider,
+                    model=self.model,
+                    latency_ms=latency_ms,
+                    prompt_tokens=int(usage.get("prompt_tokens") or prompt_estimate),
+                    completion_tokens=int(
+                        usage.get("completion_tokens") or completion_estimate
+                    ),
+                    fallback_used=False,
+                )
+                logger.info(
+                    "外部模型流式调用完成 provider=%s latency_ms=%s retries=%s",
+                    self.provider,
+                    latency_ms,
+                    attempt,
+                )
+                yield ChatStreamChunk(finish_reason=finish_reason, metadata=metadata)
+                return
+            except LLMError:
+                raise
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_error = exc
+                if emitted or attempt >= self.max_retries:
+                    raise LLMError(
+                        "DeepSeek 流式响应中断或超时",
+                        provider=self.provider,
+                        retryable=True,
+                    ) from exc
+                await self._backoff(attempt)
+            except Exception:
+                raise
+
+        raise LLMError(
+            f"DeepSeek 流式调用失败：{last_error}",
+            provider=self.provider,
+            retryable=True,
+        )
 
     async def rerank_documents(
         self,
@@ -175,6 +316,13 @@ class DeepSeekClient(BaseHTTPClient):
             metadata=metadata,
             fallback_used=fallback_used,
         )
+
+
+def _estimate_text_tokens(text: str) -> int:
+    han_count = len(re.findall(r"[一-鿿]", text))
+    word_count = len(re.findall(r"[A-Za-z0-9]+", text))
+    punctuation_count = len(re.findall(r"[^一-鿿A-Za-z0-9\s]", text))
+    return max(1, han_count + int(word_count * 1.4) + int(punctuation_count * 0.25))
 
 
 def _extract_json(content: str) -> Any:
