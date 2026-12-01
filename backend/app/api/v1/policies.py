@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import get_optional_current_user
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
@@ -58,7 +58,7 @@ async def list_policies(
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyListResponse:
     conditions = []
     if category:
@@ -112,7 +112,7 @@ async def compare_policies(
     old_doc_id: int = Query(gt=0),
     new_doc_id: int = Query(gt=0),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyCompareResponse:
     try:
         old_document, new_document, relations, diff = await compare_policy_ids(
@@ -145,7 +145,7 @@ async def compare_policies(
 async def get_policy(
     doc_id: int,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyDetailResponse:
     document = await db.get(PolicyDocument, doc_id)
     if document is None:

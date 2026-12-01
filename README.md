@@ -77,7 +77,7 @@ zufe-policy-rag/
 │   ├── Dockerfile                # Node 20 构建 + Nginx Alpine 托管
 │   ├── nginx.conf                # SPA History 回退与 SSE 反代
 │   ├── src/
-│   │   ├── api/                  # axios 封装、SSE 消费器、严格 TS 类型与全部 24 个端点
+│   │   ├── api/                  # axios 封装、SSE 消费器、严格 TS 类型与全部 28 个端点
 │   │   ├── components/           # Trace 面板、引用卡片、富文本回答、会话栏与管理子页
 │   │   ├── layouts/              # 主导航框架
 │   │   ├── router/               # 路由与登录/管理员守卫
@@ -289,7 +289,7 @@ python .\scripts\crawl_policies.py --smoke
 - 单次请求间隔 0.5–1.0 秒；已下载文件存在时自动断点跳过。
 - 统一身份认证跳转、401/403 与纯 JavaScript 空壳页只记日志、不强行抓取。
 - 生成 `data/manifests/policies_manifest.json`、`data/manifests/policies_manifest.csv` 与 `data/raw/{portal}/` 原始文件。
-- 全量模式使用 `--full`，最多扩展至 120 份。
+- 全量模式使用 `--full`，最多扩展至 150 份。
 
 ### 3. 通知、指南与 2026–2027 校历
 
@@ -344,7 +344,8 @@ python .\scripts\ingest_corpus.py --policies .\data\manifests\policies_manifest.
 - 附件错链、空文件、404 HTML、损坏文件与元数据缺失统一置为 `pending_review`。
 - 正文中明确废止旧版的条款会建立 `repeals` 关系，并将旧版状态同步为 `repealed`。
 - 通知只写入 `notice_snapshots`，不会混入 `policy_chunks`。
-- 预置缓考、勤工助学、成绩证明、休学、复学与奖助学金流程清单，缺失字段固定为“未在公开材料中找到”。
+- 预置缓考申请、勤工助学申请、成绩证明开具、休学办理、复学办理、奖助学金申请、转专业申请、综合测评与评优、学生违纪申诉、补考与重修办理共 10 项流程清单，缺失字段固定为“未在公开材料中找到”。
+- 使用 `python .\scripts\build_process_checklists.py --dry-run` 可基于指南、通知与现行有效政策原文抽取清单；去掉 `--dry-run` 后写回，`--only 缓考申请` 可只处理单项。
 
 ### 6. 核验入库结果
 
@@ -614,7 +615,7 @@ python eval/validate_dataset.py --skip-db
 | `A2` | `G2` | 版本 Pre-filtering | `ablation.disable_version_filter=true` |
 | `A3` | `G3` | 后置引用校验 | `ablation.disable_citation_verify=true` |
 
-`POST /api/v1/qa/ask` 新增可选字段 `ablation`，原有 `mode`、响应结构与 24 个端点默认行为不变：
+`POST /api/v1/qa/ask` 新增可选字段 `ablation`，原有 `mode` 与响应结构保持不变：
 
 ```bash
 curl -s -X POST http://localhost:8000/api/v1/qa/ask \
@@ -752,8 +753,12 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 | `GET` | `/policies/compare` | 两份政策的条款级 Diff |
 | `GET` | `/notices` | 查询通知、指南与校历快照 |
 | `GET` | `/processes` | 查询结构化办事流程清单 |
-| `POST` | `/admin/policies/upload` | 上传政策并解析/切分预览 |
+| `POST` | `/admin/policies/upload` | 上传政策并解析/切分预览；Embedding 可用时自动向量化并返回 `embedded_chunks` |
 | `PATCH` | `/admin/policies/{doc_id}` | 编辑政策元数据 |
+| `DELETE` | `/admin/policies/{doc_id}` | 删除政策并级联清理条款、版本关系与 BM25 索引 |
+| `POST` | `/admin/processes` | 新增办事流程清单 |
+| `PATCH` | `/admin/processes/{process_id}` | 编辑办事流程清单 |
+| `DELETE` | `/admin/processes/{process_id}` | 删除办事流程清单 |
 | `POST` | `/admin/policy-relations` | 登记或修改版本关系 |
 | `POST` | `/admin/index/rebuild` | 补全向量并热重建 BM25 |
 | `POST` | `/admin/notices/refresh` | 触发通知/校历白名单刷新 |
@@ -768,7 +773,7 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 Authorization: Bearer <access_token>
 ```
 
-> 共 24 个路径方法（4 系统与认证 + 11 学生端 + 9 管理端）。Phase 3 启动后 BM25 状态为 `ready` 并附带索引数量；若未启动应用生命周期或索引加载失败则显示 `not_initialized`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
+> 共 28 个路径方法（4 系统与认证 + 11 学生端 + 13 管理端）。`GET /policies`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 免登录开放；携带非法 Token 时仍返回 401。游客问答可用，但强制使用 G3 且不落库；非管理员登录用户同样强制 G3 并忽略 `ablation`。Phase 3 启动后 BM25 状态为 `ready` 并附带索引数量；若未启动应用生命周期或索引加载失败则显示 `not_initialized`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
 
 ## 验收命令
 

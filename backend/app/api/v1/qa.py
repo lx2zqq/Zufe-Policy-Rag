@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_qa_service
+from app.api.deps import get_current_user, get_optional_current_user, get_qa_service
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.feedback import Feedback
@@ -28,6 +28,17 @@ from app.schemas.qa import (
 from app.services.qa.service import QAService
 
 router = APIRouter(prefix="/qa", tags=["问答"])
+
+
+def _request_mode(
+    payload: AskRequest,
+    current_user: User | None,
+) -> tuple[str, str | None]:
+    """内部评测直接调用 QAService.evaluate，不经过本接口；公开问答仅管理员可自选模式。"""
+
+    if current_user is not None and current_user.role == "admin":
+        return payload.mode, payload.ablation
+    return "G3", None
 
 
 def _to_ask_response(payload: AskRequest, result: object) -> AskResponse:
@@ -58,19 +69,25 @@ def _to_ask_response(payload: AskRequest, result: object) -> AskResponse:
 async def ask(
     payload: AskRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User | None = Depends(get_optional_current_user),
     service: QAService = Depends(get_qa_service),
 ) -> AskResponse:
+    mode, ablation = _request_mode(payload, current_user)
+    persist = current_user is not None
     result = await service.ask(
         db,
         question=payload.question,
-        mode=payload.mode,
-        session_id=payload.session_id,
-        grade=payload.grade or current_user.grade,
-        student_type=payload.student_type or current_user.student_type,
-        user_id=current_user.id,
+        mode=mode,
+        session_id=payload.session_id if persist else None,
+        grade=payload.grade or (current_user.grade if current_user else None),
+        student_type=(
+            payload.student_type
+            or (current_user.student_type if current_user else None)
+        ),
+        user_id=current_user.id if current_user else None,
         clarification_asked=payload.clarification_asked,
-        ablation=payload.ablation,
+        ablation=ablation,
+        persist=persist,
     )
     return _to_ask_response(payload, result)
 
@@ -89,34 +106,42 @@ async def ask(
 async def stream(
     payload: AskRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User | None = Depends(get_optional_current_user),
     service: QAService = Depends(get_qa_service),
 ) -> StreamingResponse:
-    await service.validate_session_access(
-        db,
-        session_id=payload.session_id,
-        user_id=current_user.id,
-    )
+    mode, ablation = _request_mode(payload, current_user)
+    persist = current_user is not None
+    session_id = payload.session_id if persist else None
+    if persist:
+        await service.validate_session_access(
+            db,
+            session_id=session_id,
+            user_id=current_user.id,
+        )
 
     async def event_generator():
         try:
             async for event in service.stream_ask(
                 db,
                 question=payload.question,
-                mode=payload.mode,
-                session_id=payload.session_id,
-                grade=payload.grade or current_user.grade,
-                student_type=payload.student_type or current_user.student_type,
-                user_id=current_user.id,
+                mode=mode,
+                session_id=session_id,
+                grade=payload.grade or (current_user.grade if current_user else None),
+                student_type=(
+                    payload.student_type
+                    or (current_user.student_type if current_user else None)
+                ),
+                user_id=current_user.id if current_user else None,
                 clarification_asked=payload.clarification_asked,
-                ablation=payload.ablation,
+                ablation=ablation,
+                persist=persist,
             ):
                 data = json.dumps(event.data, ensure_ascii=False, separators=(",", ":"))
                 yield f"event: {event.event}\ndata: {data}\n\n"
         except Exception:
             error = {
                 "qa_record_id": None,
-                "session_id": payload.session_id,
+                "session_id": session_id,
                 "has_version_conflict": False,
                 "is_abstained": True,
                 "latency_ms": 0,
@@ -203,6 +228,20 @@ async def get_session(
             .order_by(QaRecord.created_at, QaRecord.id)
         )
     )
+    latest_feedback: dict[int, str] = {}
+    if records:
+        feedback_rows = list(
+            await db.scalars(
+                select(Feedback)
+                .where(
+                    Feedback.qa_record_id.in_([record.id for record in records]),
+                    Feedback.user_id == current_user.id,
+                )
+                .order_by(Feedback.created_at.desc(), Feedback.id.desc())
+            )
+        )
+        for feedback in feedback_rows:
+            latest_feedback.setdefault(feedback.qa_record_id, feedback.rating)
     return QaSessionDetailResponse(
         session=QaSessionSummary(
             id=qa_session.id,
@@ -228,6 +267,7 @@ async def get_session(
                 prompt_tokens=record.prompt_tokens,
                 completion_tokens=record.completion_tokens,
                 created_at=record.created_at,
+                user_feedback=latest_feedback.get(record.id),
             )
             for record in records
         ],

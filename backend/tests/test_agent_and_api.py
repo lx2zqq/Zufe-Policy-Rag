@@ -20,6 +20,7 @@ from app.api.deps import (
     get_current_user,
     get_llm_clients,
     get_notice_refresh_service,
+    get_optional_current_user,
     get_qa_service,
 )
 from app.api.v1 import admin as admin_module
@@ -39,7 +40,8 @@ from app.services.agent.tools import (
     ToolValidationError,
     build_default_registry,
 )
-from app.services.embedding.service import EmbeddingStats
+from app.services.embedding.service import EmbeddingStats, embed_document_chunks
+from app.services.llm import EmbeddingOutcome
 from app.services.llm.client import CallMetadata
 from app.services.llm.deepseek import ChatResult, ChatStreamChunk
 from app.services.qa.service import QAService
@@ -444,8 +446,10 @@ class FakeBM25:
     def __init__(self, policy_chunks: int = 5, notices: int = 2) -> None:
         self.policy_chunks = policy_chunks
         self.notices = notices
+        self.rebuild_calls = 0
 
     async def rebuild_from_db(self, session: AsyncSession) -> None:
+        self.rebuild_calls += 1
         return None
 
     def health(self) -> dict[str, Any]:
@@ -492,6 +496,7 @@ async def _api_client(
     qa_service: Any = None,
     llm_clients: Any = None,
     refresh_service: Any = None,
+    authenticate: bool = True,
 ) -> AsyncIterator[AsyncClient]:
     app = create_app()
 
@@ -507,7 +512,9 @@ async def _api_client(
         return state["user"]
 
     app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_current_user] = override_user
+    if authenticate:
+        app.dependency_overrides[get_current_user] = override_user
+        app.dependency_overrides[get_optional_current_user] = override_user
     if qa_service is not None:
         app.dependency_overrides[get_qa_service] = lambda: qa_service
     if llm_clients is not None:
@@ -826,7 +833,7 @@ async def test_sse_event_order_and_persistence(
         reranker=None,
         retriever_factory=_retriever_factory(policy_evidence, [], []),
     )
-    state = {"user": _user(1)}
+    state = {"user": _user(1, "admin")}
     async with _api_client(api_db, state, qa_service=service) as client:
         response = await client.post(
             "/api/v1/qa/stream",
@@ -870,6 +877,7 @@ async def test_sessions_feedback_policies_notices_and_processes(
         detail = await client.get(f"/api/v1/qa/sessions/{ids['session']}")
         assert detail.status_code == 200
         assert len(detail.json()["records"]) == 1
+        assert detail.json()["records"][0]["user_feedback"] == "unhelpful"
         forbidden_session = await client.get(f"/api/v1/qa/sessions/{ids['other_session']}")
         assert forbidden_session.status_code == 403
 
@@ -882,6 +890,8 @@ async def test_sessions_feedback_policies_notices_and_processes(
             },
         )
         assert feedback.status_code == 201
+        detail_after_feedback = await client.get(f"/api/v1/qa/sessions/{ids['session']}")
+        assert detail_after_feedback.json()["records"][0]["user_feedback"] == "helpful"
 
         policies = await client.get("/api/v1/policies", params={"keyword": "奖学金"})
         assert policies.status_code == 200
@@ -966,6 +976,18 @@ async def test_admin_requires_admin_for_all_endpoints(
                 f"/api/v1/admin/policies/{ids['active']}",
                 {"json": {"status": "effective"}},
             ),
+            ("delete", f"/api/v1/admin/policies/{ids['active']}", {}),
+            (
+                "post",
+                "/api/v1/admin/processes",
+                {"json": {"process_name": "测试流程"}},
+            ),
+            (
+                "patch",
+                "/api/v1/admin/processes/1",
+                {"json": {"category": "测试分类"}},
+            ),
+            ("delete", "/api/v1/admin/processes/1", {}),
             (
                 "post",
                 "/api/v1/admin/policy-relations",
@@ -1005,9 +1027,7 @@ async def test_admin_full_endpoints_and_health_report(
     ids = await _seed_corpus(api_db)
     monkeypatch.setattr(admin_module, "bm25_index", FakeBM25())
     state = {"user": _user(1, "admin")}
-    fake_clients = SimpleNamespace(
-        embedding=SimpleNamespace(is_configured=True),
-    )
+    fake_clients = SimpleNamespace(embedding=FakeEmbeddingClient())
 
     async def fake_embed_missing(*_: Any, **__: Any) -> EmbeddingStats:
         return EmbeddingStats(
@@ -1051,6 +1071,7 @@ async def test_admin_full_endpoints_and_health_report(
         uploaded = upload.json()
         assert uploaded["created"] is True
         assert uploaded["chunk_count"] >= 1
+        assert uploaded["embedded_chunks"] == uploaded["chunk_count"]
         new_doc_id = uploaded["document"]["id"]
 
         patch_policy = await client.patch(
@@ -1142,6 +1163,334 @@ def _g3_planner_responses() -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_public_readonly_endpoints_and_invalid_token(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    async with _api_client(api_db, {}, authenticate=False) as client:
+        policies = await client.get("/api/v1/policies", params={"keyword": "奖学金"})
+        assert policies.status_code == 200
+        assert policies.json()["total"] >= 1
+        detail = await client.get(f"/api/v1/policies/{ids['old']}")
+        assert detail.status_code == 200
+        comparison = await client.get(
+            "/api/v1/policies/compare",
+            params={"old_doc_id": ids["old"], "new_doc_id": ids["new"]},
+        )
+        assert comparison.status_code == 200
+        notices = await client.get("/api/v1/notices")
+        assert notices.status_code == 200
+        processes = await client.get("/api/v1/processes")
+        assert processes.status_code == 200
+        assert processes.json()[0]["source_docs"] == []
+        assert processes.json()[0]["source_notices"] == []
+
+        invalid_token = await client.get(
+            "/api/v1/processes",
+            headers={"Authorization": "Bearer not-a-real-token"},
+        )
+        assert invalid_token.status_code == 401
+        assert invalid_token.json()["code"] == "INVALID_TOKEN"
+
+
+@pytest.mark.asyncio
+async def test_guest_qa_forces_g3_without_persistence(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    service = QAService(
+        deepseek=ScriptedDeepSeek(_g3_planner_responses()),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(policy_evidence, [], []),
+    )
+    async with _api_client(
+        api_db,
+        {},
+        qa_service=service,
+        authenticate=False,
+    ) as client:
+        response = await client.post(
+            "/api/v1/qa/ask",
+            json={
+                "question": "勤工助学 2020 版还能用吗？",
+                "mode": "G2",
+                "ablation": "A1",
+                "student_type": "本科生",
+            },
+        )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mode"] == "G3"
+    assert body["session_id"] is None
+    assert body["record_id"] is None
+    assert body["trace"]["requested_mode"] == "G3"
+    assert body["trace"]["execution_mode"] == "G3"
+    assert body["trace"]["ablation"]["name"] is None
+
+    stream_service = QAService(
+        deepseek=ScriptedDeepSeek(_g3_planner_responses()),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(policy_evidence, [], []),
+    )
+    async with _api_client(
+        api_db,
+        {},
+        qa_service=stream_service,
+        authenticate=False,
+    ) as client:
+        stream_response = await client.post(
+            "/api/v1/qa/stream",
+            json={"question": "勤工助学 2020 版还能用吗？", "mode": "G0"},
+        )
+    assert stream_response.status_code == 200
+    done = _parse_sse(stream_response.text)[-1][1]
+    assert done["mode"] == "G3"
+    assert done["session_id"] is None
+    assert done["qa_record_id"] is None
+
+    async with api_db() as session:
+        assert int(await session.scalar(select(func.count(QaRecord.id))) or 0) == 2
+
+
+@pytest.mark.asyncio
+async def test_non_admin_forced_g3_and_ablation_ignored(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    service = QAService(
+        deepseek=ScriptedDeepSeek(_g3_planner_responses()),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(
+            [_policy_evidence(ids["old"], chunk_id=3)],
+            [],
+            [],
+        ),
+    )
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/ask",
+            json={
+                "question": "勤工助学 2020 版还能用吗？",
+                "mode": "G2",
+                "ablation": "A1",
+                "student_type": "本科生",
+            },
+        )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mode"] == "G3"
+    assert body["session_id"] is not None
+    assert body["record_id"] is not None
+    assert body["trace"]["requested_mode"] == "G3"
+    assert body["trace"]["execution_mode"] == "G3"
+    assert body["trace"]["ablation"]["name"] is None
+
+
+@pytest.mark.asyncio
+async def test_admin_process_crud_and_source_links(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    state = {"user": _user(1, "admin")}
+    async with _api_client(api_db, state) as client:
+        created = await client.post(
+            "/api/v1/admin/processes",
+            json={
+                "process_name": "转专业申请",
+                "category": "学籍管理",
+                "steps": ["提交申请"],
+                "materials": "申请表",
+                "location": "教务处",
+                "deadline": "每学年春季",
+                "basis_clauses": "第一条",
+                "source_doc_ids": [ids["active"]],
+                "source_notice_ids": [ids["active_notice"]],
+            },
+        )
+        assert created.status_code == 200, created.text
+        body = created.json()
+        process_id = body["id"]
+        assert body["steps"]["steps"] == ["提交申请"]
+        assert body["source_docs"] == [{"id": ids["active"], "title": ACTIVE_TITLE}]
+        assert body["source_notices"][0]["id"] == ids["active_notice"]
+
+        duplicate = await client.post(
+            "/api/v1/admin/processes",
+            json={"process_name": "转专业申请"},
+        )
+        assert duplicate.status_code == 409
+
+        patched = await client.patch(
+            f"/api/v1/admin/processes/{process_id}",
+            json={
+                "category": "教学服务",
+                "steps": ["线上申请", "线下确认"],
+                "materials": "成绩单",
+            },
+        )
+        assert patched.status_code == 200
+        patched_body = patched.json()
+        assert patched_body["category"] == "教学服务"
+        assert patched_body["steps"]["steps"] == ["线上申请", "线下确认"]
+        assert patched_body["steps"]["materials"] == "成绩单"
+        assert patched_body["steps"]["location"] == "教务处"
+
+        public = await client.get("/api/v1/processes")
+        item = next(
+            entry for entry in public.json() if entry["id"] == process_id
+        )
+        assert item["source_docs"] == [{"id": ids["active"], "title": ACTIVE_TITLE}]
+
+        deleted = await client.delete(f"/api/v1/admin/processes/{process_id}")
+        assert deleted.status_code == 204
+        remaining = await client.get("/api/v1/processes")
+        assert all(entry["id"] != process_id for entry in remaining.json())
+
+
+@pytest.mark.asyncio
+async def test_admin_delete_policy_cascades_and_rebuilds_bm25(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = await _seed_corpus(api_db)
+    fake_bm25 = FakeBM25()
+    monkeypatch.setattr(admin_module, "bm25_index", fake_bm25)
+    state = {"user": _user(1, "admin")}
+    async with _api_client(api_db, state) as client:
+        response = await client.delete(f"/api/v1/admin/policies/{ids['old']}")
+        assert response.status_code == 204
+        detail = await client.get(f"/api/v1/policies/{ids['old']}")
+        assert detail.status_code == 404
+
+    async with api_db() as session:
+        assert await session.get(PolicyDocument, ids["old"]) is None
+        chunk_count = int(
+            await session.scalar(
+                select(func.count(PolicyChunk.id)).where(
+                    PolicyChunk.document_id == ids["old"]
+                )
+            )
+            or 0
+        )
+        assert chunk_count == 0
+        relations = list(await session.scalars(select(PolicyRelation)))
+        assert all(
+            relation.new_doc_id != ids["old"]
+            and relation.old_doc_id != ids["old"]
+            for relation in relations
+        )
+    assert fake_bm25.rebuild_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_upload_embedding_failure_is_reported_as_warning(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def broken_embed_document_chunks(*_: Any, **__: Any) -> EmbeddingStats:
+        raise RuntimeError("embedding down")
+
+    monkeypatch.setattr(
+        admin_module,
+        "embed_document_chunks",
+        broken_embed_document_chunks,
+    )
+    monkeypatch.setattr(admin_module, "bm25_index", FakeBM25())
+    fake_clients = SimpleNamespace(
+        embedding=SimpleNamespace(is_configured=True),
+    )
+    state = {"user": _user(1, "admin")}
+    async with _api_client(
+        api_db,
+        state,
+        llm_clients=fake_clients,
+    ) as client:
+        response = await client.post(
+            "/api/v1/admin/policies/upload",
+            files={
+                "file": (
+                    "embedding-failure.txt",
+                    "第一条 为规范管理，制定本规定。",
+                    "text/plain",
+                )
+            },
+            data={
+                "metadata": json.dumps(
+                    {
+                        "title": "浙江财经大学自动向量化测试办法",
+                        "doc_number": "浙财大〔2026〕998号",
+                        "issue_date": "2026-10-01",
+                        "status": "effective",
+                    },
+                    ensure_ascii=False,
+                )
+            },
+        )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["embedded_chunks"] == 0
+    assert any("自动向量化失败" in warning for warning in body["warnings"])
+
+
+class FakeEmbeddingClient:
+    is_configured = True
+
+    async def embed_texts(
+        self,
+        texts: list[str],
+        *,
+        batch_size: int = 16,
+    ) -> EmbeddingOutcome:
+        return EmbeddingOutcome(
+            vectors=[[0.1, 0.2, 0.3, 0.4] for _ in texts],
+            metadata=CallMetadata(
+                provider="zhipu",
+                model="fake-embedding",
+                prompt_tokens=len(texts),
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_embed_document_chunks_only_targets_missing_chunks(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    async with api_db() as session:
+        stats = await embed_document_chunks(
+            session,
+            client=FakeEmbeddingClient(),
+            document_id=ids["active"],
+        )
+        assert stats.policy_candidates >= 1
+        assert stats.policy_embedded == stats.policy_candidates
+        assert stats.failed == 0
+        chunks = list(
+            await session.scalars(
+                select(PolicyChunk).where(
+                    PolicyChunk.document_id == ids["active"]
+                )
+            )
+        )
+        assert chunks
+        assert all(chunk.embedding for chunk in chunks)
+
+    async with api_db() as session:
+        second = await embed_document_chunks(
+            session,
+            client=FakeEmbeddingClient(),
+            document_id=ids["active"],
+        )
+        assert second.policy_candidates == 0
+        assert second.policy_embedded == 0
+
+
+@pytest.mark.asyncio
 async def test_g3_ask_and_stream_end_to_end(
     api_db: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -1222,7 +1571,7 @@ async def test_sse_deepseek_failure_streams_retrieval_fallback(
         reranker=None,
         retriever_factory=_retriever_factory(policy_evidence, [], []),
     )
-    state = {"user": _user(1)}
+    state = {"user": _user(1, "admin")}
     async with _api_client(api_db, state, qa_service=service) as client:
         response = await client.post(
             "/api/v1/qa/stream",
@@ -1261,7 +1610,7 @@ async def test_sse_supports_g0_and_g1(
             [],
         ),
     )
-    state = {"user": _user(1)}
+    state = {"user": _user(1, "admin")}
     async with _api_client(api_db, state, qa_service=service) as client:
         response = await client.post(
             "/api/v1/qa/stream",
@@ -1291,7 +1640,7 @@ async def test_stream_invalid_session_returns_unified_error(
         reranker=None,
         retriever_factory=_retriever_factory([], [], []),
     )
-    state = {"user": _user(1)}
+    state = {"user": _user(1, "admin")}
     async with _api_client(api_db, state, qa_service=service) as client:
         response = await client.post(
             "/api/v1/qa/stream",
@@ -1301,14 +1650,14 @@ async def test_stream_invalid_session_returns_unified_error(
     assert response.json()["code"] == "SESSION_NOT_FOUND"
 
 
-def test_openapi_contains_all_24_operations() -> None:
+def test_openapi_contains_all_28_operations() -> None:
     spec = create_app().openapi()
     operations = {
         (method.upper(), path)
         for path, methods in spec["paths"].items()
         for method in methods
     }
-    assert len(operations) == 24
+    assert len(operations) == 28
     expected = {
         ("POST", "/api/v1/qa/ask"),
         ("POST", "/api/v1/qa/stream"),
@@ -1323,6 +1672,10 @@ def test_openapi_contains_all_24_operations() -> None:
         ("GET", "/api/v1/processes"),
         ("POST", "/api/v1/admin/policies/upload"),
         ("PATCH", "/api/v1/admin/policies/{doc_id}"),
+        ("DELETE", "/api/v1/admin/policies/{doc_id}"),
+        ("POST", "/api/v1/admin/processes"),
+        ("PATCH", "/api/v1/admin/processes/{process_id}"),
+        ("DELETE", "/api/v1/admin/processes/{process_id}"),
         ("POST", "/api/v1/admin/policy-relations"),
         ("POST", "/api/v1/admin/index/rebuild"),
         ("POST", "/api/v1/admin/notices/refresh"),

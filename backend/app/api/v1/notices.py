@@ -9,14 +9,16 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import get_optional_current_user
 from app.core.database import get_db
 from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyDocument
 from app.models.user import User
 from app.schemas.notices import (
     NoticeListItem,
     NoticeListResponse,
     ProcessChecklistItem,
+    ProcessSourceLink,
 )
 from app.services.ingestion.process_defaults import normalize_checklist_fields
 
@@ -39,7 +41,7 @@ async def list_notices(
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _current_user: User | None = Depends(get_optional_current_user),
 ) -> NoticeListResponse:
     conditions = []
     if notice_type:
@@ -105,21 +107,75 @@ async def list_notices(
 async def list_processes(
     category: str | None = Query(default=None, max_length=100),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _current_user: User | None = Depends(get_optional_current_user),
 ) -> list[ProcessChecklistItem]:
     statement = select(ProcessChecklist).order_by(ProcessChecklist.category, ProcessChecklist.id)
     if category and category.strip():
         statement = statement.where(ProcessChecklist.category == category.strip())
     checklists = list(await db.scalars(statement))
-    return [
-        ProcessChecklistItem(
-            id=checklist.id,
-            process_name=checklist.process_name,
-            category=checklist.category,
-            steps=normalize_checklist_fields(checklist.steps_json),
-            source_doc_ids=list(checklist.source_doc_ids or []),
-            source_notice_ids=list(checklist.source_notice_ids or []),
-            updated_at=checklist.updated_at,
+    return await build_process_checklist_items(db, checklists)
+
+
+async def build_process_checklist_items(
+    db: AsyncSession,
+    checklists: list[ProcessChecklist],
+) -> list[ProcessChecklistItem]:
+    """批量补充来源文档与通知标题，避免逐条查询。"""
+
+    doc_ids = sorted(
+        {
+            int(item)
+            for checklist in checklists
+            for item in (checklist.source_doc_ids or [])
+        }
+    )
+    notice_ids = sorted(
+        {
+            int(item)
+            for checklist in checklists
+            for item in (checklist.source_notice_ids or [])
+        }
+    )
+    doc_titles: dict[int, str] = {}
+    if doc_ids:
+        rows = await db.execute(
+            select(PolicyDocument.id, PolicyDocument.title).where(
+                PolicyDocument.id.in_(doc_ids)
+            )
         )
-        for checklist in checklists
-    ]
+        doc_titles = {int(doc_id): title for doc_id, title in rows.all()}
+    notice_titles: dict[int, str] = {}
+    if notice_ids:
+        rows = await db.execute(
+            select(NoticeSnapshot.id, NoticeSnapshot.title).where(
+                NoticeSnapshot.id.in_(notice_ids)
+            )
+        )
+        notice_titles = {int(notice_id): title for notice_id, title in rows.all()}
+
+    items: list[ProcessChecklistItem] = []
+    for checklist in checklists:
+        source_doc_ids = [int(item) for item in (checklist.source_doc_ids or [])]
+        source_notice_ids = [int(item) for item in (checklist.source_notice_ids or [])]
+        items.append(
+            ProcessChecklistItem(
+                id=checklist.id,
+                process_name=checklist.process_name,
+                category=checklist.category,
+                steps=normalize_checklist_fields(checklist.steps_json),
+                source_doc_ids=source_doc_ids,
+                source_notice_ids=source_notice_ids,
+                source_docs=[
+                    ProcessSourceLink(id=doc_id, title=doc_titles[doc_id])
+                    for doc_id in source_doc_ids
+                    if doc_id in doc_titles
+                ],
+                source_notices=[
+                    ProcessSourceLink(id=notice_id, title=notice_titles[notice_id])
+                    for notice_id in source_notice_ids
+                    if notice_id in notice_titles
+                ],
+                updated_at=checklist.updated_at,
+            )
+        )
+    return items

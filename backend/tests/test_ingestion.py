@@ -461,7 +461,7 @@ async def test_notice_snapshot_isolation_and_checklist_placeholders(
         await session.commit()
 
         assert first.notices_new == 2
-        assert first.checklists_created == 6
+        assert first.checklists_created == 10
         assert first.checklists_skipped == 0
         assert int(await session.scalar(select(func.count(PolicyDocument.id))) or 0) == 0
         assert int(await session.scalar(select(func.count(PolicyChunk.id))) or 0) == 0
@@ -472,7 +472,7 @@ async def test_notice_snapshot_isolation_and_checklist_placeholders(
         assert all(notice.fetched_at is not None for notice in notices)
 
         checklists = list(await session.scalars(select(ProcessChecklist)))
-        assert len(checklists) == 6
+        assert len(checklists) == 10
         for checklist in checklists:
             fields = checklist.steps_json
             assert set(fields) == set(CHECKLIST_KEYS)
@@ -484,7 +484,7 @@ async def test_notice_snapshot_isolation_and_checklist_placeholders(
             assert checklist.source_doc_ids == []
             assert checklist.source_notice_ids == []
         assert (
-            int(await session.scalar(select(func.count(ProcessChecklist.id))) or 0) == 6
+            int(await session.scalar(select(func.count(ProcessChecklist.id))) or 0) == 10
         )
 
         second = await ingest_corpus(
@@ -495,5 +495,5 @@ async def test_notice_snapshot_isolation_and_checklist_placeholders(
         assert second.notices_updated == 0
         assert second.notices_skipped == 2
         assert second.checklists_created == 0
-        assert second.checklists_skipped == 6
+        assert second.checklists_skipped == 10
         assert int(await session.scalar(select(func.count(NoticeSnapshot.id))) or 0) == 2

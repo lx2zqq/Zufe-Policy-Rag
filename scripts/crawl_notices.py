@@ -64,6 +64,8 @@ NOTICE_TITLE_KEYWORDS = (
 GUIDE_TITLE_KEYWORDS = ("指南", "办理", "注意事项", "途径", "流程", "须知", "说明", "证明", "问答")
 FORM_TITLE_SUFFIXES = ("申请表", "登记表", "模板", "样表", "汇总表")
 SMOKE_GUIDE_PRIORITY = ("缓考", "成绩证明", "休学", "复学", "学籍", "成绩")
+FULL_SELECTION_LIMIT = 80
+FULL_GUIDE_QUOTA = 30
 ATTACHMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".txt"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 
@@ -183,9 +185,45 @@ def _collect_candidates(
     return candidates
 
 
+def _select_full_candidates(candidates: list[NoticeCandidate]) -> list[NoticeCandidate]:
+    """校历优先、指南保底、通知补齐，确保三类材料都能进入全量清单。"""
+
+    calendar = [item for item in candidates if item.notice_type == "calendar"][:1]
+    guides = [item for item in candidates if item.notice_type == "guide"]
+    notice_pools: dict[str, list[NoticeCandidate]] = {"xsgl": [], "jwc": []}
+    for item in candidates:
+        if item.notice_type == "notice":
+            notice_pools.setdefault(item.portal, []).append(item)
+    for pool in notice_pools.values():
+        pool.sort(key=lambda item: item.listing_date or "", reverse=True)
+
+    selected: list[NoticeCandidate] = []
+    selected_urls: set[str] = set()
+
+    def add(item: NoticeCandidate) -> None:
+        if item.url not in selected_urls and len(selected) < FULL_SELECTION_LIMIT:
+            selected.append(item)
+            selected_urls.add(item.url)
+
+    for item in calendar:
+        add(item)
+    for item in guides[:FULL_GUIDE_QUOTA]:
+        add(item)
+    while len(selected) < FULL_SELECTION_LIMIT and any(notice_pools.values()):
+        for portal in ("xsgl", "jwc"):
+            pool = notice_pools.get(portal) or []
+            if pool and len(selected) < FULL_SELECTION_LIMIT:
+                add(pool.pop(0))
+    for item in guides:
+        if len(selected) >= FULL_SELECTION_LIMIT:
+            break
+        add(item)
+    return selected
+
+
 def _select_candidates(candidates: list[NoticeCandidate], mode: str) -> list[NoticeCandidate]:
     if mode == "full":
-        return candidates[:80]
+        return _select_full_candidates(candidates)
 
     calendar = [item for item in candidates if item.notice_type == "calendar"][:1]
     guides = [item for item in candidates if item.notice_type == "guide"]
@@ -334,7 +372,7 @@ def run(mode: str) -> int:
     ]
     full_seeds = [
         calendar_seed,
-        ListingSeed("jwc", "学生专区", JWC_GUIDE_LIST, notice_type="guide", max_pages=1),
+        ListingSeed("jwc", "学生专区", JWC_GUIDE_LIST, notice_type="guide", max_pages=3),
         ListingSeed("jwc", "通知公告", JWC_NOTICE_LIST, notice_type="notice", max_pages=3),
         ListingSeed("xsgl", "学生资助", XSGL_AID_LIST, notice_type="notice", max_pages=2),
         ListingSeed("xsgl", "评奖评优", XSGL_AWARD_LIST, notice_type="notice", max_pages=2),

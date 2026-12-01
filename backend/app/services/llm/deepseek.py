@@ -80,16 +80,19 @@ class DeepSeekClient(BaseHTTPClient):
         *,
         temperature: float = 0.1,
         max_tokens: int = 1200,
+        response_format: dict[str, str] | None = None,
     ) -> ChatResult:
         """调用 DeepSeek Chat，返回正文与 Token/耗时信息。"""
 
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": False,
         }
+        if response_format is not None:
+            payload["response_format"] = response_format
         data, latency_ms = await self.post_json("chat/completions", payload)
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:

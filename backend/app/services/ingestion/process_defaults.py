@@ -35,6 +35,22 @@ DEFAULT_PROCESS_CHECKLISTS: list[dict[str, Any]] = [
         "process_name": "奖助学金申请",
         "category": "学生资助",
     },
+    {
+        "process_name": "转专业申请",
+        "category": "学籍管理",
+    },
+    {
+        "process_name": "综合测评与评优",
+        "category": "学生工作",
+    },
+    {
+        "process_name": "学生违纪申诉",
+        "category": "学生事务",
+    },
+    {
+        "process_name": "补考与重修办理",
+        "category": "教学事务",
+    },
 ]
 
 

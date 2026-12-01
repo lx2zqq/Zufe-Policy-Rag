@@ -6,9 +6,9 @@ import json
 import math
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -16,11 +16,12 @@ from app.api.deps import (
     get_notice_refresh_service,
     require_admin,
 )
+from app.api.v1.notices import build_process_checklist_items
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.feedback import Feedback
-from app.models.notice import NoticeSnapshot
-from app.models.policy import PolicyChunk, PolicyDocument
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
 from app.models.qa import QaRecord
 from app.models.user import User
 from app.schemas.admin import (
@@ -42,8 +43,10 @@ from app.schemas.admin import (
     PolicyUpdateRequest,
     PolicyUploadMetadata,
     PolicyUploadResponse,
+    ProcessChecklistCreate,
+    ProcessChecklistUpdate,
 )
-from app.schemas.notices import NoticeListItem
+from app.schemas.notices import NoticeListItem, ProcessChecklistItem
 from app.schemas.policies import PolicyListItem, PolicyRelationLink
 from app.services.admin.notice_refresh import NoticeRefreshService
 from app.services.admin.policy_admin import (
@@ -51,7 +54,11 @@ from app.services.admin.policy_admin import (
     upload_policy_document,
     upsert_policy_relation,
 )
-from app.services.embedding.service import embed_missing
+from app.services.embedding.service import embed_document_chunks, embed_missing
+from app.services.ingestion.process_defaults import (
+    CHECKLIST_KEYS,
+    normalize_checklist_fields,
+)
 from app.services.llm import LLMClients
 from app.services.llm.client import LLMError
 from app.services.retrieval.bm25_index import bm25_index
@@ -116,6 +123,7 @@ async def upload_policy(
     file: UploadFile = File(...),
     metadata: str = Form(default="{}"),
     db: AsyncSession = Depends(get_db),
+    clients: LLMClients = Depends(get_llm_clients),
     _: User = Depends(require_admin),
 ) -> PolicyUploadResponse:
     try:
@@ -143,14 +151,39 @@ async def upload_policy(
         metadata=upload_metadata,
     )
     await db.commit()
-    await db.refresh(result.document)
+    document_id = result.document.id
+    document = await db.get(PolicyDocument, document_id)
+    if document is None:
+        raise AppError(500, "POLICY_UPLOAD_FAILED", "政策文档入库后读取失败")
+
+    warnings = list(result.warnings)
+    embedded_chunks = 0
+    if getattr(clients.embedding, "is_configured", False):
+        try:
+            embedding_stats = await embed_document_chunks(
+                db,
+                client=clients.embedding,
+                document_id=document_id,
+            )
+            embedded_chunks = embedding_stats.policy_embedded
+            if embedding_stats.failed:
+                warnings.append(
+                    f"自动向量化部分失败：{embedding_stats.failed} 个条款未写入向量。"
+                )
+        except Exception as exc:
+            await db.rollback()
+            warnings.append(f"政策已入库，但自动向量化失败：{exc}")
+        document = await db.get(PolicyDocument, document_id)
+        if document is None:
+            raise AppError(500, "POLICY_UPLOAD_FAILED", "政策文档入库后读取失败")
+
     await bm25_index.rebuild_from_db(db)
     return PolicyUploadResponse(
-        document=_document_item(result.document),
+        document=_document_item(document),
         created=result.created,
         status=result.status,
         review_reasons=result.review_reasons,
-        warnings=result.warnings,
+        warnings=warnings,
         chunk_count=result.chunk_count,
         preview=[
             PolicyChunkPreview(
@@ -162,6 +195,7 @@ async def upload_policy(
             )
             for chunk in result.preview
         ],
+        embedded_chunks=embedded_chunks,
     )
 
 
@@ -188,6 +222,122 @@ async def patch_policy(
         chunk_count=chunk_count,
         message="政策元数据已更新",
     )
+
+
+@router.delete(
+    "/policies/{doc_id}",
+    status_code=204,
+    summary="删除政策文档并级联清理条款与版本关系",
+)
+async def delete_policy(
+    doc_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> Response:
+    document = await db.get(PolicyDocument, doc_id)
+    if document is None:
+        raise AppError(404, "POLICY_NOT_FOUND", "政策文档不存在")
+    await db.execute(delete(PolicyChunk).where(PolicyChunk.document_id == doc_id))
+    await db.execute(
+        delete(PolicyRelation).where(
+            or_(
+                PolicyRelation.new_doc_id == doc_id,
+                PolicyRelation.old_doc_id == doc_id,
+            )
+        )
+    )
+    await db.delete(document)
+    await db.commit()
+    await bm25_index.rebuild_from_db(db)
+    return Response(status_code=204)
+
+
+@router.post(
+    "/processes",
+    response_model=ProcessChecklistItem,
+    summary="新增办事流程清单",
+)
+async def create_process(
+    payload: ProcessChecklistCreate,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> ProcessChecklistItem:
+    await _ensure_process_name_available(db, payload.process_name)
+    fields = normalize_checklist_fields(
+        {key: getattr(payload, key) for key in CHECKLIST_KEYS}
+    )
+    checklist = ProcessChecklist(
+        process_name=payload.process_name,
+        category=payload.category,
+        steps_json=fields,
+        source_doc_ids=_unique_ids(payload.source_doc_ids),
+        source_notice_ids=_unique_ids(payload.source_notice_ids),
+    )
+    db.add(checklist)
+    await db.commit()
+    await db.refresh(checklist)
+    return (await build_process_checklist_items(db, [checklist]))[0]
+
+
+@router.patch(
+    "/processes/{process_id}",
+    response_model=ProcessChecklistItem,
+    summary="编辑办事流程清单",
+)
+async def update_process(
+    process_id: int,
+    payload: ProcessChecklistUpdate,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> ProcessChecklistItem:
+    checklist = await db.get(ProcessChecklist, process_id)
+    if checklist is None:
+        raise AppError(404, "PROCESS_NOT_FOUND", "办事流程清单不存在")
+
+    fields_set = payload.model_fields_set
+    if "process_name" in fields_set:
+        if payload.process_name is None:
+            raise AppError(422, "INVALID_PROCESS_NAME", "流程名称不能置空")
+        await _ensure_process_name_available(
+            db,
+            payload.process_name,
+            exclude_id=process_id,
+        )
+        checklist.process_name = payload.process_name
+    if "category" in fields_set:
+        checklist.category = payload.category
+    if any(key in fields_set for key in CHECKLIST_KEYS):
+        fields = normalize_checklist_fields(checklist.steps_json)
+        for key in CHECKLIST_KEYS:
+            if key in fields_set:
+                fields[key] = getattr(payload, key)
+        checklist.steps_json = normalize_checklist_fields(fields)
+    if "source_doc_ids" in fields_set:
+        checklist.source_doc_ids = _unique_ids(payload.source_doc_ids or [])
+    if "source_notice_ids" in fields_set:
+        checklist.source_notice_ids = _unique_ids(payload.source_notice_ids or [])
+
+    await db.commit()
+    await db.refresh(checklist)
+    return (await build_process_checklist_items(db, [checklist]))[0]
+
+
+@router.delete(
+    "/processes/{process_id}",
+    status_code=204,
+    summary="删除办事流程清单",
+)
+async def delete_process(
+    process_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> Response:
+    checklist = await db.get(ProcessChecklist, process_id)
+    if checklist is None:
+        raise AppError(404, "PROCESS_NOT_FOUND", "办事流程清单不存在")
+    await db.delete(checklist)
+    await db.commit()
+    return Response(status_code=204)
 
 
 @router.post(
@@ -447,6 +597,25 @@ async def _count(db: AsyncSession, model: type, *conditions: object) -> int:
     if conditions:
         statement = statement.where(*conditions)
     return int(await db.scalar(statement) or 0)
+
+
+async def _ensure_process_name_available(
+    db: AsyncSession,
+    process_name: str,
+    *,
+    exclude_id: int | None = None,
+) -> None:
+    statement = select(ProcessChecklist.id).where(
+        ProcessChecklist.process_name == process_name
+    )
+    if exclude_id is not None:
+        statement = statement.where(ProcessChecklist.id != exclude_id)
+    if await db.scalar(statement) is not None:
+        raise AppError(409, "PROCESS_EXISTS", "该流程名称已存在")
+
+
+def _unique_ids(values: list[int]) -> list[int]:
+    return list(dict.fromkeys(int(value) for value in values if int(value) > 0))
 
 
 def _validation_detail(exc: ValidationError) -> list[dict[str, str]]:

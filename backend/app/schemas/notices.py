@@ -29,6 +29,11 @@ class NoticeListResponse(BaseModel):
     pages: int
 
 
+class ProcessSourceLink(BaseModel):
+    id: int
+    title: str
+
+
 class ProcessChecklistItem(BaseModel):
     id: int
     process_name: str
@@ -36,4 +41,6 @@ class ProcessChecklistItem(BaseModel):
     steps: dict[str, Any]
     source_doc_ids: list[int] = Field(default_factory=list)
     source_notice_ids: list[int] = Field(default_factory=list)
+    source_docs: list[ProcessSourceLink] = Field(default_factory=list)
+    source_notices: list[ProcessSourceLink] = Field(default_factory=list)
     updated_at: datetime

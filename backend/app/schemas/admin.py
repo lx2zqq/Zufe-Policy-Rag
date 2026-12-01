@@ -59,6 +59,7 @@ class PolicyUploadResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     chunk_count: int
     preview: list[PolicyChunkPreview]
+    embedded_chunks: int = 0
 
 
 class PolicyUpdateRequest(BaseModel):
@@ -163,6 +164,40 @@ class NoticeUpdateResponse(BaseModel):
     notice: NoticeListItem
     embedding_cleared: bool
     message: str
+
+
+class ProcessChecklistCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    process_name: str = Field(min_length=1, max_length=200)
+    category: str | None = Field(default=None, max_length=100)
+    steps: list[str] | None = None
+    materials: str | None = None
+    location: str | None = None
+    deadline: str | None = None
+    basis_clauses: str | None = None
+    source_doc_ids: list[int] = Field(default_factory=list)
+    source_notice_ids: list[int] = Field(default_factory=list)
+
+
+class ProcessChecklistUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    process_name: str | None = Field(default=None, min_length=1, max_length=200)
+    category: str | None = Field(default=None, max_length=100)
+    steps: list[str] | None = None
+    materials: str | None = None
+    location: str | None = None
+    deadline: str | None = None
+    basis_clauses: str | None = None
+    source_doc_ids: list[int] | None = None
+    source_notice_ids: list[int] | None = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> ProcessChecklistUpdate:
+        if not self.model_fields_set:
+            raise ValueError("至少提供一个待修改字段")
+        return self
 
 
 class AdminFeedbackItem(BaseModel):

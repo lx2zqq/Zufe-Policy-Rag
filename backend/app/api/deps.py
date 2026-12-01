@@ -15,18 +15,10 @@ from app.services.qa.service import QAService
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: AsyncSession = Depends(get_db),
+async def _resolve_user_from_credentials(
+    credentials: HTTPAuthorizationCredentials,
+    db: AsyncSession,
 ) -> User:
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise AppError(
-            status_code=401,
-            code="NOT_AUTHENTICATED",
-            message="请先登录后再访问",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
     payload = decode_access_token(credentials.credentials)
     try:
         user_id = int(payload["sub"])
@@ -47,6 +39,39 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise AppError(
+            status_code=401,
+            code="NOT_AUTHENTICATED",
+            message="请先登录后再访问",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await _resolve_user_from_credentials(credentials, db)
+
+
+async def get_optional_current_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User | None:
+    """未携带凭证时返回 None；携带了非法或过期凭证仍按 401 拒绝。"""
+
+    if not request.headers.get("Authorization"):
+        return None
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise AppError(
+            status_code=401,
+            code="INVALID_TOKEN",
+            message="登录凭证无效，请重新登录",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await _resolve_user_from_credentials(credentials, db)
 
 
 async def require_admin(current_user: User = Depends(get_current_user)) -> User:

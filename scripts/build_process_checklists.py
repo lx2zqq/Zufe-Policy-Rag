@@ -1,0 +1,400 @@
+"""基于原文证据抽取 10 项办事流程清单。
+
+用法：
+    python scripts/build_process_checklists.py --dry-run
+    python scripts/build_process_checklists.py --only 缓考申请
+    python scripts/build_process_checklists.py
+
+脚本只使用数据库中的办事指南、通知与现行有效政策条款，未在原文中出现的信息
+一律保持“未在公开材料中找到”，禁止模型补全或猜测。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_ROOT = PROJECT_ROOT / "backend"
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from sqlalchemy import select  # noqa: E402
+
+from app.core.database import AsyncSessionLocal  # noqa: E402
+from app.models.notice import NoticeSnapshot, ProcessChecklist  # noqa: E402
+from app.models.policy import PolicyChunk, PolicyDocument  # noqa: E402
+from app.services.ingestion.process_defaults import (  # noqa: E402
+    CHECKLIST_KEYS,
+    normalize_checklist_fields,
+)
+from app.services.llm.deepseek import DeepSeekClient  # noqa: E402
+from app.services.qa.service import PROCESS_KEYWORDS  # noqa: E402
+
+logger = logging.getLogger("build_process_checklists")
+
+MAX_EVIDENCE = 8
+MAX_EVIDENCE_CHARS = 1200
+
+SYSTEM_PROMPT = """你是浙江财经大学办事流程信息抽取器。必须严格遵守以下规则：
+1. 只能使用用户提供的“原文证据”，不得使用外部知识、常识或推测补全。
+2. 任何未在原文证据中明确出现的信息，必须严格输出“未在公开材料中找到”，不得改写、扩写或编造。
+3. steps 必须是字符串数组；若原文没有明确步骤，输出 ["未在公开材料中找到"]。
+4. materials、location、deadline、basis_clauses 均为字符串；缺失时输出“未在公开材料中找到”。
+5. 只输出一个 JSON 对象，不要输出 Markdown、解释或任何额外文字。
+JSON 格式：{"steps": ["..."], "materials": "...", "location": "...", "deadline": "...", "basis_clauses": "..."}"""
+
+
+@dataclass(slots=True)
+class EvidenceItem:
+    kind: Literal["policy", "notice"]
+    record_id: int
+    title: str
+    content: str
+    score: int
+    notice_type: str | None = None
+    clause_number: str | None = None
+    doc_number: str | None = None
+    source_url: str | None = None
+
+
+def _keywords_for(process_name: str) -> tuple[str, ...]:
+    keywords = list(PROCESS_KEYWORDS.get(process_name, ()))
+    if process_name not in keywords:
+        keywords.insert(0, process_name)
+    for suffix in ("申请", "办理"):
+        if process_name.endswith(suffix) and len(process_name) > len(suffix) + 1:
+            stem = process_name[: -len(suffix)]
+            if stem not in keywords:
+                keywords.append(stem)
+    return tuple(dict.fromkeys(keywords))
+
+
+def _match_score(keywords: tuple[str, ...], title: str, content: str) -> int:
+    score = 0
+    for keyword in keywords:
+        if keyword in title:
+            score += 5
+        score += min(content.count(keyword), 3)
+    return score
+
+
+def _collect_notice_evidence(
+    notices: list[NoticeSnapshot],
+    keywords: tuple[str, ...],
+) -> list[EvidenceItem]:
+    items: list[EvidenceItem] = []
+    for notice in notices:
+        content = (notice.content or "").strip() or notice.title
+        score = _match_score(keywords, notice.title, content)
+        if score <= 0:
+            continue
+        if notice.notice_type == "guide":
+            score += 4
+        elif notice.notice_type == "notice":
+            score += 1
+        items.append(
+            EvidenceItem(
+                kind="notice",
+                record_id=notice.id,
+                title=notice.title,
+                content=content,
+                score=score,
+                notice_type=notice.notice_type,
+                source_url=notice.source_url,
+            )
+        )
+    order = {"guide": 0, "notice": 1, "calendar": 2}
+    items.sort(
+        key=lambda item: (
+            -item.score,
+            order.get(item.notice_type or "", 3),
+            item.record_id,
+        )
+    )
+    return items
+
+
+def _collect_policy_evidence(
+    rows: list[Any],
+    keywords: tuple[str, ...],
+) -> list[EvidenceItem]:
+    items: list[EvidenceItem] = []
+    for chunk, document in rows:
+        content = "\n".join(
+            part
+            for part in (chunk.section_title or "", chunk.content or "")
+            if part
+        )
+        score = _match_score(keywords, document.title, content)
+        if score <= 0:
+            continue
+        items.append(
+            EvidenceItem(
+                kind="policy",
+                record_id=document.id,
+                title=document.title,
+                content=content,
+                score=score,
+                clause_number=chunk.clause_number,
+                doc_number=document.doc_number,
+                source_url=document.source_url,
+            )
+        )
+    items.sort(key=lambda item: (-item.score, item.record_id, item.clause_number or ""))
+    return items
+
+
+def _select_evidence(
+    notice_items: list[EvidenceItem],
+    policy_items: list[EvidenceItem],
+    limit: int = MAX_EVIDENCE,
+) -> list[EvidenceItem]:
+    """指南保留一半配额，其余优先政策依据，避免只抽到通知而缺少条款。"""
+
+    selected: list[EvidenceItem] = []
+    selected_keys: set[tuple[str, int]] = set()
+
+    def take(pool: list[EvidenceItem]) -> None:
+        for item in pool:
+            if len(selected) >= limit:
+                return
+            key = (item.kind, item.record_id)
+            if key in selected_keys:
+                continue
+            selected.append(item)
+            selected_keys.add(key)
+
+    take(notice_items[: limit // 2])
+    take(policy_items)
+    take(notice_items)
+    selected.sort(key=lambda item: (-item.score, item.kind, item.record_id))
+    return selected
+
+
+def _format_evidence(evidence: list[EvidenceItem]) -> str:
+    lines: list[str] = []
+    for index, item in enumerate(evidence, start=1):
+        if item.kind == "notice":
+            type_label = f"通知快照（{item.notice_type or 'notice'}）"
+            meta = item.source_url or ""
+        else:
+            type_label = "正式政策"
+            meta_parts = [part for part in (item.doc_number, item.clause_number) if part]
+            meta = "｜".join(meta_parts) or (item.source_url or "")
+        lines.append(
+            f"[{index}] 类型：{type_label}｜标题：{item.title}\n"
+            f"来源：{meta or '未标注'}\n"
+            f"原文：{item.content[:MAX_EVIDENCE_CHARS]}"
+        )
+    return "\n\n".join(lines)
+
+
+def _parse_json_object(content: str) -> dict[str, Any]:
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("DeepSeek 未返回合法 JSON 对象") from None
+        payload = json.loads(text[start : end + 1])
+    if not isinstance(payload, dict):
+        raise ValueError("DeepSeek 返回的 JSON 不是对象")
+    return payload
+
+
+async def _extract_fields(
+    client: DeepSeekClient,
+    process_name: str,
+    evidence: list[EvidenceItem],
+) -> dict[str, Any]:
+    if not evidence:
+        logger.info("流程「%s」未匹配到原文证据，保持占位", process_name)
+        return normalize_checklist_fields({})
+
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"办事事项：{process_name}\n\n"
+                f"原文证据（共 {len(evidence)} 条）：\n{_format_evidence(evidence)}"
+            ),
+        },
+    ]
+    result = await client.chat(
+        messages,
+        temperature=0,
+        max_tokens=1200,
+        response_format={"type": "json_object"},
+    )
+    payload = _parse_json_object(result.content)
+    return normalize_checklist_fields(
+        {key: payload.get(key) for key in CHECKLIST_KEYS}
+    )
+
+
+def _unique_ids(items: list[EvidenceItem], kind: str) -> list[int]:
+    return list(
+        dict.fromkeys(item.record_id for item in items if item.kind == kind)
+    )
+
+
+def _print_dry_run(
+    checklist: ProcessChecklist,
+    fields: dict[str, Any],
+    evidence: list[EvidenceItem],
+) -> None:
+    print(
+        json.dumps(
+            {
+                "process_name": checklist.process_name,
+                "category": checklist.category,
+                "fields": fields,
+                "source_doc_ids": _unique_ids(evidence, "policy"),
+                "source_notice_ids": _unique_ids(evidence, "notice"),
+                "evidence": [
+                    {
+                        "kind": item.kind,
+                        "id": item.record_id,
+                        "title": item.title,
+                        "score": item.score,
+                    }
+                    for item in evidence
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+async def _run(*, only: str | None, dry_run: bool) -> int:
+    async with AsyncSessionLocal() as session:
+        processes = list(
+            await session.scalars(
+                select(ProcessChecklist).order_by(ProcessChecklist.id)
+            )
+        )
+        if only:
+            processes = [
+                process
+                for process in processes
+                if process.process_name == only or only in process.process_name
+            ]
+            if not processes:
+                print(f"未找到匹配的办事流程：{only}", file=sys.stderr)
+                return 1
+        if not processes:
+            print("数据库中没有办事流程清单，请先执行 ingest_corpus.py", file=sys.stderr)
+            return 1
+
+        notices = list(
+            await session.scalars(
+                select(NoticeSnapshot).order_by(NoticeSnapshot.id.desc())
+            )
+        )
+        policy_rows = list(
+            (
+                await session.execute(
+                    select(PolicyChunk, PolicyDocument)
+                    .join(
+                        PolicyDocument,
+                        PolicyChunk.document_id == PolicyDocument.id,
+                    )
+                    .where(PolicyDocument.status == "effective")
+                    .order_by(PolicyDocument.id, PolicyChunk.chunk_index)
+                )
+            ).all()
+        )
+
+        client = DeepSeekClient()
+        failures = 0
+        try:
+            if not client.is_configured:
+                print(
+                    "DeepSeek 未配置 API Key，无法执行证据抽取。",
+                    file=sys.stderr,
+                )
+                return 1
+
+            for checklist in processes:
+                keywords = _keywords_for(checklist.process_name)
+                notice_items = _collect_notice_evidence(notices, keywords)
+                policy_items = _collect_policy_evidence(policy_rows, keywords)
+                evidence = _select_evidence(notice_items, policy_items)
+                try:
+                    fields = await _extract_fields(
+                        client,
+                        checklist.process_name,
+                        evidence,
+                    )
+                except Exception as exc:
+                    logger.exception("流程「%s」抽取失败：%s", checklist.process_name, exc)
+                    failures += 1
+                    continue
+
+                if dry_run:
+                    _print_dry_run(checklist, fields, evidence)
+                    continue
+
+                checklist.steps_json = fields
+                checklist.source_doc_ids = _unique_ids(evidence, "policy")
+                checklist.source_notice_ids = _unique_ids(evidence, "notice")
+                await session.commit()
+                logger.info(
+                    "流程「%s」已更新：证据 %s 条，政策 %s 份，通知 %s 条",
+                    checklist.process_name,
+                    len(evidence),
+                    len(checklist.source_doc_ids),
+                    len(checklist.source_notice_ids),
+                )
+        finally:
+            await client.aclose()
+
+    mode_label = "dry-run（未写库）" if dry_run else "已写回数据库"
+    print(
+        f"流程清单抽取完成：处理 {len(processes)} 项，失败 {failures} 项，{mode_label}"
+    )
+    return 1 if failures else 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="基于原文证据抽取办事流程清单（严格占位，禁止编造）"
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只打印抽取结果，不写回数据库",
+    )
+    parser.add_argument(
+        "--only",
+        type=str,
+        default=None,
+        help="仅处理指定流程名称（支持名称子串匹配）",
+    )
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    raise SystemExit(
+        asyncio.run(_run(only=args.only, dry_run=args.dry_run))
+    )
+
+
+if __name__ == "__main__":
+    main()

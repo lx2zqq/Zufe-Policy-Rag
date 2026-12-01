@@ -65,6 +65,10 @@ PROCESS_KEYWORDS = {
     "休学办理": ("休学",),
     "复学办理": ("复学",),
     "奖助学金申请": ("奖助学金", "奖学金", "助学金", "资助"),
+    "转专业申请": ("转专业", "专业分流", "大类分流"),
+    "综合测评与评优": ("综合测评", "评优", "评奖评优", "荣誉称号", "优秀学生"),
+    "学生违纪申诉": ("违纪", "申诉", "处分"),
+    "补考与重修办理": ("补考", "重修"),
 }
 
 
@@ -128,8 +132,8 @@ class QAResult:
 
     answer: str
     citations: list[dict[str, Any]]
-    session_id: int
-    record_id: int
+    session_id: int | None
+    record_id: int | None
     mode: str
     has_version_conflict: bool
     is_abstained: bool
@@ -200,6 +204,7 @@ class QAService:
         user_id: int | None = None,
         clarification_asked: bool = False,
         ablation: str | AblationConfig | None = None,
+        persist: bool = True,
     ) -> QAResult:
         started = time.perf_counter()
         question = question.strip()
@@ -208,17 +213,23 @@ class QAService:
             grade_hint=grade,
             student_type_hint=student_type,
         )
-        qa_session = await self._resolve_session(
-            db,
-            session_id=session_id,
-            user_id=user_id,
-            question=question,
-        )
-        effective_clarification = clarification_asked or await self._has_prior_clarification(
-            db,
-            qa_session.id,
-        )
-        prior_context = await self._load_prior_context(db, qa_session.id)
+        qa_session: QaSession | None = None
+        if persist:
+            qa_session = await self._resolve_session(
+                db,
+                session_id=session_id,
+                user_id=user_id,
+                question=question,
+            )
+            effective_clarification = (
+                clarification_asked
+                or await self._has_prior_clarification(db, qa_session.id)
+            )
+            prior_context = await self._load_prior_context(db, qa_session.id)
+        else:
+            effective_clarification = clarification_asked
+            prior_context = []
+
         outcome = await self._execute(
             db,
             question=question,
@@ -230,6 +241,14 @@ class QAService:
             stream_tokens=False,
             ablation=ablation,
         )
+        if qa_session is None:
+            return _build_qaresult(
+                outcome,
+                metrics=_result_metrics(outcome, started),
+                mode=str(outcome.trace.get("execution_mode", mode)),
+                session_id=None,
+                record_id=None,
+            )
         return await self._persist(
             db,
             qa_session=qa_session,
@@ -290,6 +309,7 @@ class QAService:
         user_id: int | None = None,
         clarification_asked: bool = False,
         ablation: str | AblationConfig | None = None,
+        persist: bool = True,
     ) -> AsyncIterator[StreamEvent]:
         """以队列桥接流水线回调，实时产出标准 SSE 事件。"""
 
@@ -307,17 +327,22 @@ class QAService:
                     grade_hint=grade,
                     student_type_hint=student_type,
                 )
-                qa_session = await self._resolve_session(
-                    db,
-                    session_id=session_id,
-                    user_id=user_id,
-                    question=normalized_question,
-                )
-                effective_clarification = (
-                    clarification_asked
-                    or await self._has_prior_clarification(db, qa_session.id)
-                )
-                prior_context = await self._load_prior_context(db, qa_session.id)
+                qa_session: QaSession | None = None
+                if persist:
+                    qa_session = await self._resolve_session(
+                        db,
+                        session_id=session_id,
+                        user_id=user_id,
+                        question=normalized_question,
+                    )
+                    effective_clarification = (
+                        clarification_asked
+                        or await self._has_prior_clarification(db, qa_session.id)
+                    )
+                    prior_context = await self._load_prior_context(db, qa_session.id)
+                else:
+                    effective_clarification = clarification_asked
+                    prior_context = []
                 hooks = PipelineHooks(
                     on_trace=lambda data: push("trace", data),
                     on_citations=lambda data: push("citations", {"citations": data}),
@@ -335,15 +360,24 @@ class QAService:
                     stream_tokens=True,
                     ablation=ablation,
                 )
-                result = await self._persist(
-                    db,
-                    qa_session=qa_session,
-                    question=normalized_question,
-                    mode=str(outcome.trace.get("execution_mode", mode)),
-                    slots=slots,
-                    outcome=outcome,
-                    started=started,
-                )
+                if qa_session is None:
+                    result = _build_qaresult(
+                        outcome,
+                        metrics=_result_metrics(outcome, started),
+                        mode=str(outcome.trace.get("execution_mode", mode)),
+                        session_id=None,
+                        record_id=None,
+                    )
+                else:
+                    result = await self._persist(
+                        db,
+                        qa_session=qa_session,
+                        question=normalized_question,
+                        mode=str(outcome.trace.get("execution_mode", mode)),
+                        slots=slots,
+                        outcome=outcome,
+                        started=started,
+                    )
                 await queue.put(("__done__", result))
             except AppError as exc:
                 await queue.put(("__error__", (exc.code, exc.message)))
@@ -1236,22 +1270,8 @@ class QAService:
         outcome: PipelineOutcome,
         started: float,
     ) -> QAResult:
-        prompt_tokens = sum(call.prompt_tokens for call in outcome.calls)
-        completion_tokens = sum(call.completion_tokens for call in outcome.calls)
-        latency_ms = int((time.perf_counter() - started) * 1000)
-        warnings = list(dict.fromkeys(warning for warning in outcome.warnings if warning))
-        trace = outcome.trace
-        trace["warnings"] = warnings
-        trace["degraded"] = outcome.degraded
-        trace["latency_ms"] = latency_ms
-        trace["prompt_tokens"] = prompt_tokens
-        trace["completion_tokens"] = completion_tokens
-        trace["citation_count"] = len(outcome.citations)
-        trace["model_calls"] = [call.model_dump() for call in outcome.calls]
-        trace["fallback_to_g2"] = outcome.fallback_to_g2
-        if outcome.clarification:
-            trace["clarification"] = outcome.clarification
-
+        metrics = _result_metrics(outcome, started)
+        trace, _, latency_ms, prompt_tokens, completion_tokens = metrics
         record = QaRecord(
             session_id=qa_session.id,
             question=question,
@@ -1272,23 +1292,62 @@ class QAService:
             qa_session.title = question[:50] or "新会话"
         await db.commit()
         await db.refresh(record)
-
-        return QAResult(
-            answer=outcome.answer,
-            citations=outcome.citations,
+        return _build_qaresult(
+            outcome,
+            metrics=metrics,
+            mode=mode,
             session_id=qa_session.id,
             record_id=record.id,
-            mode=mode,
-            has_version_conflict=outcome.has_version_conflict,
-            is_abstained=outcome.is_abstained,
-            latency_ms=latency_ms,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            trace=trace,
-            degraded=outcome.degraded,
-            warnings=warnings,
-            clarification=outcome.clarification,
         )
+
+
+def _result_metrics(
+    outcome: PipelineOutcome,
+    started: float,
+) -> tuple[dict[str, Any], list[str], int, int, int]:
+    prompt_tokens = sum(call.prompt_tokens for call in outcome.calls)
+    completion_tokens = sum(call.completion_tokens for call in outcome.calls)
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    warnings = list(dict.fromkeys(warning for warning in outcome.warnings if warning))
+    trace = outcome.trace
+    trace["warnings"] = warnings
+    trace["degraded"] = outcome.degraded
+    trace["latency_ms"] = latency_ms
+    trace["prompt_tokens"] = prompt_tokens
+    trace["completion_tokens"] = completion_tokens
+    trace["citation_count"] = len(outcome.citations)
+    trace["model_calls"] = [call.model_dump() for call in outcome.calls]
+    trace["fallback_to_g2"] = outcome.fallback_to_g2
+    if outcome.clarification:
+        trace["clarification"] = outcome.clarification
+    return trace, warnings, latency_ms, prompt_tokens, completion_tokens
+
+
+def _build_qaresult(
+    outcome: PipelineOutcome,
+    *,
+    metrics: tuple[dict[str, Any], list[str], int, int, int],
+    mode: str,
+    session_id: int | None,
+    record_id: int | None,
+) -> QAResult:
+    trace, warnings, latency_ms, prompt_tokens, completion_tokens = metrics
+    return QAResult(
+        answer=outcome.answer,
+        citations=outcome.citations,
+        session_id=session_id,
+        record_id=record_id,
+        mode=mode,
+        has_version_conflict=outcome.has_version_conflict,
+        is_abstained=outcome.is_abstained,
+        latency_ms=latency_ms,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        trace=trace,
+        degraded=outcome.degraded,
+        warnings=warnings,
+        clarification=outcome.clarification,
+    )
 
 
 async def _emit_trace(

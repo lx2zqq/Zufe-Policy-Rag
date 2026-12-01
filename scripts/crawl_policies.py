@@ -58,16 +58,17 @@ SMOKE_SEEDS = [
 ]
 
 FULL_SEEDS = [
-    ListingSeed("open", "制度文件汇编", OPEN_INDEX, discover_subcategories=True, max_pages=1),
-    ListingSeed("open", "校内规定", OPEN_RULES, max_pages=1),
-    ListingSeed("open", "法律法规", OPEN_LAWS, max_pages=1),
-    ListingSeed("xsgl", "学校规章", XSGL_RULES, max_pages=3),
-    ListingSeed("jwc", "教学管理", JWC_LIST.format(tree_id=1044), max_pages=3),
-    ListingSeed("jwc", "教务管理", JWC_LIST.format(tree_id=1045), max_pages=2),
-    ListingSeed("jwc", "教改和教学建设", JWC_LIST.format(tree_id=1046), max_pages=2),
-    ListingSeed("jwc", "实践教学管理", JWC_LIST.format(tree_id=1047), max_pages=2),
-    ListingSeed("jwc", "其他", JWC_LIST.format(tree_id=1048), max_pages=2),
+    ListingSeed("open", "制度文件汇编", OPEN_INDEX, discover_subcategories=True, max_pages=3),
+    ListingSeed("open", "校内规定", OPEN_RULES, max_pages=3),
+    ListingSeed("open", "法律法规", OPEN_LAWS, max_pages=3),
+    ListingSeed("xsgl", "学校规章", XSGL_RULES, max_pages=5),
+    ListingSeed("jwc", "教学管理", JWC_LIST.format(tree_id=1044), max_pages=4),
+    ListingSeed("jwc", "教务管理", JWC_LIST.format(tree_id=1045), max_pages=4),
+    ListingSeed("jwc", "教改和教学建设", JWC_LIST.format(tree_id=1046), max_pages=4),
+    ListingSeed("jwc", "实践教学管理", JWC_LIST.format(tree_id=1047), max_pages=4),
+    ListingSeed("jwc", "其他", JWC_LIST.format(tree_id=1048), max_pages=4),
 ]
+FULL_SELECTION_LIMIT = 150
 
 SMOKE_PRIORITY = (
     "勤工助学",
@@ -204,7 +205,7 @@ def _discover_subcategory_seeds(
                 portal=seed.portal,
                 category=link.title,
                 url=link.url,
-                max_pages=1,
+                max_pages=3,
             )
         )
     logger.info("制度文件汇编发现 %s 个子栏目", len(seeds))
@@ -230,7 +231,7 @@ def _select_candidates(candidates: list[Candidate], mode: str) -> list[Candidate
     selected_urls: set[str] = set()
 
     def add(candidate: Candidate) -> None:
-        if candidate.url not in selected_urls and len(selected) < 120:
+        if candidate.url not in selected_urls and len(selected) < FULL_SELECTION_LIMIT:
             selected.append(candidate)
             selected_urls.add(candidate.url)
 
@@ -241,7 +242,7 @@ def _select_candidates(candidates: list[Candidate], mode: str) -> list[Candidate
     for candidate in remaining:
         by_portal.setdefault(candidate.portal, []).append(candidate)
 
-    while len(selected) < 120 and any(by_portal.values()):
+    while len(selected) < FULL_SELECTION_LIMIT and any(by_portal.values()):
         for portal in ("open", "xsgl", "jwc"):
             queue = by_portal.get(portal) or []
             if queue:
@@ -326,8 +327,8 @@ def run(mode: str) -> int:
         logger.info("模式 %s：候选 %s 份，选中 %s 份", mode, len(candidates), len(selected))
         if len(selected) < 10:
             logger.warning("首批候选少于 10 份，请检查站点结构或网络状态")
-        if mode == "full" and len(selected) < 100:
-            logger.warning("全量候选不足 100 份，可能受栏目改版、网络或分页限制影响")
+        if mode == "full" and len(selected) < 120:
+            logger.warning("全量候选不足 120 份，可能受栏目改版、网络或分页限制影响")
 
         for index, candidate in enumerate(selected, start=1):
             existing = store.get(candidate.url)
@@ -405,7 +406,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="浙江财经大学公开政策白名单采集")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--smoke", action="store_true", help="首批 10–20 份核心样本")
-    mode_group.add_argument("--full", action="store_true", help="全量扩展至最多 120 份")
+    mode_group.add_argument("--full", action="store_true", help="全量扩展至最多 150 份")
     args = parser.parse_args()
     mode = "full" if args.full else "smoke"
     raise SystemExit(run(mode))

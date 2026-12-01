@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from app.api.deps import get_current_user, get_qa_service
+from app.api.deps import get_current_user, get_optional_current_user, get_qa_service
 from app.core.database import get_db
 from app.main import create_app
 from app.models.base import Base
@@ -597,7 +597,7 @@ async def test_qa_api_g0_g1_g2_end_to_end_differences(
         id=1,
         username="student",
         password_hash="not-used",
-        role="student",
+        role="admin",
         grade=None,
         student_type="本科生",
     )
@@ -615,6 +615,7 @@ async def test_qa_api_g0_g1_g2_end_to_end_differences(
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = override_user
+    app.dependency_overrides[get_optional_current_user] = override_user
     app.dependency_overrides[get_qa_service] = lambda: service
 
     question = "勤工助学管理办法 2020 版还能用吗？"

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -112,7 +113,7 @@ async def embed_missing(
             if len(outcome.vectors) != len(batch):
                 raise LLMError("Embedding 返回数量与批次不一致", provider="zhipu")
             for task, vector in zip(batch, outcome.vectors, strict=True):
-                task.record.embedding = vector
+                _store_embedding(session, task.record, vector)
             await session.commit()
             stats.embedded += len(batch)
             stats.policy_embedded += sum(
@@ -132,6 +133,76 @@ async def embed_missing(
 
     stats.elapsed_seconds = time.perf_counter() - started
     return stats
+
+
+async def embed_document_chunks(
+    session: AsyncSession,
+    *,
+    client: ZhipuEmbeddingClient,
+    document_id: int,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+) -> EmbeddingStats:
+    """仅补齐指定政策文档的缺失向量，供上传后的自动向量化使用。"""
+
+    if batch_size < 1:
+        raise ValueError("batch_size 必须大于 0")
+    if not client.is_configured:
+        raise LLMError("智谱 Embedding 未配置 API Key", provider="zhipu")
+
+    started = time.perf_counter()
+    stats = EmbeddingStats()
+    chunks = list(
+        await session.scalars(
+            select(PolicyChunk)
+            .where(
+                PolicyChunk.document_id == document_id,
+                PolicyChunk.embedding.is_(None),
+            )
+            .order_by(PolicyChunk.id)
+        )
+    )
+    tasks = [
+        (chunk, (chunk.content or "").strip())
+        for chunk in chunks
+    ]
+    stats.policy_candidates = len(tasks)
+    tasks = [(chunk, text) for chunk, text in tasks if text]
+    stats.skipped_empty = stats.policy_candidates - len(tasks)
+
+    for start in range(0, len(tasks), batch_size):
+        batch = tasks[start : start + batch_size]
+        try:
+            outcome = await client.embed_texts(
+                [text for _, text in batch],
+                batch_size=len(batch),
+            )
+            if len(outcome.vectors) != len(batch):
+                raise LLMError("Embedding 返回数量与批次不一致", provider="zhipu")
+            for (chunk, _), vector in zip(batch, outcome.vectors, strict=True):
+                _store_embedding(session, chunk, vector)
+            await session.commit()
+            stats.embedded += len(batch)
+            stats.policy_embedded += len(batch)
+            stats.prompt_tokens += outcome.metadata.prompt_tokens
+            stats.request_count += outcome.request_count
+        except Exception as exc:  # 单批失败不影响已提交的其余向量
+            await session.rollback()
+            stats.failed += len(batch)
+            message = f"第 {start // batch_size + 1} 批失败：{exc}"
+            if len(stats.errors) < 5:
+                stats.errors.append(message)
+
+    stats.elapsed_seconds = time.perf_counter() - started
+    return stats
+
+
+def _store_embedding(session: AsyncSession, record: Any, vector: list[float]) -> None:
+    """SQLite 离线测试使用 Text 变体，写入 JSON 字符串；生产环境写入向量列表。"""
+
+    if session.get_bind().dialect.name == "sqlite":
+        record.embedding = json.dumps(vector)
+    else:
+        record.embedding = vector
 
 
 def _notice_embedding_text(notice: NoticeSnapshot) -> str:
