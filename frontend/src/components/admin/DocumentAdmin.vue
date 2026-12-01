@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 
-import { patchPolicy, uploadPolicy } from '@/api/admin'
+import { deletePolicy, patchPolicy, uploadPolicy } from '@/api/admin'
 import type {
   PolicyUpdateRequest,
   PolicyUploadMetadata,
@@ -49,6 +49,7 @@ const selectedFile = ref<File | null>(null)
 const uploadLoading = ref(false)
 const uploadError = ref('')
 const uploadResult = ref<PolicyUploadResponse | null>(null)
+const deletingId = ref<number | null>(null)
 
 const uploadForm = reactive<{
   title: string
@@ -215,9 +216,13 @@ async function submitUpload(): Promise<void> {
       selectedFile.value,
       buildUploadMetadata(),
     )
-    ElMessage.success(
-      uploadResult.value.created ? '政策已解析并入库' : '政策已替换并重新切分',
-    )
+    const action = uploadResult.value.created ? '政策已解析并入库' : '政策已替换并重新切分'
+    const embeddedChunks = uploadResult.value.embedded_chunks ?? 0
+    const vectorNote =
+      embeddedChunks > 0
+        ? `，已自动向量化 ${embeddedChunks} 条条款`
+        : '，未自动向量化，请点击“重建索引”'
+    ElMessage.success(`${action}${vectorNote}`)
     emit('changed')
     await loadPolicies()
   } catch (error) {
@@ -241,6 +246,36 @@ function resetUploadForm(): void {
   uploadError.value = ''
   uploadResult.value = null
   clearSelectedFile()
+}
+
+async function removePolicy(policy: PolicyListItem): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `删除《${policy.title}》后，其全部条款、版本关系与检索索引将一并清理，且不可恢复。`,
+      '删除政策',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  deletingId.value = policy.id
+  try {
+    await deletePolicy(policy.id)
+    ElMessage.success('政策已删除')
+    if (listResult.value.items.length === 1 && listResult.value.page > 1) {
+      listResult.value.page -= 1
+    }
+    emit('changed')
+    await loadPolicies()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '政策删除失败'))
+  } finally {
+    deletingId.value = null
+  }
 }
 
 async function loadPolicies(): Promise<void> {
@@ -636,7 +671,18 @@ async function saveEdit(): Promise<void> {
               <span>{{ policy.applicable_student_types.join('、') || '未标注类别' }}</span>
             </div>
           </div>
-          <el-button size="small" @click="openEdit(policy)">编辑元数据</el-button>
+          <div class="policy-row-actions">
+            <el-button size="small" @click="openEdit(policy)">编辑元数据</el-button>
+            <el-button
+              size="small"
+              type="danger"
+              plain
+              :loading="deletingId === policy.id"
+              @click="removePolicy(policy)"
+            >
+              删除
+            </el-button>
+          </div>
         </article>
       </div>
 
@@ -1143,6 +1189,14 @@ async function saveEdit(): Promise<void> {
 
 .policy-title-row .status-tag {
   font-size: 9.5px;
+}
+
+.policy-row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
 }
 
 .policy-number {

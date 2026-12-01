@@ -11,6 +11,123 @@
         ],
         "createdAt": "2026-12-01T06:04:20.282Z",
         "reason": "user confirmed: Phase 5.6 要求右侧原文卡片顶部 2–3px 语义色细条"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/2095b4ea44b2a214.html"
+        ],
+        "createdAt": "2026-12-01T11:35:55.751Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/f0a6ab2d9adba3c3.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.179Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/15bd3a3be56a68f4.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.258Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/0de4a8e9ff06521f.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.335Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/3fa20003f7329001.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.414Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/96ad6b243b9a27b9.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.511Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/9867685837e64064.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.608Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/e37ae44fdefac8b3.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.691Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/121edcc40f171004.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.784Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/17236c7db074313f.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.864Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/336ae9753bbdd8c3.html"
+        ],
+        "createdAt": "2026-12-01T11:35:58.939Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/ee186416f1c91682.html"
+        ],
+        "createdAt": "2026-12-01T11:35:59.032Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/d244160b9dc11e46.html"
+        ],
+        "createdAt": "2026-12-01T11:35:59.112Z",
+        "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
       }
     ]
   }

@@ -5,12 +5,18 @@ import type { Citation } from '@/api/qa'
 
 import InlineText from './InlineText.vue'
 
+type TableAlign = 'left' | 'center' | 'right' | null
+
 interface AnswerBlock {
-  kind: 'paragraph' | 'heading' | 'list' | 'quote' | 'rule'
+  kind: 'paragraph' | 'heading' | 'list' | 'quote' | 'rule' | 'table' | 'code'
   text?: string
   level?: number
   ordered?: boolean
   items?: string[]
+  headers?: string[]
+  aligns?: TableAlign[]
+  rows?: string[][]
+  language?: string
 }
 
 const props = defineProps<{
@@ -21,6 +27,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   cite: [index: number]
 }>()
+
+const TABLE_DELIMITER_CELL = /^:?-{3,}:?$/
 
 const knownIndices = computed(() => props.citations.map((item) => item.index))
 const blocks = computed<AnswerBlock[]>(() => parseBlocks(props.content))
@@ -44,21 +52,51 @@ function parseBlocks(content: string): AnswerBlock[] {
     }
     list = null
   }
+  const flushAll = (): void => {
+    flushParagraph()
+    flushList()
+  }
 
-  for (const rawLine of lines) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const rawLine = lines[index]
     const line = rawLine.trimEnd()
     const trimmed = line.trim()
 
     if (!trimmed) {
-      flushParagraph()
-      flushList()
+      flushAll()
+      continue
+    }
+
+    const fence = trimmed.match(/^(`{3,}|~{3,})(.*)$/)
+    if (fence) {
+      flushAll()
+      const marker = fence[1]
+      const fenceChar = marker[0]
+      const language = fence[2].trim()
+      const codeLines: string[] = []
+      index += 1
+      while (index < lines.length) {
+        const candidate = lines[index].trim()
+        const isClosingFence =
+          candidate.length >= marker.length &&
+          candidate.split('').every((char) => char === fenceChar)
+        if (isClosingFence) {
+          break
+        }
+        codeLines.push(lines[index])
+        index += 1
+      }
+      blocks.push({
+        kind: 'code',
+        text: codeLines.join('\n'),
+        language: language || undefined,
+      })
       continue
     }
 
     const heading = trimmed.match(/^(#{1,4})\s+(.*)$/)
     if (heading) {
-      flushParagraph()
-      flushList()
+      flushAll()
       blocks.push({
         kind: 'heading',
         level: Math.min(heading[1].length + 2, 5),
@@ -68,17 +106,42 @@ function parseBlocks(content: string): AnswerBlock[] {
     }
 
     if (/^([-*_—])\1{2,}$/.test(trimmed)) {
-      flushParagraph()
-      flushList()
+      flushAll()
       blocks.push({ kind: 'rule' })
       continue
     }
 
     const quote = trimmed.match(/^>\s?(.*)$/)
     if (quote) {
-      flushParagraph()
-      flushList()
+      flushAll()
       blocks.push({ kind: 'quote', text: quote[1] })
+      continue
+    }
+
+    const table =
+      trimmed.includes('|') && index + 1 < lines.length
+        ? parseTableShape(trimmed, lines[index + 1])
+        : null
+    if (table) {
+      flushAll()
+      const { headers, aligns } = table
+      const rows: string[][] = []
+      index += 2
+      while (index < lines.length) {
+        const rowLine = lines[index].trim()
+        if (!rowLine || !rowLine.includes('|') || isTableDelimiter(rowLine)) {
+          break
+        }
+        const cells = splitTableRow(rowLine)
+        rows.push(
+          Array.from({ length: headers.length }, (_, cellIndex) =>
+            cells[cellIndex] ?? '',
+          ),
+        )
+        index += 1
+      }
+      index -= 1
+      blocks.push({ kind: 'table', headers, aligns, rows })
       continue
     }
 
@@ -100,9 +163,67 @@ function parseBlocks(content: string): AnswerBlock[] {
     paragraph.push(trimmed)
   }
 
-  flushParagraph()
-  flushList()
+  flushAll()
   return blocks
+}
+
+function splitTableRow(line: string): string[] {
+  let value = line.trim()
+  if (value.startsWith('|')) {
+    value = value.slice(1)
+  }
+  if (value.endsWith('|')) {
+    value = value.slice(0, -1)
+  }
+  // 先把转义竖线替换为哨兵，避免被误当作单元格分隔符。
+  return value
+    .replace(/\\\|/g, '\u0001')
+    .split('|')
+    .map((cell) => cell.replace(/\u0001/g, '|').trim())
+}
+
+function parseTableShape(
+  headerLine: string,
+  delimiterLine: string,
+): { headers: string[]; aligns: TableAlign[] } | null {
+  const headers = splitTableRow(headerLine)
+  const delimiterCells = splitTableRow(delimiterLine)
+  if (
+    !headers.length ||
+    delimiterCells.length !== headers.length ||
+    !delimiterCells.every((cell) => TABLE_DELIMITER_CELL.test(cell))
+  ) {
+    return null
+  }
+  return {
+    headers,
+    aligns: delimiterCells.map((cell) => parseTableAlign(cell)),
+  }
+}
+
+function isTableDelimiter(line: string): boolean {
+  const cells = splitTableRow(line)
+  return cells.length > 0 && cells.every((cell) => TABLE_DELIMITER_CELL.test(cell))
+}
+
+function parseTableAlign(cell: string): TableAlign {
+  const trimmed = cell.trim()
+  const alignLeft = trimmed.startsWith(':')
+  const alignRight = trimmed.endsWith(':')
+  if (alignLeft && alignRight) {
+    return 'center'
+  }
+  if (alignLeft) {
+    return 'left'
+  }
+  if (alignRight) {
+    return 'right'
+  }
+  return null
+}
+
+function alignClass(align?: TableAlign): string {
+  return align ? `is-${align}` : ''
 }
 </script>
 
@@ -141,6 +262,44 @@ function parseBlocks(content: string): AnswerBlock[] {
           />
         </li>
       </ul>
+      <div v-else-if="block.kind === 'table'" class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th
+                v-for="(header, headerIndex) in block.headers"
+                :key="headerIndex"
+                :class="alignClass(block.aligns?.[headerIndex])"
+              >
+                <InlineText
+                  :text="header"
+                  :known-indices="knownIndices"
+                  @cite="emit('cite', $event)"
+                />
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, rowIndex) in block.rows" :key="rowIndex">
+              <td
+                v-for="(cell, cellIndex) in row"
+                :key="cellIndex"
+                :class="alignClass(block.aligns?.[cellIndex])"
+              >
+                <InlineText
+                  :text="cell"
+                  :known-indices="knownIndices"
+                  @cite="emit('cite', $event)"
+                />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else-if="block.kind === 'code'" class="code-block">
+        <span v-if="block.language" class="code-language">{{ block.language }}</span>
+        <pre><code>{{ block.text }}</code></pre>
+      </div>
       <hr v-else-if="block.kind === 'rule'" />
       <p v-else>
         <InlineText
@@ -236,5 +395,103 @@ function parseBlocks(content: string): AnswerBlock[] {
   margin: 24px 0;
   background: var(--line);
   border: 0;
+}
+
+.table-scroll {
+  max-width: 100%;
+  margin: 16px 0 18px;
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 8px 20px -22px rgba(30, 58, 95, 0.28);
+  scrollbar-width: thin;
+}
+
+.rich-answer table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.66;
+}
+
+.rich-answer th,
+.rich-answer td {
+  padding: 9px 12px;
+  text-align: left;
+  vertical-align: top;
+  border: 1px solid rgba(16, 24, 40, 0.07);
+}
+
+.rich-answer th {
+  color: var(--ink-soft);
+  background: #f5f2eb;
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rich-answer tbody tr:nth-child(even) {
+  background: #fbfaf6;
+}
+
+.rich-answer tbody tr:hover {
+  background: var(--indigo-faint);
+}
+
+.rich-answer th.is-left,
+.rich-answer td.is-left {
+  text-align: left;
+}
+
+.rich-answer th.is-center,
+.rich-answer td.is-center {
+  text-align: center;
+}
+
+.rich-answer th.is-right,
+.rich-answer td.is-right {
+  text-align: right;
+}
+
+.code-block {
+  position: relative;
+  margin: 16px 0 18px;
+  overflow: hidden;
+  background: linear-gradient(160deg, #1d2a39, #152230);
+  border: 1px solid rgba(16, 24, 40, 0.18);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 24px -22px rgba(15, 23, 42, 0.7);
+}
+
+.code-language {
+  display: block;
+  padding: 7px 14px 0;
+  color: rgba(214, 178, 122, 0.82);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.code-block pre {
+  padding: 12px 16px 15px;
+  margin: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.code-block code {
+  color: #e7edf5;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.72;
+  white-space: pre;
 }
 </style>

@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { listNotices } from '@/api/notices'
 import type {
@@ -46,6 +54,8 @@ const filters = reactive<{
   keyword: '',
 })
 
+const route = useRoute()
+const router = useRouter()
 const result = ref({
   items: [] as NoticeListItem[],
   page: 1,
@@ -56,9 +66,19 @@ const result = ref({
 const loading = ref(false)
 const loadError = ref('')
 const expandedIds = ref<number[]>([])
+let searchTimer: number | undefined
 
 const calendarNotices = ref<NoticeListItem[]>([])
 const calendarLoading = ref(false)
+const calendarYear = computed(() => {
+  for (const notice of calendarNotices.value) {
+    const match = notice.title.match(/(20\d{2})\s*[-–—~至]\s*(20\d{2})/)
+    if (match) {
+      return `${match[1]}–${match[2]}`
+    }
+  }
+  return ''
+})
 
 const pageNumbers = computed(() => {
   const total = result.value.pages
@@ -76,9 +96,61 @@ const pageNumbers = computed(() => {
 })
 
 onMounted(() => {
+  const keyword = routeKeyword()
+  if (keyword) {
+    filters.keyword = keyword
+  }
   void loadNotices()
   void loadCalendar()
 })
+
+onBeforeUnmount(() => {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+  }
+})
+
+watch(
+  () => route.query.keyword,
+  () => {
+    const keyword = routeKeyword()
+    if (!keyword || keyword === filters.keyword) {
+      return
+    }
+    filters.keyword = keyword
+    applyFilters()
+  },
+)
+
+function routeKeyword(): string {
+  const raw = route.query.keyword
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function scheduleSearch(): void {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+  }
+  searchTimer = window.setTimeout(() => {
+    searchTimer = undefined
+    applyFilters()
+  }, 300)
+}
+
+function clearSearch(): void {
+  filters.keyword = ''
+  applyFilters()
+}
+
+function askAboutNotice(notice: NoticeListItem): void {
+  void router.push({
+    path: '/chat',
+    query: {
+      q: `请说明《${notice.title}》的主要安排、适用对象和办理要求。`,
+    },
+  })
+}
 
 async function loadNotices(): Promise<void> {
   loading.value = true
@@ -124,11 +196,19 @@ function setType(type: NoticeType | ''): void {
 }
 
 function applyFilters(): void {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+    searchTimer = undefined
+  }
   result.value.page = 1
   void loadNotices()
 }
 
 function resetFilters(): void {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+    searchTimer = undefined
+  }
   filters.type = ''
   filters.source = ''
   filters.onlyActive = true
@@ -203,7 +283,7 @@ function typeClass(type: NoticeType): string {
         </button>
       </div>
 
-      <label class="search-box">
+      <div class="search-box">
         <svg viewBox="0 0 18 18" aria-hidden="true">
           <circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" />
           <path d="m11.6 11.6 3 3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
@@ -212,9 +292,20 @@ function typeClass(type: NoticeType): string {
           v-model="filters.keyword"
           type="search"
           placeholder="搜索通知"
+          @input="scheduleSearch"
           @keydown.enter="applyFilters"
         />
-      </label>
+        <button
+          v-if="filters.keyword"
+          type="button"
+          class="search-clear"
+          aria-label="清除搜索"
+          @click="clearSearch"
+        >
+          ×
+        </button>
+        <button type="button" class="search-submit" @click="applyFilters">搜索</button>
+      </div>
 
       <label class="toolbar-select">
         <select :value="filters.source" aria-label="来源" @change="handleSourceChange">
@@ -348,12 +439,12 @@ function typeClass(type: NoticeType): string {
 
               <div v-if="notice.attachment_links.length" class="attachment-list">
                 <a
-                  v-for="(link, index) in notice.attachment_links"
+                  v-for="link in notice.attachment_links"
                   :key="link"
                   class="attachment-chip"
                   :href="link"
                   :title="attachmentName(link)"
-                  :aria-label="`附件 ${index + 1}：${attachmentName(link)}`"
+                  :aria-label="`附件：${attachmentName(link)}`"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -366,29 +457,34 @@ function typeClass(type: NoticeType): string {
                       stroke-width="1.2"
                     />
                   </svg>
-                  <span class="attachment-index">附件 {{ index + 1 }}</span>
+                  <span class="attachment-name">{{ attachmentName(link) }}</span>
                 </a>
               </div>
             </div>
 
-            <a
-              class="notice-link"
-              :href="notice.source_url"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <span>原文</span>
-              <svg viewBox="0 0 12 12" aria-hidden="true">
-                <path
-                  d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="1.1"
-                />
-              </svg>
-            </a>
+            <div class="notice-actions">
+              <button type="button" class="notice-ask" @click="askAboutNotice(notice)">
+                针对此通知提问
+              </button>
+              <a
+                class="notice-link"
+                :href="notice.source_url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>原文</span>
+                <svg viewBox="0 0 12 12" aria-hidden="true">
+                  <path
+                    d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="1.1"
+                  />
+                </svg>
+              </a>
+            </div>
           </article>
         </div>
 
@@ -418,7 +514,7 @@ function typeClass(type: NoticeType): string {
       <aside class="calendar-panel surface">
         <div class="calendar-head">
           <span>校历</span>
-          <strong>2026–2027</strong>
+          <strong v-if="calendarYear">{{ calendarYear }}</strong>
         </div>
 
         <div class="calendar-body">
@@ -444,14 +540,21 @@ function typeClass(type: NoticeType): string {
             <p v-if="notice.content" class="calendar-excerpt">
               {{ truncate(notice.content, 120) }}
             </p>
+            <button
+              type="button"
+              class="calendar-ask"
+              @click="askAboutNotice(notice)"
+            >
+              针对此校历提问
+            </button>
             <div v-if="notice.attachment_links.length" class="calendar-attachments">
               <a
-                v-for="(link, index) in notice.attachment_links"
+                v-for="link in notice.attachment_links"
                 :key="link"
                 class="attachment-chip is-mini"
                 :href="link"
                 :title="attachmentName(link)"
-                :aria-label="`附件 ${index + 1}：${attachmentName(link)}`"
+                :aria-label="`附件：${attachmentName(link)}`"
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -464,7 +567,7 @@ function typeClass(type: NoticeType): string {
                     stroke-width="1.2"
                   />
                 </svg>
-                <span class="attachment-index">附件 {{ index + 1 }}</span>
+                <span class="attachment-name">{{ attachmentName(link) }}</span>
               </a>
             </div>
           </article>
@@ -530,9 +633,9 @@ function typeClass(type: NoticeType): string {
   display: flex;
   gap: 7px;
   align-items: center;
-  width: 210px;
+  width: 290px;
   height: 36px;
-  padding: 0 12px;
+  padding: 0 6px 0 12px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 11px;
@@ -568,6 +671,48 @@ function typeClass(type: NoticeType): string {
 
 .search-box input::placeholder {
   color: var(--ink-muted);
+}
+
+.search-clear {
+  display: grid;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  place-items: center;
+}
+
+.search-clear:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
+}
+
+.search-submit {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 10px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.08);
+  border-radius: 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.search-submit:hover {
+  color: #fff;
+  background: var(--indigo);
 }
 
 .toolbar-select {
@@ -906,7 +1051,7 @@ function typeClass(type: NoticeType): string {
   display: inline-flex;
   gap: 6px;
   align-items: center;
-  max-width: 100%;
+  max-width: min(100%, 360px);
   padding: 5px 9px;
   color: var(--ink-soft);
   background: #fbfaf6;
@@ -931,10 +1076,46 @@ function typeClass(type: NoticeType): string {
   color: var(--ink-faint);
 }
 
+.attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  color: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .attachment-chip:hover {
   color: var(--indigo);
   background: var(--indigo-faint);
   border-color: rgba(30, 58, 95, 0.12);
+}
+
+.notice-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-end;
+}
+
+.notice-ask {
+  padding: 6px 9px;
+  color: var(--moss);
+  white-space: nowrap;
+  background: var(--success-faint);
+  border: 1px solid rgba(47, 125, 91, 0.1);
+  border-radius: 8px;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.notice-ask:hover {
+  color: #fff;
+  background: var(--moss);
 }
 
 .notice-link {
@@ -942,7 +1123,7 @@ function typeClass(type: NoticeType): string {
   flex: 0 0 auto;
   gap: 4px;
   align-items: center;
-  align-self: flex-start;
+  align-self: flex-end;
   padding: 6px 9px;
   color: var(--indigo);
   background: var(--indigo-faint);
@@ -1128,6 +1309,25 @@ function typeClass(type: NoticeType): string {
   line-height: 1.7;
 }
 
+.calendar-ask {
+  padding: 4px 8px;
+  margin-top: 8px;
+  color: var(--amber);
+  background: var(--amber-faint);
+  border: 1px solid rgba(180, 83, 9, 0.1);
+  border-radius: 7px;
+  font-size: 9.5px;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.calendar-ask:hover {
+  color: #fff;
+  background: var(--amber);
+}
+
 .calendar-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -1187,6 +1387,12 @@ function typeClass(type: NoticeType): string {
 
   .notice-date {
     margin-left: 0;
+  }
+
+  .notice-actions {
+    align-items: flex-start;
+    flex-direction: row;
+    flex-wrap: wrap;
   }
 
   .notice-link {

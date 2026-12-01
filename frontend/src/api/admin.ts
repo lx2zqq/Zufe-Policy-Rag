@@ -1,6 +1,7 @@
 import http from './http'
 import type { AdminStatus, IssueTag, Rating } from './feedback'
 import type { NoticeListItem, NoticeType } from './notices'
+import type { ProcessChecklistItem } from './processes'
 import type {
   PolicyListItem,
   PolicyRelationLink,
@@ -39,6 +40,7 @@ export interface PolicyUploadResponse {
   warnings: string[]
   chunk_count: number
   preview: PolicyChunkPreview[]
+  embedded_chunks?: number
 }
 
 export interface PolicyUpdateRequest {
@@ -150,6 +152,20 @@ export interface AdminFeedbackResponse {
   message: string
 }
 
+export interface ProcessChecklistCreatePayload {
+  process_name: string
+  category?: string | null
+  steps?: string[] | null
+  materials?: string | null
+  location?: string | null
+  deadline?: string | null
+  basis_clauses?: string | null
+  source_doc_ids?: number[]
+  source_notice_ids?: number[]
+}
+
+export type ProcessChecklistUpdatePayload = Partial<ProcessChecklistCreatePayload>
+
 export interface HealthReportResponse {
   generated_at: string
   pending_review_documents: number
@@ -183,6 +199,32 @@ export async function patchPolicy(
 ): Promise<PolicyMutationResponse> {
   const { data } = await http.patch<PolicyMutationResponse>(`/admin/policies/${docId}`, payload)
   return data
+}
+
+export async function deletePolicy(docId: number): Promise<void> {
+  await http.delete(`/admin/policies/${docId}`)
+}
+
+export async function createProcess(
+  payload: ProcessChecklistCreatePayload,
+): Promise<ProcessChecklistItem> {
+  const { data } = await http.post<ProcessChecklistItem>('/admin/processes', payload)
+  return data
+}
+
+export async function updateProcess(
+  processId: number,
+  payload: ProcessChecklistUpdatePayload,
+): Promise<ProcessChecklistItem> {
+  const { data } = await http.patch<ProcessChecklistItem>(
+    `/admin/processes/${processId}`,
+    payload,
+  )
+  return data
+}
+
+export async function deleteProcess(processId: number): Promise<void> {
+  await http.delete(`/admin/processes/${processId}`)
 }
 
 export async function createPolicyRelation(

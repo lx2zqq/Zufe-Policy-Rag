@@ -46,7 +46,6 @@ const metrics = computed<KpiItem[]>(() => {
       key: 'repealed',
       label: '已废止',
       value: report.repealed_documents,
-      warn: report.repealed_documents > 0,
     },
     {
       key: 'expired',

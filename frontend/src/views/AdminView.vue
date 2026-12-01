@@ -12,10 +12,11 @@ import DocumentAdmin from '@/components/admin/DocumentAdmin.vue'
 import FeedbackAdmin from '@/components/admin/FeedbackAdmin.vue'
 import HealthDashboard from '@/components/admin/HealthDashboard.vue'
 import NoticeAdmin from '@/components/admin/NoticeAdmin.vue'
+import ProcessAdmin from '@/components/admin/ProcessAdmin.vue'
 import RelationAdmin from '@/components/admin/RelationAdmin.vue'
 import { errorMessage } from '@/utils/display'
 
-type TabKey = 'documents' | 'relations' | 'notices' | 'feedbacks'
+type TabKey = 'documents' | 'relations' | 'notices' | 'feedbacks' | 'processes'
 
 interface TabItem {
   key: TabKey
@@ -27,6 +28,7 @@ const tabs: TabItem[] = [
   { key: 'relations', label: '版本关系' },
   { key: 'notices', label: '通知' },
   { key: 'feedbacks', label: '反馈' },
+  { key: 'processes', label: '办事清单' },
 ]
 
 const report = ref<HealthReportResponse | null>(null)
@@ -142,7 +144,11 @@ async function handleRefreshNotices(mode: 'smoke' | 'full'): Promise<void> {
       <DocumentAdmin v-if="activeTab === 'documents'" @changed="loadReport" />
       <RelationAdmin v-else-if="activeTab === 'relations'" @changed="loadReport" />
       <NoticeAdmin v-else-if="activeTab === 'notices'" @changed="loadReport" />
-      <FeedbackAdmin v-else @changed="loadReport" />
+      <FeedbackAdmin
+        v-else-if="activeTab === 'feedbacks'"
+        @changed="loadReport"
+      />
+      <ProcessAdmin v-else @changed="loadReport" />
     </div>
   </section>
 </template>

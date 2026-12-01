@@ -8,6 +8,11 @@ export interface ProcessChecklistFields {
   basis_clauses: string
 }
 
+export interface ProcessSourceLink {
+  id: number
+  title: string
+}
+
 export interface ProcessChecklistItem {
   id: number
   process_name: string
@@ -15,6 +20,8 @@ export interface ProcessChecklistItem {
   steps: ProcessChecklistFields
   source_doc_ids: number[]
   source_notice_ids: number[]
+  source_docs: ProcessSourceLink[]
+  source_notices: ProcessSourceLink[]
   updated_at: string
 }
 

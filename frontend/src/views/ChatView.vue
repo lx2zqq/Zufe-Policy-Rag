@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import type { QaMode, QaSessionSummary } from '@/api/qa'
 import AgentTracePanel from '@/components/AgentTracePanel.vue'
@@ -19,6 +28,8 @@ import {
   formatTokenCount,
 } from '@/utils/display'
 
+const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 const chat = useChatStore()
 
@@ -71,6 +82,9 @@ const feedbackTarget = ref<ChatMessage | null>(null)
 const helpfulSubmittingId = ref<string | null>(null)
 const clarifyInputs = reactive<Record<string, string>>({})
 const stickToBottom = ref(true)
+const copiedId = ref<string | null>(null)
+const routeQuestionHandling = ref(false)
+let copyTimer: number | undefined
 
 const lastAssistantId = computed(() => {
   const assistants = chat.messages.filter((message) => message.role === 'assistant')
@@ -159,7 +173,44 @@ onMounted(() => {
     auth.user?.id ?? '',
   )
   void chat.loadSessions()
+  void consumeRouteQuestion()
 })
+
+onBeforeUnmount(() => {
+  if (copyTimer !== undefined) {
+    window.clearTimeout(copyTimer)
+  }
+})
+
+watch(
+  () => route.query.q,
+  () => {
+    void consumeRouteQuestion()
+  },
+)
+
+async function consumeRouteQuestion(): Promise<void> {
+  const raw = route.query.q
+  const question = typeof raw === 'string' ? raw.trim() : ''
+  if (!question || routeQuestionHandling.value) {
+    return
+  }
+  routeQuestionHandling.value = true
+  try {
+    chat.newSession()
+    selectedAssistantId.value = null
+    activeCitationIndex.value = null
+    sourcePanelOpen.value = false
+    stickToBottom.value = true
+    const sendTask = chat.send(question)
+    const nextQuery = { ...route.query }
+    delete nextQuery.q
+    await router.replace({ path: route.path, query: nextQuery })
+    await sendTask
+  } finally {
+    routeQuestionHandling.value = false
+  }
+}
 
 function scrollToBottom(force = false): void {
   if (!force && !stickToBottom.value) {
@@ -245,10 +296,89 @@ function selectCitationFromPanel(index: number): void {
   activeCitationIndex.value = index
 }
 
-function openSourcePanel(): void {
+function openSourcePanel(message: ChatMessage): void {
+  selectMessage(message)
   if (sourceCitations.value.length) {
     sourcePanelOpen.value = true
   }
+}
+
+async function requireLogin(message: string): Promise<boolean> {
+  if (auth.isAuthenticated) {
+    return true
+  }
+  try {
+    await ElMessageBox.confirm(message, '需要登录', {
+      confirmButtonText: '去登录',
+      cancelButtonText: '暂不',
+      type: 'info',
+    })
+    await router.push({
+      name: 'login',
+      query: { redirect: route.fullPath },
+    })
+  } catch {
+    // 用户取消时保持游客状态。
+  }
+  return false
+}
+
+async function openHistory(): Promise<void> {
+  if (!(await requireLogin('登录后可查看历史会话并继续此前的问答。'))) {
+    return
+  }
+  sessionDrawer.value = true
+}
+
+async function copyAnswer(message: ChatMessage): Promise<void> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(message.content)
+    } else if (!fallbackCopy(message.content)) {
+      throw new Error('clipboard unavailable')
+    }
+    copiedId.value = message.localId
+    if (copyTimer !== undefined) {
+      window.clearTimeout(copyTimer)
+    }
+    copyTimer = window.setTimeout(() => {
+      copiedId.value = null
+      copyTimer = undefined
+    }, 1800)
+  } catch {
+    ElMessage.error('复制失败，请手动选择文本')
+  }
+}
+
+function fallbackCopy(text: string): boolean {
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  const copied = document.execCommand('copy')
+  document.body.removeChild(textarea)
+  return copied
+}
+
+function regenerate(message: ChatMessage): void {
+  if (chat.streaming) {
+    return
+  }
+  const index = chat.messages.findIndex((item) => item.localId === message.localId)
+  if (index < 0) {
+    return
+  }
+  const question = [...chat.messages.slice(0, index)]
+    .reverse()
+    .find((item) => item.role === 'user')?.content
+  if (!question) {
+    return
+  }
+  stickToBottom.value = true
+  void chat.send(question)
 }
 
 function clarificationResolved(message: ChatMessage): boolean {
@@ -324,6 +454,10 @@ async function removeSession(session: QaSessionSummary): Promise<void> {
 }
 
 async function submitHelpful(message: ChatMessage): Promise<void> {
+  if (!auth.isAuthenticated) {
+    await requireLogin('登录后可提交“有用”反馈，帮助我们持续改进回答。')
+    return
+  }
   if (!message.recordId || message.feedback || helpfulSubmittingId.value) {
     return
   }
@@ -338,7 +472,11 @@ async function submitHelpful(message: ChatMessage): Promise<void> {
   }
 }
 
-function openFeedback(message: ChatMessage): void {
+async function openFeedback(message: ChatMessage): Promise<void> {
+  if (!auth.isAuthenticated) {
+    await requireLogin('登录后可提交“无用”反馈，并查看处理进度。')
+    return
+  }
   if (!message.recordId || message.feedback) {
     return
   }
@@ -366,7 +504,7 @@ function tokenTitle(message: ChatMessage): string {
           type="button"
           title="历史会话"
           aria-label="历史会话"
-          @click="sessionDrawer = true"
+          @click="openHistory"
         >
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <path
@@ -420,10 +558,11 @@ function tokenTitle(message: ChatMessage): string {
               :model-value="draft"
               :grade="chat.grade"
               :student-type="chat.studentType"
-              :mode="chat.mode"
+              :mode="chat.effectiveMode"
               :streaming="chat.streaming"
               :grades="gradeOptions"
               :student-types="studentTypes"
+              :is-admin="auth.isAdmin"
               large
               @update:model-value="updateDraft"
               @update:grade="updateGrade"
@@ -633,14 +772,29 @@ function tokenTitle(message: ChatMessage): string {
                           v-if="message.citations.length"
                           type="button"
                           class="text-action"
-                          @click.stop="openSourcePanel"
+                          @click.stop="openSourcePanel(message)"
                         >
                           原文依据 {{ message.citations.length }}
+                        </button>
+                        <button
+                          type="button"
+                          class="text-action"
+                          @click.stop="copyAnswer(message)"
+                        >
+                          {{ copiedId === message.localId ? '已复制' : '复制回答' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="text-action"
+                          :disabled="chat.streaming"
+                          @click.stop="regenerate(message)"
+                        >
+                          重新生成
                         </button>
                         <span v-if="message.feedback" class="feedback-done">
                           {{ RATING_LABELS[message.feedback] }}
                         </span>
-                        <template v-else-if="message.recordId">
+                        <template v-else-if="message.recordId || !auth.isAuthenticated">
                           <button
                             type="button"
                             class="text-action"
@@ -678,10 +832,11 @@ function tokenTitle(message: ChatMessage): string {
               :model-value="draft"
               :grade="chat.grade"
               :student-type="chat.studentType"
-              :mode="chat.mode"
+              :mode="chat.effectiveMode"
               :streaming="chat.streaming"
               :grades="gradeOptions"
               :student-types="studentTypes"
+              :is-admin="auth.isAdmin"
               @update:model-value="updateDraft"
               @update:grade="updateGrade"
               @update:student-type="updateStudentType"

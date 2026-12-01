@@ -40,12 +40,12 @@ app.use(ElPopover)
 app.use(ElSelect)
 app.use(ElTooltip)
 
-// JWT 失效时由 axios 拦截器广播事件，在这里统一清理会话并回到登录页。
+// JWT 失效时由 axios/SSE 广播事件：统一清理登录态，仅受保护页面跳转登录。
 window.addEventListener('auth:unauthorized', () => {
   const auth = useAuthStore(pinia)
   auth.logout()
   const current = router.currentRoute.value
-  if (current.name !== 'login') {
+  if (current.meta.requiresAuth && current.name !== 'login') {
     void router.push({
       name: 'login',
       query: { redirect: current.fullPath },

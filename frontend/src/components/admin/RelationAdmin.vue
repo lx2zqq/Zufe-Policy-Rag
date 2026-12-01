@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import { createPolicyRelation } from '@/api/admin'
 import type { PolicyRelationResponse } from '@/api/admin'
@@ -24,9 +24,10 @@ const relationOptions: RelationOption[] = [
   { value: 'supersedes', label: RELATION_TYPE_LABELS.supersedes, hint: '新版替代旧版，人工确认效力状态' },
 ]
 
-const policies = ref<PolicyListItem[]>([])
-const loading = ref(false)
+const policyOptions = ref<PolicyListItem[]>([])
+const optionsLoading = ref(false)
 const loadError = ref('')
+const policyCache = reactive<Record<number, PolicyListItem>>({})
 
 const form = reactive<{
   new_doc_id: number | null
@@ -44,21 +45,45 @@ const submitting = ref(false)
 const submitError = ref('')
 const result = ref<PolicyRelationResponse | null>(null)
 
+const newOptions = computed(() =>
+  withSelectedPolicy(policyOptions.value, form.new_doc_id),
+)
+const oldOptions = computed(() =>
+  withSelectedPolicy(policyOptions.value, form.old_doc_id),
+)
+
 onMounted(() => {
-  void loadPolicies()
+  void searchPolicies('')
 })
 
-async function loadPolicies(): Promise<void> {
-  loading.value = true
+async function searchPolicies(keyword: string): Promise<void> {
+  optionsLoading.value = true
   loadError.value = ''
   try {
-    const response = await listPolicies({ page: 1, page_size: 100 })
-    policies.value = response.items
+    const response = await listPolicies({
+      keyword: keyword.trim() || undefined,
+      page_size: 50,
+    })
+    policyOptions.value = response.items
+    for (const policy of response.items) {
+      policyCache[policy.id] = policy
+    }
   } catch (error) {
     loadError.value = errorMessage(error, '政策列表加载失败')
   } finally {
-    loading.value = false
+    optionsLoading.value = false
   }
+}
+
+function withSelectedPolicy(
+  options: PolicyListItem[],
+  selectedId: number | null,
+): PolicyListItem[] {
+  if (!selectedId || options.some((policy) => policy.id === selectedId)) {
+    return options
+  }
+  const selected = policyCache[selectedId]
+  return selected ? [selected, ...options] : options
 }
 
 function policyLabel(policy: PolicyListItem): string {
@@ -140,12 +165,15 @@ async function submit(): Promise<void> {
             <el-select
               v-model="form.new_doc_id"
               filterable
+              remote
+              reserve-keyword
               clearable
-              :loading="loading"
-              placeholder="选择新版政策"
+              :remote-method="searchPolicies"
+              :loading="optionsLoading"
+              placeholder="搜索并选择新版政策"
             >
               <el-option
-                v-for="policy in policies"
+                v-for="policy in newOptions"
                 :key="policy.id"
                 :label="policyLabel(policy)"
                 :value="policy.id"
@@ -162,12 +190,15 @@ async function submit(): Promise<void> {
             <el-select
               v-model="form.old_doc_id"
               filterable
+              remote
+              reserve-keyword
               clearable
-              :loading="loading"
-              placeholder="选择旧版政策"
+              :remote-method="searchPolicies"
+              :loading="optionsLoading"
+              placeholder="搜索并选择旧版政策"
             >
               <el-option
-                v-for="policy in policies"
+                v-for="policy in oldOptions"
                 :key="policy.id"
                 :label="policyLabel(policy)"
                 :value="policy.id"

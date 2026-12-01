@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
 
 import { listProcesses } from '@/api/processes'
 import type { ProcessChecklistItem } from '@/api/processes'
 import { errorMessage, formatDateTime, isMissingField } from '@/utils/display'
+
+const router = useRouter()
 
 const processes = ref<ProcessChecklistItem[]>([])
 const loading = ref(true)
@@ -110,6 +113,37 @@ function categoryCount(category: string): number {
   }
   return processes.value.filter((item) => item.category === category).length
 }
+
+function askAboutProcess(): void {
+  const process = activeProcess.value
+  if (!process) {
+    return
+  }
+  void router.push({
+    path: '/chat',
+    query: {
+      q: `关于「${process.process_name}」怎么办理、需要准备哪些材料、办理地点和时限是什么？`,
+    },
+  })
+}
+
+const missingDocSourceIds = computed(() => {
+  const process = activeProcess.value
+  if (!process) {
+    return []
+  }
+  const linked = new Set(process.source_docs.map((item) => item.id))
+  return process.source_doc_ids.filter((id) => !linked.has(id))
+})
+
+const missingNoticeSourceIds = computed(() => {
+  const process = activeProcess.value
+  if (!process) {
+    return []
+  }
+  const linked = new Set(process.source_notices.map((item) => item.id))
+  return process.source_notice_ids.filter((id) => !linked.has(id))
+})
 </script>
 
 <template>
@@ -197,12 +231,17 @@ function categoryCount(category: string): number {
             <span class="detail-category">{{ activeProcess.category ?? '未分类' }}</span>
             <h2>{{ activeProcess.process_name }}</h2>
           </div>
-          <span
-            class="status-tag"
-            :class="missingFactCount || stepsMissing ? 'is-pending' : 'is-active'"
-          >
-            {{ missingFactCount || stepsMissing ? '待核验' : '完整' }}
-          </span>
+          <div class="detail-head-actions">
+            <button type="button" class="ask-button" @click="askAboutProcess">
+              在问答中咨询
+            </button>
+            <span
+              class="status-tag"
+              :class="missingFactCount || stepsMissing ? 'is-pending' : 'is-active'"
+            >
+              {{ missingFactCount || stepsMissing ? '待核验' : '完整' }}
+            </span>
+          </div>
         </header>
 
         <div class="detail-body">
@@ -287,11 +326,42 @@ function categoryCount(category: string): number {
           <footer class="detail-foot">
             <span>更新于 {{ formatDateTime(activeProcess.updated_at) }}</span>
             <div class="source-list">
-              <span v-for="docId in activeProcess.source_doc_ids" :key="`doc-${docId}`">
+              <RouterLink
+                v-for="doc in activeProcess.source_docs"
+                :key="`doc-${doc.id}`"
+                class="source-chip"
+                :to="{ path: '/versions', query: { doc: doc.id } }"
+                :title="doc.title"
+              >
+                {{ doc.title }}
+              </RouterLink>
+              <RouterLink
+                v-for="notice in activeProcess.source_notices"
+                :key="`notice-${notice.id}`"
+                class="source-chip is-notice"
+                :to="{ path: '/notices', query: { keyword: notice.title } }"
+                :title="notice.title"
+              >
+                {{ notice.title }}
+              </RouterLink>
+              <span v-for="docId in missingDocSourceIds" :key="`doc-id-${docId}`">
                 政策 #{{ docId }}
               </span>
-              <span v-for="noticeId in activeProcess.source_notice_ids" :key="`notice-${noticeId}`">
+              <span
+                v-for="noticeId in missingNoticeSourceIds"
+                :key="`notice-id-${noticeId}`"
+              >
                 通知 #{{ noticeId }}
+              </span>
+              <span
+                v-if="
+                  !activeProcess.source_docs.length &&
+                  !activeProcess.source_notices.length &&
+                  !activeProcess.source_doc_ids.length &&
+                  !activeProcess.source_notice_ids.length
+                "
+              >
+                暂无公开来源
               </span>
             </div>
           </footer>
@@ -548,6 +618,37 @@ function categoryCount(category: string): number {
   letter-spacing: 0.005em;
 }
 
+.detail-head-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.ask-button {
+  height: 29px;
+  padding: 0 11px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.12);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.ask-button:hover {
+  color: #fff;
+  background: var(--indigo);
+  border-color: var(--indigo);
+}
+
 .detail-body {
   padding: 22px 24px 26px;
 }
@@ -726,12 +827,43 @@ function categoryCount(category: string): number {
   gap: 6px;
 }
 
-.source-list span {
+.source-list span,
+.source-chip {
+  max-width: 240px;
   padding: 2px 7px;
+  overflow: hidden;
+  color: var(--ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: var(--surface-muted);
   border: 1px solid rgba(16, 24, 40, 0.04);
   border-radius: 5px;
   font-size: 9.5px;
+  text-decoration: none;
+}
+
+.source-chip {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.08);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.source-chip.is-notice {
+  color: var(--moss);
+  background: var(--success-faint);
+  border-color: rgba(47, 125, 91, 0.1);
+}
+
+.source-chip:hover {
+  color: #fff;
+  background: var(--indigo);
+}
+
+.source-chip.is-notice:hover {
+  background: var(--moss);
 }
 
 @media (max-width: 860px) {
@@ -772,7 +904,13 @@ function categoryCount(category: string): number {
   }
 
   .detail-head {
+    flex-direction: column;
+    gap: 10px;
     padding: 20px 16px 14px;
+  }
+
+  .detail-head-actions {
+    justify-content: flex-start;
   }
 
   .detail-head h2 {

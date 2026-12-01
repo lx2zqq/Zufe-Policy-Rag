@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
+import { useAuthStore } from '@/stores/auth'
 import { createFeedback } from '@/api/feedback'
 import type { IssueTag, Rating } from '@/api/feedback'
 import {
@@ -88,6 +89,7 @@ function createAssistantMessage(): ChatMessage {
 }
 
 export const useChatStore = defineStore('chat', () => {
+  const auth = useAuthStore()
   const sessions = ref<QaSessionSummary[]>([])
   const sessionsLoading = ref(false)
   const sessionsError = ref('')
@@ -106,6 +108,9 @@ export const useChatStore = defineStore('chat', () => {
 
   const hasMessages = computed(() => messages.value.length > 0)
   const canSend = computed(() => !streaming.value)
+  const effectiveMode = computed<QaMode>(() =>
+    auth.isAdmin ? mode.value : 'G3',
+  )
 
   function initializeSlots(
     defaultGrade: string | null,
@@ -126,6 +131,12 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function loadSessions(): Promise<void> {
+    if (!auth.isAuthenticated) {
+      sessions.value = []
+      sessionsLoading.value = false
+      sessionsError.value = ''
+      return
+    }
     sessionsLoading.value = true
     sessionsError.value = ''
     try {
@@ -139,6 +150,9 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function refreshSessionsQuietly(): Promise<void> {
+    if (!auth.isAuthenticated) {
+      return
+    }
     try {
       const result = await listSessions()
       sessions.value = result.items
@@ -156,6 +170,9 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function openSession(sessionId: number): Promise<void> {
+    if (!auth.isAuthenticated) {
+      return
+    }
     if (streaming.value) {
       stop()
     }
@@ -245,7 +262,7 @@ export const useChatStore = defineStore('chat', () => {
 
     const payload = {
       question,
-      mode: mode.value,
+      mode: effectiveMode.value,
       session_id: currentSessionId.value,
       grade: grade.value || null,
       student_type: studentType.value || null,
@@ -322,7 +339,7 @@ export const useChatStore = defineStore('chat', () => {
     }
     assistant.status = 'complete'
     assistant.recordId = done.qa_record_id ?? done.record_id ?? undefined
-    assistant.mode = done.mode ?? mode.value
+    assistant.mode = done.mode ?? effectiveMode.value
     if (done.session_id !== null) {
       assistant.sessionId = done.session_id
       currentSessionId.value = done.session_id
@@ -356,7 +373,7 @@ export const useChatStore = defineStore('chat', () => {
     issueTag?: IssueTag | null,
     comment?: string | null,
   ): Promise<void> {
-    if (!message.recordId) {
+    if (!auth.isAuthenticated || !message.recordId) {
       return
     }
     await createFeedback({
@@ -397,7 +414,7 @@ export const useChatStore = defineStore('chat', () => {
         completionTokens: record.completion_tokens,
         warnings: parseWarnings(trace.warnings),
         status: 'complete',
-        feedback: null,
+        feedback: record.user_feedback ?? null,
         fallbackReason: traceHasFallback(trace) ? traceFallbackReason(trace) : null,
         createdAt: record.created_at,
       })
@@ -420,6 +437,7 @@ export const useChatStore = defineStore('chat', () => {
     studentType,
     hasMessages,
     canSend,
+    effectiveMode,
     initializeSlots,
     setMode,
     loadSessions,

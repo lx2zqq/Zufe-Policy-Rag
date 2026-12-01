@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { RouterLink, RouterView, useRouter } from 'vue-router'
+import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
 import { fetchHealth } from '@/api/health'
 import type { HealthResponse } from '@/api/types'
@@ -17,6 +17,7 @@ interface NavItem {
 type HealthViewState = 'checking' | 'ok' | 'degraded' | 'offline'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 
 const navItems: NavItem[] = [
@@ -66,6 +67,13 @@ function handleLogout(): void {
   auth.logout()
   ElMessage.success('已退出登录')
   void router.push({ name: 'login' })
+}
+
+function goLogin(): void {
+  void router.push({
+    name: 'login',
+    query: { redirect: route.fullPath },
+  })
 }
 
 onMounted(() => {
@@ -126,7 +134,20 @@ onBeforeUnmount(() => {
           ></button>
         </el-tooltip>
 
-        <el-dropdown trigger="click" placement="bottom-end" popper-class="user-dropdown">
+        <button
+          v-if="!auth.isAuthenticated"
+          type="button"
+          class="login-entry"
+          @click="goLogin"
+        >
+          登录
+        </button>
+        <el-dropdown
+          v-else
+          trigger="click"
+          placement="bottom-end"
+          popper-class="user-dropdown"
+        >
           <button class="user-avatar" type="button" aria-label="账户菜单">
             {{ userInitial }}
           </button>
@@ -302,6 +323,30 @@ onBeforeUnmount(() => {
 
 .health-indicator.is-checking::before {
   animation: health-pulse 1.2s var(--ease) infinite;
+}
+
+.login-entry {
+  height: 31px;
+  padding: 0 15px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.12);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.login-entry:hover {
+  color: #fff;
+  background: var(--indigo);
+  border-color: var(--indigo);
+  transform: translateY(-1px);
 }
 
 .user-avatar {

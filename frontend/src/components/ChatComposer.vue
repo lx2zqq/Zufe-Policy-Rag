@@ -11,6 +11,7 @@ const props = defineProps<{
   streaming: boolean
   grades: string[]
   studentTypes: string[]
+  isAdmin: boolean
   large?: boolean
 }>()
 
@@ -132,6 +133,7 @@ function handlePrimaryAction(): void {
 
       <div class="toolbar-right">
         <el-popover
+          v-if="isAdmin"
           v-model:visible="modeOpen"
           placement="top-end"
           :width="168"

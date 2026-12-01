@@ -25,7 +25,6 @@ const router = createRouter({
       path: '/',
       component: MainLayout,
       redirect: '/chat',
-      meta: { requiresAuth: true },
       children: [
         {
           path: 'chat',
@@ -55,7 +54,7 @@ const router = createRouter({
           path: 'admin',
           name: 'admin',
           component: () => import('@/views/AdminView.vue'),
-          meta: { title: '管理', adminOnly: true },
+          meta: { title: '管理', requiresAuth: true, adminOnly: true },
         },
       ],
     },
@@ -69,29 +68,23 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
 
-  if (!to.meta.requiresAuth) {
-    if (to.name === 'login' && auth.isAuthenticated) {
-      return { name: 'chat' }
-    }
-    return true
-  }
-
-  if (!auth.isAuthenticated) {
-    return {
-      name: 'login',
-      query: { redirect: to.fullPath },
-    }
-  }
-
-  if (!auth.user) {
+  // 已有 Token 时静默校验，失效只清理登录态，公开页面继续访问。
+  if (auth.token && !auth.user) {
     try {
       await auth.fetchCurrentUser()
     } catch {
       auth.logout()
-      return {
-        name: 'login',
-        query: { redirect: to.fullPath },
-      }
+    }
+  }
+
+  if (to.name === 'login' && auth.isAuthenticated) {
+    return { name: 'chat' }
+  }
+
+  if (to.meta.requiresAuth && !auth.isAuthenticated) {
+    return {
+      name: 'login',
+      query: { redirect: to.fullPath },
     }
   }
 

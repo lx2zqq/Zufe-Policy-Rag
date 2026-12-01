@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   comparePolicies,
@@ -52,11 +62,18 @@ const result = ref({
   total: 0,
   pages: 0,
 })
+const route = useRoute()
+const router = useRouter()
 const loading = ref(false)
 const listError = ref('')
 
 const allPolicies = ref<PolicyListItem[]>([])
-const allLoading = ref(false)
+
+const compareOldOptions = ref<PolicyListItem[]>([])
+const compareNewOptions = ref<PolicyListItem[]>([])
+const oldOptionsLoading = ref(false)
+const newOptionsLoading = ref(false)
+const policyCache = reactive<Record<number, PolicyListItem>>({})
 
 const detail = ref<PolicyDetailResponse | null>(null)
 const detailLoading = ref(false)
@@ -69,6 +86,8 @@ const comparison = ref<PolicyCompareResponse | null>(null)
 const compareLoading = ref(false)
 const compareError = ref('')
 const workspaceRef = ref<HTMLElement | null>(null)
+let searchTimer: number | undefined
+let loadingDocId: number | null = null
 
 const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -93,6 +112,30 @@ const categoryOptions = computed(() =>
     ),
   ).sort(),
 )
+
+const oldSelectOptions = computed(() =>
+  withSelectedPolicy(compareOldOptions.value, compareOldId.value),
+)
+const newSelectOptions = computed(() =>
+  withSelectedPolicy(compareNewOptions.value, compareNewId.value),
+)
+
+function withSelectedPolicy(
+  options: PolicyListItem[],
+  selectedId: number | null,
+): PolicyListItem[] {
+  if (!selectedId || options.some((policy) => policy.id === selectedId)) {
+    return options
+  }
+  const selected = policyCache[selectedId]
+  return selected ? [selected, ...options] : options
+}
+
+function rememberPolicies(policies: PolicyListItem[]): void {
+  for (const policy of policies) {
+    policyCache[policy.id] = policy
+  }
+}
 
 const pageNumbers = computed(() => {
   const total = result.value.pages
@@ -134,17 +177,95 @@ const diffRows = computed<DiffRow[]>(() => {
 onMounted(() => {
   void loadAllPolicies()
   void loadPolicies()
+  void searchOldPolicies('')
+  void searchNewPolicies('')
+  void openRouteDocument()
 })
 
+onBeforeUnmount(() => {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+  }
+})
+
+watch(
+  () => route.query.doc,
+  () => {
+    void openRouteDocument()
+  },
+)
+
 async function loadAllPolicies(): Promise<void> {
-  allLoading.value = true
   try {
     const response = await listPolicies({ page: 1, page_size: 100 })
     allPolicies.value = response.items
+    rememberPolicies(response.items)
   } catch {
     allPolicies.value = []
+  }
+}
+
+async function searchOldPolicies(keyword: string): Promise<void> {
+  oldOptionsLoading.value = true
+  try {
+    const response = await listPolicies({
+      keyword: keyword.trim() || undefined,
+      page_size: 50,
+    })
+    compareOldOptions.value = response.items
+    rememberPolicies(response.items)
+  } catch {
+    compareOldOptions.value = []
   } finally {
-    allLoading.value = false
+    oldOptionsLoading.value = false
+  }
+}
+
+async function searchNewPolicies(keyword: string): Promise<void> {
+  newOptionsLoading.value = true
+  try {
+    const response = await listPolicies({
+      keyword: keyword.trim() || undefined,
+      page_size: 50,
+    })
+    compareNewOptions.value = response.items
+    rememberPolicies(response.items)
+  } catch {
+    compareNewOptions.value = []
+  } finally {
+    newOptionsLoading.value = false
+  }
+}
+
+function scheduleSearch(): void {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+  }
+  searchTimer = window.setTimeout(() => {
+    searchTimer = undefined
+    applyFilters()
+  }, 300)
+}
+
+function clearSearch(): void {
+  filters.keyword = ''
+  applyFilters()
+}
+
+function routeDocId(): number | null {
+  const raw = route.query.doc
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (typeof value !== 'string' || !value.trim()) {
+    return null
+  }
+  const docId = Number(value)
+  return Number.isInteger(docId) && docId > 0 ? docId : null
+}
+
+async function openRouteDocument(): Promise<void> {
+  const docId = routeDocId()
+  if (docId && detail.value?.document.id !== docId && loadingDocId !== docId) {
+    await openDetail(docId)
   }
 }
 
@@ -174,11 +295,19 @@ function setStatus(status: PolicyStatus | ''): void {
 }
 
 function applyFilters(): void {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+    searchTimer = undefined
+  }
   result.value.page = 1
   void loadPolicies()
 }
 
 function resetFilters(): void {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+    searchTimer = undefined
+  }
   filters.status = ''
   filters.source_portal = ''
   filters.category = ''
@@ -213,21 +342,35 @@ function policyLabel(policy: PolicyListItem): string {
 
 function setAsOld(policy: PolicyListItem): void {
   compareOldId.value = policy.id
-  viewMode.value = 'compare'
+  comparison.value = null
+  compareError.value = ''
+  rememberPolicies([policy])
+  ElMessage.info(`已将「${policy.title}」设为旧版`)
 }
 
 function setAsNew(policy: PolicyListItem): void {
   compareNewId.value = policy.id
-  viewMode.value = 'compare'
+  comparison.value = null
+  compareError.value = ''
+  rememberPolicies([policy])
+  ElMessage.info(`已将「${policy.title}」设为新版`)
 }
 
 async function openDetail(docId: number): Promise<void> {
   viewMode.value = 'reader'
+  loadingDocId = docId
   detailLoading.value = true
   detailError.value = ''
   detail.value = null
+  if (route.query.doc !== String(docId)) {
+    void router.replace({
+      path: route.path,
+      query: { ...route.query, doc: String(docId) },
+    })
+  }
   try {
     detail.value = await getPolicy(docId)
+    rememberPolicies([detail.value.document])
     if (window.matchMedia('(max-width: 1100px)').matches) {
       await nextTick()
       workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -235,6 +378,9 @@ async function openDetail(docId: number): Promise<void> {
   } catch (error) {
     detailError.value = errorMessage(error, '政策详情加载失败')
   } finally {
+    if (loadingDocId === docId) {
+      loadingDocId = null
+    }
     detailLoading.value = false
   }
 }
@@ -261,6 +407,10 @@ async function runCompare(): Promise<void> {
   comparison.value = null
   try {
     comparison.value = await comparePolicies(compareOldId.value, compareNewId.value)
+    rememberPolicies([
+      comparison.value.old_document,
+      comparison.value.new_document,
+    ])
     await nextTick()
     workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (error) {
@@ -275,6 +425,20 @@ function compareFromRelation(relation: PolicyRelationLink): void {
   compareNewId.value = relation.new_doc_id
   viewMode.value = 'compare'
   void runCompare()
+}
+
+function askAboutPolicy(): void {
+  const document = detail.value?.document
+  if (!document) {
+    return
+  }
+  const number = document.doc_number ? `（${document.doc_number}）` : ''
+  void router.push({
+    path: '/chat',
+    query: {
+      q: `请说明《${document.title}》${number}的核心规定、适用对象和注意事项。`,
+    },
+  })
 }
 
 function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): string {
@@ -304,7 +468,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 <template>
   <section class="page-shell version-page">
     <div class="toolbar">
-      <label class="search-box">
+      <div class="search-box">
         <svg viewBox="0 0 18 18" aria-hidden="true">
           <circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" />
           <path d="m11.6 11.6 3 3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
@@ -313,9 +477,20 @@ function similarityLabel(item?: ClauseDiffItem): string {
           v-model="filters.keyword"
           type="search"
           placeholder="搜索政策"
+          @input="scheduleSearch"
           @keydown.enter="applyFilters"
         />
-      </label>
+        <button
+          v-if="filters.keyword"
+          type="button"
+          class="search-clear"
+          aria-label="清除搜索"
+          @click="clearSearch"
+        >
+          ×
+        </button>
+        <button type="button" class="search-submit" @click="applyFilters">搜索</button>
+      </div>
 
       <div class="status-pills" role="group" aria-label="效力筛选">
         <button
@@ -390,6 +565,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
             v-for="policy in result.items"
             :key="policy.id"
             class="policy-row"
+            :class="{ 'is-selected': detail?.document.id === policy.id }"
           >
             <div class="policy-main">
               <div class="policy-eyebrow">
@@ -408,15 +584,21 @@ function similarityLabel(item?: ClauseDiffItem): string {
               </p>
             </div>
             <div class="policy-actions">
-              <button type="button" title="设为旧版" aria-label="设为旧版" @click="setAsOld(policy)">
-                旧
+              <button
+                type="button"
+                :class="{ active: compareOldId === policy.id }"
+                @click="setAsOld(policy)"
+              >
+                设为旧版
               </button>
-              <button type="button" title="设为新版" aria-label="设为新版" @click="setAsNew(policy)">
-                新
+              <button
+                type="button"
+                :class="{ active: compareNewId === policy.id }"
+                @click="setAsNew(policy)"
+              >
+                设为新版
               </button>
-              <button type="button" title="查看条款" aria-label="查看条款" @click="openDetail(policy.id)">
-                阅
-              </button>
+              <button type="button" @click="openDetail(policy.id)">阅读</button>
             </div>
           </article>
         </div>
@@ -516,6 +698,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
                   <span>生效 {{ formatDate(detail.document.effective_date) }}</span>
                   <span>适用 {{ detail.document.applicable_grades.join('、') || '未标注' }}</span>
                 </div>
+                <button type="button" class="reader-ask" @click="askAboutPolicy">
+                  针对此政策提问
+                </button>
               </header>
 
               <section v-if="detail.relations.length" class="reader-section">
@@ -574,12 +759,15 @@ function similarityLabel(item?: ClauseDiffItem): string {
                 <el-select
                   v-model="compareOldId"
                   filterable
+                  remote
+                  reserve-keyword
                   clearable
-                  placeholder="选择旧版"
-                  :loading="allLoading"
+                  placeholder="搜索并选择旧版"
+                  :remote-method="searchOldPolicies"
+                  :loading="oldOptionsLoading"
                 >
                   <el-option
-                    v-for="policy in allPolicies"
+                    v-for="policy in oldSelectOptions"
                     :key="policy.id"
                     :label="policyLabel(policy)"
                     :value="policy.id"
@@ -592,12 +780,15 @@ function similarityLabel(item?: ClauseDiffItem): string {
                 <el-select
                   v-model="compareNewId"
                   filterable
+                  remote
+                  reserve-keyword
                   clearable
-                  placeholder="选择新版"
-                  :loading="allLoading"
+                  placeholder="搜索并选择新版"
+                  :remote-method="searchNewPolicies"
+                  :loading="newOptionsLoading"
                 >
                   <el-option
-                    v-for="policy in allPolicies"
+                    v-for="policy in newSelectOptions"
                     :key="policy.id"
                     :label="policyLabel(policy)"
                     :value="policy.id"
@@ -712,9 +903,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
   display: flex;
   gap: 7px;
   align-items: center;
-  width: 220px;
+  width: 300px;
   height: 36px;
-  padding: 0 12px;
+  padding: 0 6px 0 12px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 11px;
@@ -750,6 +941,48 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
 .search-box input::placeholder {
   color: var(--ink-muted);
+}
+
+.search-clear {
+  display: grid;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  place-items: center;
+}
+
+.search-clear:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
+}
+
+.search-submit {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 10px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.08);
+  border-radius: 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.search-submit:hover {
+  color: #fff;
+  background: var(--indigo);
 }
 
 .status-pills {
@@ -976,6 +1209,13 @@ function similarityLabel(item?: ClauseDiffItem): string {
     0 6px 16px -16px rgba(30, 58, 95, 0.3);
 }
 
+.policy-row.is-selected {
+  background: var(--indigo-faint);
+  box-shadow:
+    inset 0 0 0 1px rgba(30, 58, 95, 0.2),
+    0 5px 14px -12px rgba(30, 58, 95, 0.35);
+}
+
 .policy-main {
   min-width: 0;
 }
@@ -1034,30 +1274,20 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .policy-actions {
   display: flex;
   flex: 0 0 auto;
+  flex-direction: column;
   gap: 3px;
   padding-top: 1px;
-  opacity: 0;
-  transform: translateX(4px);
-  transition:
-    opacity var(--dur) var(--ease),
-    transform var(--dur) var(--ease);
-}
-
-.policy-row:hover .policy-actions,
-.policy-row:focus-within .policy-actions {
-  opacity: 1;
-  transform: translateX(0);
 }
 
 .policy-actions button {
-  width: 25px;
-  height: 25px;
-  padding: 0;
+  height: 24px;
+  padding: 0 7px;
   color: var(--ink-faint);
+  white-space: nowrap;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 7px;
-  font-size: 10px;
+  font-size: 9.5px;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
@@ -1065,7 +1295,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
     background-color var(--dur-fast) var(--ease);
 }
 
-.policy-actions button:hover {
+.policy-actions button:hover,
+.policy-actions button.active {
   color: var(--indigo);
   background: var(--indigo-faint);
   border-color: rgba(30, 58, 95, 0.16);
@@ -1284,6 +1515,27 @@ function similarityLabel(item?: ClauseDiffItem): string {
   border-radius: 5px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.reader-ask {
+  height: 29px;
+  padding: 0 12px;
+  margin-top: 12px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.12);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.reader-ask:hover {
+  color: #fff;
+  background: var(--indigo);
 }
 
 .reader-section {
@@ -1833,8 +2085,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
   }
 
   .policy-actions {
-    opacity: 1;
-    transform: none;
+    flex-direction: row;
+    flex-wrap: wrap;
   }
 
   .reader {

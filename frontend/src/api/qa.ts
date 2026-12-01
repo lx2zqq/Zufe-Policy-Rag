@@ -1,7 +1,9 @@
+import type { Rating } from './feedback'
 import http from './http'
 import { postSSE } from './sse'
 
 export type QaMode = 'G0' | 'G1' | 'G2' | 'G3'
+export type AblationMode = 'A1' | 'A2' | 'A3'
 export type CitationSourceType = '正式政策' | '时效通知' | '办事指南' | '校历'
 export type ClarificationSlot = 'grade' | 'student_type' | 'topic'
 
@@ -30,14 +32,15 @@ export interface AskRequest {
   grade?: string | null
   student_type?: string | null
   clarification_asked?: boolean
+  ablation?: AblationMode | null
 }
 
 export interface AskResponse {
   question: string
   answer: string
   mode: QaMode
-  session_id: number
-  record_id: number
+  session_id: number | null
+  record_id: number | null
   citations: Citation[]
   has_version_conflict: boolean
   is_abstained: boolean
@@ -76,6 +79,7 @@ export interface QaRecordItem {
   prompt_tokens: number | null
   completion_tokens: number | null
   created_at: string
+  user_feedback: Rating | null
 }
 
 export interface QaSessionDetailResponse {
@@ -98,7 +102,7 @@ export interface StreamTracePayload {
 
 export interface StreamDonePayload {
   qa_record_id: number | null
-  record_id?: number
+  record_id?: number | null
   session_id: number | null
   mode?: QaMode
   has_version_conflict: boolean
