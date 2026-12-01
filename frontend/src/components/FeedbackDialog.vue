@@ -134,7 +134,7 @@ async function submit(): Promise<void> {
 
 .field-label {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -150,7 +150,7 @@ async function submit(): Promise<void> {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
@@ -171,7 +171,7 @@ async function submit(): Promise<void> {
 .submit-error {
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .dialog-footer {

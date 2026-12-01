@@ -64,12 +64,12 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-function handleGradeChange(event: Event): void {
-  emit('update:grade', (event.target as HTMLSelectElement).value)
+function handleGradeChange(value: string | null): void {
+  emit('update:grade', value ?? '')
 }
 
-function handleStudentTypeChange(event: Event): void {
-  emit('update:studentType', (event.target as HTMLSelectElement).value)
+function handleStudentTypeChange(value: string | null): void {
+  emit('update:studentType', value ?? '')
 }
 
 function selectMode(mode: QaMode): void {
@@ -101,34 +101,36 @@ function handlePrimaryAction(): void {
 
     <div class="composer-toolbar">
       <div class="toolbar-left">
-        <label class="pill-select">
-          <span class="sr-only">年级</span>
-          <select :value="grade" aria-label="年级" @change="handleGradeChange">
-            <option value="">年级</option>
-            <option v-for="item in grades" :key="item" :value="item">
-              {{ item }}级
-            </option>
-          </select>
-          <svg viewBox="0 0 12 12" aria-hidden="true">
-            <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
-          </svg>
-        </label>
+        <el-select
+          class="composer-select is-grade"
+          :model-value="grade"
+          placeholder="年级"
+          clearable
+          aria-label="年级"
+          @change="handleGradeChange"
+        >
+          <el-option
+            v-for="item in grades"
+            :key="item"
+            :label="`${item}级`"
+            :value="item"
+          />
+        </el-select>
 
-        <label class="pill-select">
-          <span class="sr-only">学生类别</span>
-          <select
-            :value="studentType"
-            aria-label="学生类别"
-            @change="handleStudentTypeChange"
-          >
-            <option v-for="item in studentTypes" :key="item" :value="item">
-              {{ item }}
-            </option>
-          </select>
-          <svg viewBox="0 0 12 12" aria-hidden="true">
-            <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
-          </svg>
-        </label>
+        <el-select
+          class="composer-select"
+          :model-value="studentType"
+          placeholder="学生类别"
+          aria-label="学生类别"
+          @change="handleStudentTypeChange"
+        >
+          <el-option
+            v-for="item in studentTypes"
+            :key="item"
+            :label="item"
+            :value="item"
+          />
+        </el-select>
       </div>
 
       <div class="toolbar-right">
@@ -271,48 +273,55 @@ function handlePrimaryAction(): void {
   align-items: center;
 }
 
-.pill-select {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
+.composer-select {
+  flex: 0 0 auto;
+  width: 108px;
 }
 
-.pill-select select {
-  height: 30px;
-  padding: 0 24px 0 11px;
+.composer-select.is-grade {
+  width: 92px;
+}
+
+.composer-select :deep(.el-select__wrapper) {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 26px 0 12px;
   color: var(--ink-faint);
   background: #f4f2ec;
   border: 1px solid transparent;
   border-radius: 999px;
-  outline: none;
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  appearance: none;
+  box-shadow: none;
+  font-size: 13px;
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 
-.pill-select select:hover {
+.composer-select :deep(.el-select__wrapper:hover) {
   color: var(--ink-soft);
   background: #efece5;
   border-color: rgba(16, 24, 40, 0.06);
 }
 
-.pill-select select:focus-visible {
-  border-color: rgba(30, 58, 95, 0.35);
-  outline: none;
+.composer-select :deep(.el-select__wrapper.is-focused) {
+  border-color: rgba(30, 58, 95, 0.32);
+  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.07);
 }
 
-.pill-select svg {
-  position: absolute;
-  right: 9px;
-  width: 10px;
-  height: 10px;
+.composer-select :deep(.el-select__placeholder),
+.composer-select :deep(.el-select__selected-item) {
+  padding-right: 2px;
+  overflow: visible;
+  color: var(--ink-faint);
+  font-size: 13px;
+  text-overflow: clip;
+}
+
+.composer-select :deep(.el-select__caret) {
   color: var(--ink-muted);
-  pointer-events: none;
+  font-size: 12px;
 }
 
 .mode-trigger {
@@ -352,7 +361,7 @@ function handlePrimaryAction(): void {
   border: 1px solid rgba(30, 58, 95, 0.1);
   border-radius: 999px;
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 13px;
 }
@@ -429,9 +438,12 @@ function handlePrimaryAction(): void {
     font-size: 15.5px;
   }
 
-  .pill-select select {
-    padding: 0 20px 0 9px;
-    font-size: 10.5px;
+  .composer-select {
+    width: 104px;
+  }
+
+  .composer-select.is-grade {
+    width: 92px;
   }
 }
 </style>
@@ -456,7 +468,7 @@ function handlePrimaryAction(): void {
   border: 0;
   border-radius: 9px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition:

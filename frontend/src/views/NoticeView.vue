@@ -217,11 +217,6 @@ function resetFilters(): void {
   void loadNotices()
 }
 
-function handleSourceChange(event: Event): void {
-  filters.source = (event.target as HTMLSelectElement).value as NoticeSourcePortal | ''
-  applyFilters()
-}
-
 function goToPage(page: number): void {
   if (page < 1 || page > result.value.pages || page === result.value.page) {
     return
@@ -307,16 +302,20 @@ function typeClass(type: NoticeType): string {
         <button type="button" class="search-submit" @click="applyFilters">搜索</button>
       </div>
 
-      <label class="toolbar-select">
-        <select :value="filters.source" aria-label="来源" @change="handleSourceChange">
-          <option v-for="option in sourceOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <svg viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
-        </svg>
-      </label>
+      <el-select
+        v-model="filters.source"
+        class="toolbar-select"
+        placeholder="全部来源"
+        aria-label="来源"
+        @change="applyFilters"
+      >
+        <el-option
+          v-for="option in sourceOptions"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
+        />
+      </el-select>
 
       <label class="active-toggle">
         <input v-model="filters.onlyActive" type="checkbox" @change="applyFilters" />
@@ -607,7 +606,7 @@ function typeClass(type: NoticeType): string {
   background: transparent;
   border: 0;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur) var(--ease),
@@ -702,7 +701,7 @@ function typeClass(type: NoticeType): string {
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.08);
   border-radius: 8px;
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition:
@@ -716,39 +715,20 @@ function typeClass(type: NoticeType): string {
 }
 
 .toolbar-select {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
+  width: 132px;
 }
 
-.toolbar-select select {
+.toolbar-select :deep(.el-select__wrapper) {
+  min-height: 36px;
   height: 36px;
-  padding: 0 30px 0 12px;
-  color: var(--ink-soft);
-  background: var(--surface);
-  border: 1px solid var(--line);
   border-radius: 11px;
-  outline: none;
-  font-size: 12px;
-  cursor: pointer;
-  appearance: none;
-  transition:
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+  font-size: 13px;
 }
 
-.toolbar-select select:focus-visible {
-  border-color: rgba(30, 58, 95, 0.3);
-  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.07);
-}
-
-.toolbar-select svg {
-  position: absolute;
-  right: 11px;
-  width: 10px;
-  height: 10px;
-  color: var(--ink-muted);
-  pointer-events: none;
+.toolbar-select :deep(.el-select__placeholder),
+.toolbar-select :deep(.el-select__selected-item) {
+  color: var(--ink-soft);
+  font-size: 13px;
 }
 
 .active-toggle {
@@ -804,7 +784,7 @@ function typeClass(type: NoticeType): string {
   background: transparent;
   border: 0;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
@@ -820,7 +800,7 @@ function typeClass(type: NoticeType): string {
   margin-left: auto;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -844,13 +824,13 @@ function typeClass(type: NoticeType): string {
   color: var(--ink-faint);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
   border-bottom: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .list-head span:first-child {
   color: var(--ink-soft);
   font-family: var(--font-serif);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.05em;
 }
@@ -858,7 +838,7 @@ function typeClass(type: NoticeType): string {
 .list-head span:last-child {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -891,7 +871,7 @@ function typeClass(type: NoticeType): string {
   padding: 24px 18px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .notice-list {
@@ -950,7 +930,7 @@ function typeClass(type: NoticeType): string {
   background: var(--surface-muted);
   border: 1px solid rgba(16, 24, 40, 0.04);
   border-radius: 6px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -978,24 +958,24 @@ function typeClass(type: NoticeType): string {
 }
 
 .notice-meta .status-tag {
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .notice-date {
   margin-left: auto;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .notice-item h3 {
-  margin: 8px 0 0;
+  margin: 9px 0 0;
   color: var(--ink);
   font-family: var(--font-serif);
-  font-size: 15px;
+  font-size: 20px;
   font-weight: 600;
-  line-height: 1.55;
+  line-height: 1.45;
   letter-spacing: 0.005em;
 }
 
@@ -1003,17 +983,17 @@ function typeClass(type: NoticeType): string {
   margin: 4px 0 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .notice-content {
   display: -webkit-box;
-  margin: 9px 0 0;
+  margin: 10px 0 0;
   overflow: hidden;
   color: var(--ink-soft);
-  font-size: 12.5px;
-  line-height: 1.82;
+  font-size: 15px;
+  line-height: 1.8;
   white-space: pre-wrap;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
@@ -1027,11 +1007,11 @@ function typeClass(type: NoticeType): string {
 
 .expand-button {
   padding: 2px 0;
-  margin-top: 5px;
+  margin-top: 6px;
   color: var(--indigo);
   background: transparent;
   border: 0;
-  font-size: 10.5px;
+  font-size: 13px;
   cursor: pointer;
   text-underline-offset: 3px;
 }
@@ -1056,8 +1036,8 @@ function typeClass(type: NoticeType): string {
   color: var(--ink-soft);
   background: #fbfaf6;
   border: 1px solid rgba(16, 24, 40, 0.06);
-  border-radius: 7px;
-  font-size: 10px;
+  border-radius: 8px;
+  font-size: 12px;
   transition:
     color var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
@@ -1105,7 +1085,7 @@ function typeClass(type: NoticeType): string {
   background: var(--success-faint);
   border: 1px solid rgba(47, 125, 91, 0.1);
   border-radius: 8px;
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -1129,7 +1109,7 @@ function typeClass(type: NoticeType): string {
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.07);
   border-radius: 8px;
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 500;
   transition:
     background-color var(--dur-fast) var(--ease),
@@ -1157,15 +1137,15 @@ function typeClass(type: NoticeType): string {
 }
 
 .pager button {
-  min-width: 26px;
-  height: 26px;
+  min-width: 28px;
+  height: 28px;
   padding: 0 7px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
   border-radius: 7px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:
@@ -1209,7 +1189,7 @@ function typeClass(type: NoticeType): string {
 .calendar-head span {
   color: var(--ink-faint);
   font-family: var(--font-serif);
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.08em;
 }
@@ -1284,7 +1264,7 @@ function typeClass(type: NoticeType): string {
 
 .calendar-title {
   color: var(--ink-soft);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.65;
   transition: color var(--dur-fast) var(--ease);
@@ -1298,15 +1278,15 @@ function typeClass(type: NoticeType): string {
   margin: 4px 0 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .calendar-excerpt {
   margin: 6px 0 0;
   color: var(--ink-faint);
-  font-size: 11.5px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .calendar-ask {
@@ -1316,7 +1296,7 @@ function typeClass(type: NoticeType): string {
   background: var(--amber-faint);
   border: 1px solid rgba(180, 83, 9, 0.1);
   border-radius: 7px;
-  font-size: 9.5px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
@@ -1337,7 +1317,7 @@ function typeClass(type: NoticeType): string {
 
 .attachment-chip.is-mini {
   padding: 3px 7px;
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 @media (max-width: 960px) {
@@ -1366,8 +1346,8 @@ function typeClass(type: NoticeType): string {
   }
 
   .search-box {
-    flex: 1 1 140px;
-    width: auto;
+    flex: 1 1 100%;
+    width: 100%;
   }
 
   .filter-count {

@@ -88,21 +88,21 @@ function tokenize(text: string): InlineToken[] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 17px;
-  padding: 0 4px;
-  margin: 0 1px;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 5px;
+  margin: 0 1.5px;
   color: var(--cinnabar);
-  background: var(--cinnabar-faint);
-  border: 1px solid rgba(178, 58, 43, 0.14);
+  background: #f9ebe8;
+  border: 1px solid rgba(178, 58, 43, 0.2);
   border-radius: 5px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1;
-  vertical-align: 2px;
+  vertical-align: 1px;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),

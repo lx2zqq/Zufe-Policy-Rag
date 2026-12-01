@@ -113,10 +113,15 @@ const metrics = computed<KpiItem[]>(() => {
           {{ busy === 'rebuild' ? '重建中…' : '重建索引' }}
         </button>
         <div class="refresh-group">
-          <select v-model="refreshMode" aria-label="刷新模式" :disabled="Boolean(busy)">
-            <option value="smoke">快速</option>
-            <option value="full">全量</option>
-          </select>
+          <el-select
+            v-model="refreshMode"
+            class="refresh-mode-select"
+            aria-label="刷新模式"
+            :disabled="Boolean(busy)"
+          >
+            <el-option label="快速" value="smoke" />
+            <el-option label="全量" value="full" />
+          </el-select>
           <button
             type="button"
             class="action-button is-primary"
@@ -185,7 +190,7 @@ const metrics = computed<KpiItem[]>(() => {
   align-items: center;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   letter-spacing: 0.06em;
 }
 
@@ -219,7 +224,7 @@ const metrics = computed<KpiItem[]>(() => {
 .health-stamp {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -239,7 +244,7 @@ const metrics = computed<KpiItem[]>(() => {
   border: 1px solid var(--line);
   border-radius: 9px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-  font-size: 11.5px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
@@ -283,20 +288,15 @@ const metrics = computed<KpiItem[]>(() => {
   align-items: center;
 }
 
-.refresh-group select {
-  height: 32px;
-  padding: 0 7px;
-  color: var(--ink-faint);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  outline: none;
-  font-size: 11px;
+.refresh-mode-select {
+  width: 88px;
 }
 
-.refresh-group select:focus-visible {
-  border-color: rgba(30, 58, 95, 0.3);
-  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.07);
+.refresh-group :deep(.el-select__wrapper) {
+  min-height: 32px;
+  height: 32px;
+  border-radius: 9px;
+  font-size: 13px;
 }
 
 .kpi-grid {
@@ -338,7 +338,7 @@ const metrics = computed<KpiItem[]>(() => {
 
 .kpi-label {
   color: var(--ink-faint);
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 500;
   letter-spacing: 0.02em;
 }
@@ -402,8 +402,8 @@ const metrics = computed<KpiItem[]>(() => {
   color: var(--cinnabar);
   background: var(--cinnabar-faint);
   border: 1px solid rgba(178, 58, 43, 0.1);
-  border-radius: 11px;
-  font-size: 12px;
+  border-radius: 12px;
+  font-size: 13px;
 }
 
 .health-foot {
@@ -414,13 +414,13 @@ const metrics = computed<KpiItem[]>(() => {
   padding-top: 10px;
   color: var(--ink-muted);
   border-top: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .health-foot-label {
   color: var(--ink-faint);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   letter-spacing: 0.04em;
 }
 

@@ -228,7 +228,7 @@ function cleanSummary(text: string): string {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -240,7 +240,7 @@ function cleanSummary(text: string): string {
   background: var(--amber-faint);
   border: 1px solid rgba(180, 83, 9, 0.1);
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .trace-caret {
@@ -272,14 +272,14 @@ function cleanSummary(text: string): string {
   color: var(--amber);
   background: var(--amber-faint);
   border-radius: 7px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
 .trace-empty {
   margin: 2px 0;
   color: var(--ink-faint);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .trace-list {
@@ -338,28 +338,28 @@ function cleanSummary(text: string): string {
 
 .step-title {
   color: var(--ink-soft);
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
 }
 
 .step-summary {
   color: var(--ink-faint);
-  font-size: 11px;
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 
 .step-state {
   flex: 0 0 auto;
   color: var(--cinnabar);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .step-time {
   flex: 0 0 auto;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 

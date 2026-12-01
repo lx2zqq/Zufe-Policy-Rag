@@ -264,8 +264,9 @@ async function submit(): Promise<void> {
 .panel-heading > h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .relation-body {
@@ -297,14 +298,14 @@ async function submit(): Promise<void> {
 .rule-strip p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.8;
 }
 
 .rule-strip strong {
   color: var(--ink);
   font-family: Consolas, monospace;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .relation-types {
@@ -353,8 +354,8 @@ async function submit(): Promise<void> {
 
 .relation-type small {
   color: var(--ink-faint);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.65;
 }
 
 .document-pair {
@@ -393,9 +394,9 @@ async function submit(): Promise<void> {
 
 .form-field > span {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.05em;
 }
 
 .form-field.is-wide {
@@ -403,12 +404,12 @@ async function submit(): Promise<void> {
 }
 
 .form-error {
-  padding: 8px 10px;
+  padding: 9px 11px;
   margin: 12px 0 0;
   color: var(--cinnabar);
   background: rgba(184, 59, 42, 0.04);
   border-left: 2px solid var(--cinnabar);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .form-actions {
@@ -467,7 +468,7 @@ async function submit(): Promise<void> {
 .result-node strong {
   display: block;
   font-family: var(--font-display);
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.5;
 }
@@ -479,17 +480,17 @@ async function submit(): Promise<void> {
 
 .result-arrow {
   color: var(--indigo);
-  font-size: 11px;
+  font-size: 12px;
   text-align: center;
 }
 
 .result-evidence {
-  padding-top: 8px;
-  margin: 9px 0 0;
+  padding-top: 9px;
+  margin: 10px 0 0;
   color: var(--ink-faint);
   border-top: 1px dashed var(--line);
-  font-size: 11px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 @media (max-width: 760px) {

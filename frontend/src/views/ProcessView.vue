@@ -406,7 +406,7 @@ const missingNoticeSourceIds = computed(() => {
   background: transparent;
   border: 0;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur) var(--ease),
@@ -431,14 +431,14 @@ const missingNoticeSourceIds = computed(() => {
 .category-pills button span {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .filter-count {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -453,7 +453,7 @@ const missingNoticeSourceIds = computed(() => {
   padding: 24px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .process-layout {
@@ -476,13 +476,13 @@ const missingNoticeSourceIds = computed(() => {
   color: var(--ink-faint);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
   border-bottom: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .list-head span:first-child {
   color: var(--ink-soft);
   font-family: var(--font-serif);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.05em;
 }
@@ -490,7 +490,7 @@ const missingNoticeSourceIds = computed(() => {
 .list-head span:last-child {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -505,11 +505,11 @@ const missingNoticeSourceIds = computed(() => {
   gap: 10px;
   align-items: center;
   width: 100%;
-  padding: 10px 11px;
+  padding: 11px 12px;
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: 12px;
   cursor: pointer;
   transition:
     background-color var(--dur) var(--ease),
@@ -557,9 +557,9 @@ const missingNoticeSourceIds = computed(() => {
 .item-main strong {
   color: var(--ink-soft);
   font-family: var(--font-serif);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 .process-item.active .item-main strong {
@@ -569,7 +569,7 @@ const missingNoticeSourceIds = computed(() => {
 .item-main small {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -595,7 +595,7 @@ const missingNoticeSourceIds = computed(() => {
   margin-bottom: 5px;
   color: var(--ink-faint);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.02em;
 }
 
@@ -628,13 +628,13 @@ const missingNoticeSourceIds = computed(() => {
 }
 
 .ask-button {
-  height: 29px;
-  padding: 0 11px;
+  height: 31px;
+  padding: 0 12px;
   color: var(--indigo);
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.12);
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -657,10 +657,10 @@ const missingNoticeSourceIds = computed(() => {
   display: flex;
   gap: 10px;
   align-items: center;
-  margin: 0 0 14px;
+  margin: 0 0 15px;
   color: var(--ink-soft);
   font-family: var(--font-serif);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.03em;
 }
@@ -673,13 +673,14 @@ const missingNoticeSourceIds = computed(() => {
 }
 
 .missing-line {
-  padding: 13px 15px;
+  padding: 14px 16px;
   margin: 0;
   color: var(--ink-muted);
   background: var(--surface-muted);
   border: 1px dashed rgba(16, 24, 40, 0.1);
-  border-radius: 10px;
-  font-size: 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .step-list {
@@ -734,7 +735,7 @@ const missingNoticeSourceIds = computed(() => {
 .step-list p {
   margin: 2px 0 0;
   color: var(--ink-soft);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 1.8;
 }
 
@@ -748,11 +749,11 @@ const missingNoticeSourceIds = computed(() => {
 .fact-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 13px 14px;
+  gap: 7px;
+  padding: 14px 15px;
   background: linear-gradient(180deg, #fff, #fdfcf9);
   border: 1px solid rgba(16, 24, 40, 0.06);
-  border-radius: 11px;
+  border-radius: 14px;
   box-shadow:
     0 1px 2px rgba(15, 23, 42, 0.03),
     0 6px 16px -18px rgba(30, 58, 95, 0.28);
@@ -763,7 +764,7 @@ const missingNoticeSourceIds = computed(() => {
   gap: 7px;
   align-items: center;
   color: var(--ink-faint);
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -785,9 +786,9 @@ const missingNoticeSourceIds = computed(() => {
 
 .fact-card strong {
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 500;
-  line-height: 1.68;
+  line-height: 1.75;
 }
 
 .fact-card.is-missing {
@@ -817,7 +818,7 @@ const missingNoticeSourceIds = computed(() => {
   color: var(--ink-muted);
   border-top: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -838,7 +839,7 @@ const missingNoticeSourceIds = computed(() => {
   background: var(--surface-muted);
   border: 1px solid rgba(16, 24, 40, 0.04);
   border-radius: 5px;
-  font-size: 9.5px;
+  font-size: 12px;
   text-decoration: none;
 }
 
@@ -932,7 +933,7 @@ const missingNoticeSourceIds = computed(() => {
   .step-number {
     width: 25px;
     height: 25px;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .fact-grid {

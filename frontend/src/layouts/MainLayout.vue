@@ -248,7 +248,7 @@ onBeforeUnmount(() => {
   padding: 6px 17px;
   color: var(--ink-faint);
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   transition:
@@ -326,13 +326,13 @@ onBeforeUnmount(() => {
 }
 
 .login-entry {
-  height: 31px;
-  padding: 0 15px;
+  height: 32px;
+  padding: 0 16px;
   color: var(--indigo);
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.12);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition:
@@ -431,7 +431,7 @@ onBeforeUnmount(() => {
 
   .nav-pill {
     padding: 6px 8px;
-    font-size: 11.5px;
+    font-size: 13px;
   }
 
   .nav-right {
@@ -442,7 +442,7 @@ onBeforeUnmount(() => {
 @media (max-width: 400px) {
   .nav-pill {
     padding: 6px 6.5px;
-    font-size: 11px;
+    font-size: 13px;
   }
 
   .health-indicator {
@@ -503,7 +503,7 @@ onBeforeUnmount(() => {
 .user-summary span {
   color: var(--ink-faint);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .logout-button {

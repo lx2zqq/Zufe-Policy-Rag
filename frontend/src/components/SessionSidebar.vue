@@ -131,7 +131,7 @@ const groups = computed<SessionGroup[]>(() => {
 
 .session-head-actions > span {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .session-head-actions button {
@@ -168,13 +168,13 @@ const groups = computed<SessionGroup[]>(() => {
   gap: 7px;
   align-items: center;
   width: 100%;
-  padding: 9px 11px;
+  padding: 10px 12px;
   color: var(--indigo);
   text-align: left;
   background: var(--indigo-faint);
   border: 0;
   border-radius: 10px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease);
@@ -200,7 +200,7 @@ const groups = computed<SessionGroup[]>(() => {
   padding: 18px 6px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.7;
 }
 
@@ -208,14 +208,14 @@ const groups = computed<SessionGroup[]>(() => {
   padding: 26px 6px;
   margin: 0;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: 13px;
   text-align: center;
 }
 
 .session-label {
   margin: 20px 8px 5px;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -256,7 +256,7 @@ const groups = computed<SessionGroup[]>(() => {
 .item-title {
   overflow: hidden;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -268,7 +268,7 @@ const groups = computed<SessionGroup[]>(() => {
 
 .item-copy small {
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .item-delete {

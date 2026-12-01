@@ -265,7 +265,7 @@ function routeDocId(): number | null {
 async function openRouteDocument(): Promise<void> {
   const docId = routeDocId()
   if (docId && detail.value?.document.id !== docId && loadingDocId !== docId) {
-    await openDetail(docId)
+    await openDetail(docId, { scroll: false })
   }
 }
 
@@ -316,18 +316,6 @@ function resetFilters(): void {
   void loadPolicies()
 }
 
-function handleSourceChange(event: Event): void {
-  filters.source_portal = (event.target as HTMLSelectElement).value as
-    | PolicySourcePortal
-    | ''
-  applyFilters()
-}
-
-function handleCategoryChange(event: Event): void {
-  filters.category = (event.target as HTMLSelectElement).value
-  applyFilters()
-}
-
 function goToPage(page: number): void {
   if (page < 1 || page > result.value.pages || page === result.value.page) {
     return
@@ -356,7 +344,10 @@ function setAsNew(policy: PolicyListItem): void {
   ElMessage.info(`已将「${policy.title}」设为新版`)
 }
 
-async function openDetail(docId: number): Promise<void> {
+async function openDetail(
+  docId: number,
+  options: { scroll?: boolean } = {},
+): Promise<void> {
   viewMode.value = 'reader'
   loadingDocId = docId
   detailLoading.value = true
@@ -371,7 +362,10 @@ async function openDetail(docId: number): Promise<void> {
   try {
     detail.value = await getPolicy(docId)
     rememberPolicies([detail.value.document])
-    if (window.matchMedia('(max-width: 1100px)').matches) {
+    if (
+      options.scroll !== false &&
+      window.matchMedia('(max-width: 1100px)').matches
+    ) {
       await nextTick()
       workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
@@ -504,28 +498,36 @@ function similarityLabel(item?: ClauseDiffItem): string {
         </button>
       </div>
 
-      <label class="toolbar-select">
-        <select :value="filters.source_portal" aria-label="来源" @change="handleSourceChange">
-          <option v-for="option in sourceOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <svg viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
-        </svg>
-      </label>
+      <el-select
+        v-model="filters.source_portal"
+        class="toolbar-select"
+        placeholder="全部来源"
+        aria-label="来源"
+        @change="applyFilters"
+      >
+        <el-option
+          v-for="option in sourceOptions"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
+        />
+      </el-select>
 
-      <label class="toolbar-select">
-        <select :value="filters.category" aria-label="分类" @change="handleCategoryChange">
-          <option value="">全部分类</option>
-          <option v-for="category in categoryOptions" :key="category" :value="category">
-            {{ category }}
-          </option>
-        </select>
-        <svg viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
-        </svg>
-      </label>
+      <el-select
+        v-model="filters.category"
+        class="toolbar-select"
+        placeholder="全部分类"
+        aria-label="分类"
+        @change="applyFilters"
+      >
+        <el-option label="全部分类" value="" />
+        <el-option
+          v-for="category in categoryOptions"
+          :key="category"
+          :label="category"
+          :value="category"
+        />
+      </el-select>
 
       <button type="button" class="reset-button" @click="resetFilters">重置</button>
       <span class="toolbar-count">{{ result.total }} 份</span>
@@ -972,7 +974,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.08);
   border-radius: 8px;
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition:
@@ -1002,7 +1004,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   background: transparent;
   border: 0;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur) var(--ease),
@@ -1025,39 +1027,20 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .toolbar-select {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
+  width: 138px;
 }
 
-.toolbar-select select {
+.toolbar-select :deep(.el-select__wrapper) {
+  min-height: 36px;
   height: 36px;
-  padding: 0 30px 0 12px;
-  color: var(--ink-soft);
-  background: var(--surface);
-  border: 1px solid var(--line);
   border-radius: 11px;
-  outline: none;
-  font-size: 12px;
-  cursor: pointer;
-  appearance: none;
-  transition:
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+  font-size: 13px;
 }
 
-.toolbar-select select:focus-visible {
-  border-color: rgba(30, 58, 95, 0.3);
-  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.07);
-}
-
-.toolbar-select svg {
-  position: absolute;
-  right: 11px;
-  width: 10px;
-  height: 10px;
-  color: var(--ink-muted);
-  pointer-events: none;
+.toolbar-select :deep(.el-select__placeholder),
+.toolbar-select :deep(.el-select__selected-item) {
+  color: var(--ink-soft);
+  font-size: 13px;
 }
 
 .reset-button {
@@ -1066,7 +1049,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   background: transparent;
   border: 0;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
@@ -1082,7 +1065,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   margin-left: auto;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1095,7 +1078,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   background: linear-gradient(180deg, #f4f7fa, var(--indigo-faint));
   border: 1px solid rgba(30, 58, 95, 0.08);
   border-radius: 10px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -1140,13 +1123,13 @@ function similarityLabel(item?: ClauseDiffItem): string {
   color: var(--ink-faint);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
   border-bottom: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .panel-head span:first-child {
   color: var(--ink-soft);
   font-family: var(--font-serif);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.05em;
 }
@@ -1154,7 +1137,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .panel-head span:last-child {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1179,7 +1162,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   padding: 24px 18px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .policy-list {
@@ -1194,8 +1177,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
   gap: 10px;
   align-items: flex-start;
   justify-content: space-between;
-  padding: 12px 12px 12px 14px;
-  border-radius: 11px;
+  padding: 13px 14px;
+  border-radius: 14px;
   transition:
     background-color var(--dur) var(--ease),
     box-shadow var(--dur) var(--ease);
@@ -1231,7 +1214,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .policy-number {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
@@ -1241,9 +1224,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
   padding: 0;
   color: var(--ink);
   font-family: var(--font-serif);
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
-  line-height: 1.52;
+  line-height: 1.5;
   text-align: left;
   background: transparent;
   border: 0;
@@ -1262,7 +1245,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   margin: 5px 0 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1280,14 +1263,14 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .policy-actions button {
-  height: 24px;
-  padding: 0 7px;
+  height: 26px;
+  padding: 0 8px;
   color: var(--ink-faint);
   white-space: nowrap;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 7px;
-  font-size: 9.5px;
+  border-radius: 8px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
@@ -1314,15 +1297,15 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .pager button {
-  min-width: 26px;
-  height: 26px;
+  min-width: 28px;
+  height: 28px;
   padding: 0 7px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
   border-radius: 7px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:
@@ -1371,7 +1354,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   background: transparent;
   border: 0;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     color var(--dur) var(--ease),
@@ -1396,7 +1379,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .workspace-note {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1434,8 +1417,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .reader {
-  max-width: 820px;
-  padding: 28px 30px 38px;
+  max-width: 860px;
+  padding: 30px 34px 42px;
   margin: 0 auto;
 }
 
@@ -1459,7 +1442,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   border: 1px solid rgba(16, 24, 40, 0.05);
   border-radius: 5px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
@@ -1472,7 +1455,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   color: var(--indigo);
   background: var(--indigo-faint);
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   transition:
     color var(--dur-fast) var(--ease),
@@ -1505,7 +1488,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   gap: 6px;
   margin-top: 12px;
   color: var(--ink-faint);
-  font-size: 10px;
+  font-size: 13px;
 }
 
 .reader-meta span {
@@ -1518,14 +1501,14 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .reader-ask {
-  height: 29px;
-  padding: 0 12px;
+  height: 31px;
+  padding: 0 13px;
   margin-top: 12px;
   color: var(--indigo);
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.12);
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -1546,10 +1529,10 @@ function similarityLabel(item?: ClauseDiffItem): string {
   display: flex;
   gap: 10px;
   align-items: center;
-  margin: 0 0 11px;
+  margin: 0 0 12px;
   color: var(--ink-soft);
   font-family: var(--font-serif);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.03em;
 }
@@ -1575,7 +1558,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   gap: 6px;
   align-items: baseline;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .relation-line i {
@@ -1588,25 +1571,25 @@ function similarityLabel(item?: ClauseDiffItem): string {
   color: var(--indigo);
   background: var(--indigo-soft);
   border-radius: 4px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-style: normal;
 }
 
 .relation-card p {
-  margin: 6px 0 0;
+  margin: 7px 0 0;
   color: var(--ink-faint);
-  font-size: 11px;
-  line-height: 1.68;
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .relation-card button {
-  padding: 3px 8px;
-  margin-top: 8px;
+  padding: 4px 9px;
+  margin-top: 9px;
   color: var(--indigo);
   background: var(--indigo-faint);
   border: 0;
-  border-radius: 6px;
-  font-size: 10.5px;
+  border-radius: 7px;
+  font-size: 13px;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease);
 }
@@ -1632,24 +1615,24 @@ function similarityLabel(item?: ClauseDiffItem): string {
   border: 1px solid rgba(30, 58, 95, 0.07);
   border-radius: 5px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 1.7;
 }
 
 .clause-row h4 {
-  margin: 0 0 4px;
+  margin: 0 0 5px;
   color: var(--ink-soft);
   font-family: var(--font-serif);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 
 .clause-row p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 13.5px;
-  line-height: 1.85;
+  font-size: 15px;
+  line-height: 1.8;
   white-space: pre-wrap;
 }
 
@@ -1672,8 +1655,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
   white-space: nowrap;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  font-size: 11px;
+  border-radius: 9px;
+  font-size: 13px;
   cursor: pointer;
   transition:
     border-color var(--dur-fast) var(--ease),
@@ -1710,7 +1693,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
 .compare-field > span {
   color: var(--ink-faint);
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -1728,12 +1711,12 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .compare-error {
-  padding: 9px 18px;
+  padding: 10px 18px;
   margin: 0;
   color: var(--cinnabar);
   background: var(--cinnabar-faint);
   border-bottom: 1px solid rgba(178, 58, 43, 0.08);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .diff {
@@ -1753,11 +1736,11 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .diff-summary article {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 12px 14px;
+  gap: 4px;
+  padding: 13px 15px;
   background: linear-gradient(180deg, #fbfaf6, #f8f6f0);
   border: 1px solid rgba(16, 24, 40, 0.06);
-  border-radius: 12px;
+  border-radius: 14px;
 }
 
 .diff-summary article.is-old {
@@ -1771,14 +1754,14 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .diff-summary span {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .diff-summary strong {
   color: var(--ink);
   font-family: var(--font-serif);
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.5;
 }
@@ -1786,7 +1769,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .diff-summary small {
   color: var(--ink-faint);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1807,7 +1790,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   border: 1px solid rgba(16, 24, 40, 0.04);
   border-radius: 999px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1841,13 +1824,13 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .diff-relations {
   padding: 0 0 10px;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: 13px;
 }
 
 .diff-blank {
   padding: 30px 0;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: 13px;
   text-align: center;
 }
 
@@ -1855,7 +1838,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
 }
 
 .diff-head {
@@ -1867,7 +1850,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   background: #f7f5f0;
   border-bottom: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 12px;
   letter-spacing: 0.03em;
 }
 
@@ -1919,7 +1902,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   background: rgba(16, 24, 40, 0.025);
   border-right: 1px solid rgba(16, 24, 40, 0.05);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 1.7;
   text-align: center;
@@ -1930,12 +1913,12 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .diff-content {
   grid-row: 1;
   grid-column: 2;
-  max-height: 240px;
-  padding: 10px 12px;
+  max-height: 260px;
+  padding: 11px 13px;
   margin: 0;
   overflow: auto;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.8;
   overflow-wrap: anywhere;
 }
@@ -1977,7 +1960,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
 .empty-side {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .diff-marker {
@@ -1993,7 +1976,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   padding: 1px 6px;
   border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .diff-marker .is-changed {
@@ -2017,7 +2000,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .diff-marker small {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2037,6 +2020,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
   .workspace {
     margin-top: 12px;
+    scroll-margin-top: calc(var(--nav-height) + 12px);
   }
 }
 
@@ -2050,12 +2034,12 @@ function similarityLabel(item?: ClauseDiffItem): string {
   }
 
   .search-box {
-    flex: 1 1 150px;
-    width: auto;
+    flex: 1 1 100%;
+    width: 100%;
   }
 
   .status-pills {
-    order: 2;
+    order: 1;
     max-width: 100%;
     overflow-x: auto;
   }
@@ -2066,10 +2050,12 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
   .toolbar-select {
     flex: 1 1 110px;
+    order: 2;
+    width: auto;
   }
 
-  .toolbar-select select {
-    width: 100%;
+  .reset-button {
+    order: 2;
   }
 
   .toolbar-count {
@@ -2077,16 +2063,23 @@ function similarityLabel(item?: ClauseDiffItem): string {
   }
 
   .compare-entry {
+    order: 3;
     margin-left: auto;
   }
 
   .policy-panel {
-    max-height: 46vh;
+    max-height: 52vh;
+  }
+
+  .policy-row {
+    flex-direction: column;
+    gap: 8px;
   }
 
   .policy-actions {
     flex-direction: row;
     flex-wrap: wrap;
+    align-self: flex-start;
   }
 
   .reader {
@@ -2134,7 +2127,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
     color: var(--ink-muted);
     background: rgba(16, 24, 40, 0.035);
     border-bottom: 1px solid rgba(16, 24, 40, 0.05);
-    font-size: 9.5px;
+    font-size: 12px;
   }
 
   .diff-gutter,
@@ -2143,7 +2136,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   }
 
   .clause-row {
-    grid-template-columns: 52px minmax(0, 1fr);
+    grid-template-columns: 64px minmax(0, 1fr);
     gap: 10px;
   }
 }

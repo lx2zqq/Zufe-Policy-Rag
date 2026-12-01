@@ -357,11 +357,11 @@ function replaceNotice(notice: NoticeListItem): void {
         </label>
         <label class="form-field">
           <span>通知类型</span>
-          <select v-model="editForm.notice_type">
-            <option value="notice">{{ NOTICE_TYPE_LABELS.notice }}</option>
-            <option value="guide">{{ NOTICE_TYPE_LABELS.guide }}</option>
-            <option value="calendar">{{ NOTICE_TYPE_LABELS.calendar }}</option>
-          </select>
+          <el-select v-model="editForm.notice_type">
+            <el-option label="通知公告" value="notice" />
+            <el-option label="办事指南" value="guide" />
+            <el-option label="校历" value="calendar" />
+          </el-select>
         </label>
         <label class="form-field">
           <span>发布日期</span>
@@ -416,8 +416,9 @@ function replaceNotice(notice: NoticeListItem): void {
 .panel-heading > h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .list-toolbar {
@@ -448,7 +449,7 @@ function replaceNotice(notice: NoticeListItem): void {
   padding: 20px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .notice-list {
@@ -517,18 +518,18 @@ function replaceNotice(notice: NoticeListItem): void {
 }
 
 .notice-row h3 {
-  margin: 6px 0 0;
+  margin: 7px 0 0;
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.5;
 }
 
 .notice-excerpt {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   color: var(--ink-faint);
-  font-size: 11px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.72;
 }
 
 .notice-meta {
@@ -563,7 +564,7 @@ function replaceNotice(notice: NoticeListItem): void {
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -600,9 +601,9 @@ function replaceNotice(notice: NoticeListItem): void {
 
 .form-field > span {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.05em;
 }
 
 .form-field input,
@@ -614,8 +615,19 @@ function replaceNotice(notice: NoticeListItem): void {
   background: var(--surface-strong);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: 13px;
   outline: none;
+}
+
+.form-field :deep(.el-select) {
+  width: 100%;
+}
+
+.form-field :deep(.el-select__wrapper) {
+  min-height: 33px;
+  height: 33px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
 }
 
 .form-field input:focus,
@@ -628,7 +640,7 @@ function replaceNotice(notice: NoticeListItem): void {
   align-items: center;
   gap: 7px;
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -673,7 +685,7 @@ function replaceNotice(notice: NoticeListItem): void {
   color: var(--cinnabar);
   background: rgba(184, 59, 42, 0.04);
   border-left: 2px solid var(--cinnabar);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .dialog-footer {

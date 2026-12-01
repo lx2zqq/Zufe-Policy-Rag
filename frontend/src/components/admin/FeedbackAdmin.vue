@@ -285,8 +285,9 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 .panel-heading > h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .list-toolbar {
@@ -313,7 +314,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
   padding: 20px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .feedback-list {
@@ -389,19 +390,19 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 
 .block-label {
   display: block;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
   color: var(--ink-faint);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
 }
 
 .question-block p,
 .comment-block p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: 14px;
+  line-height: 1.75;
 }
 
 .note-row {
@@ -453,7 +454,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
 }
 

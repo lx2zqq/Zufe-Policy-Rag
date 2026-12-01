@@ -175,7 +175,8 @@ onBeforeUnmount(() => {
 
 .source-empty p {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .source-card {
@@ -259,7 +260,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(178, 58, 43, 0.1);
   border-radius: 5px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1.6;
@@ -271,7 +272,7 @@ onBeforeUnmount(() => {
   background: var(--surface-muted);
   border: 1px solid rgba(16, 24, 40, 0.04);
   border-radius: 5px;
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .source-type.is-policy {
@@ -300,7 +301,7 @@ onBeforeUnmount(() => {
 
 .source-head .status-tag {
   margin-left: auto;
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .source-card h3 {
@@ -319,7 +320,7 @@ onBeforeUnmount(() => {
   margin-top: 4px;
   color: var(--ink-faint);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -332,16 +333,16 @@ onBeforeUnmount(() => {
   margin: 4px 0 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .source-excerpt {
   display: -webkit-box;
-  margin: 9px 0 0;
+  margin: 10px 0 0;
   overflow: hidden;
   color: var(--ink-soft);
-  font-size: 12.5px;
+  font-size: 15px;
   line-height: 1.8;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 7;
@@ -356,8 +357,8 @@ onBeforeUnmount(() => {
   color: var(--indigo);
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.07);
-  border-radius: 7px;
-  font-size: 10.5px;
+  border-radius: 8px;
+  font-size: 13px;
   font-weight: 500;
   transition:
     color var(--dur-fast) var(--ease),

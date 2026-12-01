@@ -454,15 +454,14 @@ async function saveEdit(): Promise<void> {
             </label>
             <label class="form-field">
               <span>来源站点</span>
-              <select v-model="uploadForm.source_portal">
-                <option
+              <el-select v-model="uploadForm.source_portal">
+                <el-option
                   v-for="option in sourceOptions"
                   :key="option.value"
+                  :label="option.label"
                   :value="option.value"
-                >
-                  {{ option.label }}
-                </option>
-              </select>
+                />
+              </el-select>
             </label>
             <label class="form-field">
               <span>分类</span>
@@ -482,15 +481,14 @@ async function saveEdit(): Promise<void> {
             </label>
             <label class="form-field">
               <span>效力状态</span>
-              <select v-model="uploadForm.status">
-                <option
+              <el-select v-model="uploadForm.status" placeholder="自动判定">
+                <el-option
                   v-for="option in uploadStatusOptions"
                   :key="option.value"
+                  :label="option.label"
                   :value="option.value"
-                >
-                  {{ option.label }}
-                </option>
-              </select>
+                />
+              </el-select>
               <small class="form-hint">留空则自动判定</small>
             </label>
             <label class="form-field is-wide">
@@ -743,15 +741,14 @@ async function saveEdit(): Promise<void> {
         </label>
         <label class="form-field">
           <span>效力状态</span>
-          <select v-model="editForm.status">
-            <option
+          <el-select v-model="editForm.status">
+            <el-option
               v-for="option in editStatusOptions"
               :key="option.value"
+              :label="option.label"
               :value="option.value"
-            >
-              {{ option.label }}
-            </option>
-          </select>
+            />
+          </el-select>
         </label>
         <label class="form-field is-wide">
           <span>适用年级</span>
@@ -826,8 +823,9 @@ async function saveEdit(): Promise<void> {
 .panel-heading > h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .panel-body {
@@ -883,7 +881,7 @@ async function saveEdit(): Promise<void> {
 
 .file-copy strong {
   overflow: hidden;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -898,7 +896,7 @@ async function saveEdit(): Promise<void> {
 .file-action {
   flex: 0 0 auto;
   color: var(--indigo);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -923,13 +921,12 @@ async function saveEdit(): Promise<void> {
 
 .form-field > span {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.05em;
 }
 
-.form-field input,
-.form-field select {
+.form-field input {
   width: 100%;
   height: 33px;
   padding: 0 9px;
@@ -937,13 +934,23 @@ async function saveEdit(): Promise<void> {
   background: var(--surface-strong);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: 13px;
   outline: none;
 }
 
-.form-field input:focus,
-.form-field select:focus {
+.form-field input:focus {
   border-color: var(--indigo);
+}
+
+.form-field :deep(.el-select) {
+  width: 100%;
+}
+
+.form-field :deep(.el-select__wrapper) {
+  min-height: 33px;
+  height: 33px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
 }
 
 .form-field input::placeholder {
@@ -952,17 +959,17 @@ async function saveEdit(): Promise<void> {
 
 .form-hint {
   color: var(--ink-faint);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .form-error {
-  padding: 8px 10px;
+  padding: 9px 11px;
   margin: 12px 0 0;
   color: var(--cinnabar);
   background: rgba(184, 59, 42, 0.04);
   border-left: 2px solid var(--cinnabar);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .form-actions {
@@ -1000,10 +1007,10 @@ async function saveEdit(): Promise<void> {
 }
 
 .preview-empty p {
-  max-width: 330px;
-  margin: 6px auto 0;
+  max-width: 340px;
+  margin: 7px auto 0;
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.8;
 }
 
@@ -1029,9 +1036,9 @@ async function saveEdit(): Promise<void> {
 }
 
 .preview-head p {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   color: var(--ink-faint);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .preview-count {
@@ -1043,10 +1050,10 @@ async function saveEdit(): Promise<void> {
 
 .review-list,
 .warning-list {
-  padding-left: 15px;
-  margin: 9px 0 0;
-  font-size: 11px;
-  line-height: 1.7;
+  padding-left: 16px;
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.72;
 }
 
 .review-list {
@@ -1078,20 +1085,20 @@ async function saveEdit(): Promise<void> {
 .chunk-no {
   color: var(--ink-faint);
   font-family: var(--font-display);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .preview-chunk h4 {
-  margin: 0 0 2px;
+  margin: 0 0 3px;
   color: var(--ink-faint);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .preview-chunk p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.65;
+  font-size: 13px;
+  line-height: 1.72;
 }
 
 .preview-chunk small {
@@ -1129,7 +1136,7 @@ async function saveEdit(): Promise<void> {
   padding: 20px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .policy-table {
@@ -1146,7 +1153,7 @@ async function saveEdit(): Promise<void> {
   background: #f7f5f0;
   border-bottom: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 12px;
   letter-spacing: 0.04em;
 }
 
@@ -1188,7 +1195,7 @@ async function saveEdit(): Promise<void> {
 }
 
 .policy-title-row .status-tag {
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .policy-row-actions {
@@ -1203,7 +1210,7 @@ async function saveEdit(): Promise<void> {
   margin: 3px 0 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1214,7 +1221,7 @@ async function saveEdit(): Promise<void> {
   margin-top: 4px;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1246,7 +1253,7 @@ async function saveEdit(): Promise<void> {
   border: 1px solid transparent;
   border-radius: 7px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:

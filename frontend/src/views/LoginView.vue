@@ -383,7 +383,7 @@ async function submitRegister(): Promise<void> {
   margin: 0 0 12px;
   color: rgba(255, 255, 255, 0.58);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.18em;
 }
 
@@ -421,7 +421,7 @@ async function submitRegister(): Promise<void> {
   gap: 9px;
   align-items: center;
   color: rgba(255, 255, 255, 0.72);
-  font-size: 11.5px;
+  font-size: 13px;
 }
 
 .aside-points li::before {
@@ -502,7 +502,7 @@ async function submitRegister(): Promise<void> {
 
 .field > span {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -616,7 +616,7 @@ async function submitRegister(): Promise<void> {
 
   .aside-eyebrow {
     margin-bottom: 8px;
-    font-size: 9px;
+    font-size: 12px;
   }
 
   .aside-copy h1 {
@@ -624,7 +624,7 @@ async function submitRegister(): Promise<void> {
   }
 
   .aside-desc {
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.8;
   }
 

@@ -429,14 +429,16 @@ function stepCount(item: ProcessChecklistItem): number {
 .panel-heading h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .panel-heading p {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   color: var(--ink-faint);
-  font-size: 11.5px;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .panel-actions {
@@ -449,7 +451,7 @@ function stepCount(item: ProcessChecklistItem): number {
 .panel-kicker {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -464,7 +466,7 @@ function stepCount(item: ProcessChecklistItem): number {
   padding: 20px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .process-list {
@@ -504,26 +506,26 @@ function stepCount(item: ProcessChecklistItem): number {
 .process-title-row strong {
   color: var(--ink);
   font-family: var(--font-serif);
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 .process-category {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .process-title-row .status-tag {
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .process-meta {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   color: var(--ink-muted);
-  font-size: 11px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.72;
 }
 
 .source-chips {
@@ -543,7 +545,7 @@ function stepCount(item: ProcessChecklistItem): number {
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.07);
   border-radius: 5px;
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .source-chip.is-notice {
@@ -579,18 +581,18 @@ function stepCount(item: ProcessChecklistItem): number {
 
 .form-field > span {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.05em;
 }
 
 .form-error {
-  padding: 8px 10px;
+  padding: 9px 11px;
   margin: 12px 0 0;
   color: var(--cinnabar);
   background: rgba(184, 59, 42, 0.04);
   border-left: 2px solid var(--cinnabar);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .dialog-footer {

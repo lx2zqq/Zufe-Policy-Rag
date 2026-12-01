@@ -3,16 +3,12 @@
    Phase 5.6 视觉精修：三层表面、统一缓动与 Element Plus 彻底覆写。
    ============================================================ */
 
-/* 本地字体优先：有 Noto 用 Noto，无 Noto 则落到系统宋体/雅黑/等宽字体。
-   避免外链字体偶发失败造成首屏抖动与控制台报错。 */
+/* 仅接受高质量衬线字体；缺失时直接平滑落到清晰黑体，避免落入中易宋体。 */
 @font-face {
   font-family: 'Noto Serif SC';
   src:
     local('Noto Serif SC'),
-    local('Source Han Serif SC'),
-    local('Songti SC'),
-    local('STSong'),
-    local('SimSun');
+    local('Source Han Serif SC');
   font-style: normal;
   font-weight: 400 700;
   font-display: swap;
@@ -91,8 +87,8 @@
     0 24px 60px -24px rgba(30, 58, 95, 0.28);
 
   /* 字体 */
-  --font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong',
-    'SimSun', Georgia, serif;
+  --font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'PingFang SC',
+    'Microsoft YaHei', Georgia, serif;
   --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei',
     -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', 'SFMono-Regular', 'Cascadia Code', Consolas,
@@ -185,7 +181,7 @@ body {
   background-attachment: fixed;
   font-family: var(--font-sans);
   font-size: 15px;
-  line-height: 1.75;
+  line-height: 1.8;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -277,15 +273,16 @@ a {
 .panel-heading h3 {
   margin: 0;
   font-family: var(--font-serif);
-  font-size: 15px;
+  font-size: 20px;
   font-weight: 600;
+  line-height: 1.4;
   letter-spacing: 0.01em;
 }
 
 .panel-kicker {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
@@ -300,7 +297,7 @@ a {
   background: var(--surface-muted);
   border: 1px solid rgba(16, 24, 40, 0.06);
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.6;
   white-space: nowrap;
@@ -384,7 +381,8 @@ a {
 .empty p {
   margin: 0;
   color: var(--ink-faint);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .skeleton-line {
@@ -420,6 +418,7 @@ a {
   --el-button-font-weight: 500;
   padding: 8px 15px;
   border-radius: 10px;
+  font-size: 13px;
   font-weight: 500;
   letter-spacing: 0;
   transition:
@@ -516,8 +515,14 @@ a {
 }
 
 .el-input__inner,
-.el-textarea__inner {
+.el-textarea__inner,
+.el-select__selected-item {
   color: var(--ink);
+  font-size: 13px;
+}
+
+.el-button--small {
+  font-size: 13px;
 }
 
 .el-input__inner::placeholder,
@@ -552,7 +557,7 @@ a {
 .el-textarea .el-input__count {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .el-alert {
@@ -692,7 +697,7 @@ a {
   background: var(--surface-muted);
   border: 1px solid rgba(16, 24, 40, 0.06);
   border-radius: 6px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.6;
 }

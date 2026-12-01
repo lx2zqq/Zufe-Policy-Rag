@@ -316,13 +316,13 @@ function alignClass(align?: TableAlign): string {
 .rich-answer {
   color: #263244;
   font-size: 15px;
-  line-height: 1.82;
+  line-height: 1.8;
   overflow-wrap: anywhere;
   font-feature-settings: 'kern' 1;
 }
 
 .rich-answer p {
-  margin: 0 0 15px;
+  margin: 0 0 16px;
 }
 
 .rich-answer p:last-child {
@@ -335,10 +335,10 @@ function alignClass(align?: TableAlign): string {
 }
 
 .rich-answer h4 {
-  margin: 26px 0 10px;
+  margin: 28px 0 11px;
   color: var(--ink);
   font-family: var(--font-serif);
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 600;
   line-height: 1.55;
   letter-spacing: 0.01em;
@@ -346,7 +346,7 @@ function alignClass(align?: TableAlign): string {
 
 .rich-answer h4.level-1,
 .rich-answer h4.level-2 {
-  font-size: 18px;
+  font-size: 20px;
 }
 
 .rich-answer h4:first-child {
@@ -355,13 +355,14 @@ function alignClass(align?: TableAlign): string {
 
 .rich-answer ol,
 .rich-answer ul {
-  padding-left: 1.4em;
-  margin: 0 0 15px;
+  padding-left: 1.45em;
+  margin: 0 0 16px;
 }
 
 .rich-answer li {
-  padding-left: 3px;
-  margin-bottom: 7px;
+  padding-left: 4px;
+  margin-bottom: 8px;
+  line-height: 1.8;
 }
 
 .rich-answer li::marker {
@@ -377,13 +378,14 @@ function alignClass(align?: TableAlign): string {
 }
 
 .rich-answer blockquote {
-  padding: 12px 16px;
-  margin: 16px 0;
+  padding: 14px 17px;
+  margin: 18px 0;
   color: var(--ink-soft);
   background: linear-gradient(180deg, #faf8f2, #f7f4ed);
   border: 1px solid rgba(30, 58, 95, 0.1);
-  border-radius: 10px;
-  font-size: 14.5px;
+  border-radius: 12px;
+  font-size: 15px;
+  line-height: 1.8;
 }
 
 .rich-answer blockquote p {
@@ -399,11 +401,11 @@ function alignClass(align?: TableAlign): string {
 
 .table-scroll {
   max-width: 100%;
-  margin: 16px 0 18px;
+  margin: 18px 0 20px;
   overflow-x: auto;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 14px;
   box-shadow:
     0 1px 2px rgba(15, 23, 42, 0.03),
     0 8px 20px -22px rgba(30, 58, 95, 0.28);
@@ -414,13 +416,13 @@ function alignClass(align?: TableAlign): string {
   width: max-content;
   min-width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
-  line-height: 1.66;
+  font-size: 14px;
+  line-height: 1.7;
 }
 
 .rich-answer th,
 .rich-answer td {
-  padding: 9px 12px;
+  padding: 10px 13px;
   text-align: left;
   vertical-align: top;
   border: 1px solid rgba(16, 24, 40, 0.07);
@@ -430,7 +432,7 @@ function alignClass(align?: TableAlign): string {
   color: var(--ink-soft);
   background: #f5f2eb;
   font-family: var(--font-serif);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -460,11 +462,11 @@ function alignClass(align?: TableAlign): string {
 
 .code-block {
   position: relative;
-  margin: 16px 0 18px;
+  margin: 18px 0 20px;
   overflow: hidden;
   background: linear-gradient(160deg, #1d2a39, #152230);
   border: 1px solid rgba(16, 24, 40, 0.18);
-  border-radius: 10px;
+  border-radius: 14px;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
     0 10px 24px -22px rgba(15, 23, 42, 0.7);
@@ -475,7 +477,7 @@ function alignClass(align?: TableAlign): string {
   padding: 7px 14px 0;
   color: rgba(214, 178, 122, 0.82);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 12px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -490,8 +492,8 @@ function alignClass(align?: TableAlign): string {
 .code-block code {
   color: #e7edf5;
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.72;
+  font-size: 13px;
+  line-height: 1.75;
   white-space: pre;
 }
 </style>
