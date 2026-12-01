@@ -78,42 +78,63 @@ function tokenize(text: string): InlineToken[] {
   padding: 1px 5px;
   color: var(--ink-soft);
   background: var(--surface-muted);
-  border-radius: 4px;
-  font-family: 'JetBrains Mono', Consolas, monospace;
-  font-size: 0.88em;
+  border: 1px solid rgba(16, 24, 40, 0.05);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.86em;
 }
 
 .cite-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 17px;
+  min-width: 18px;
   height: 17px;
   padding: 0 4px;
   margin: 0 1px;
   color: var(--cinnabar);
   background: var(--cinnabar-faint);
-  border: 0;
-  border-radius: 4px;
-  font-family: Georgia, serif;
-  font-size: 10px;
+  border: 1px solid rgba(178, 58, 43, 0.14);
+  border-radius: 5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1;
-  vertical-align: 1px;
+  vertical-align: 2px;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 
 .cite-badge:hover {
   color: #fff;
   background: var(--cinnabar);
+  border-color: var(--cinnabar);
+  box-shadow: 0 3px 8px -3px rgba(178, 58, 43, 0.55);
+  transform: translateY(-1px) scale(1.08);
+}
+
+.cite-badge:active {
+  transform: translateY(0) scale(0.98);
 }
 
 .cite-badge.is-unknown {
   color: var(--ink-muted);
   background: var(--surface-muted);
+  border-color: transparent;
+  box-shadow: none;
   cursor: help;
+}
+
+.cite-badge.is-unknown:hover {
+  color: var(--ink-muted);
+  background: var(--surface-muted);
+  transform: none;
 }
 </style>

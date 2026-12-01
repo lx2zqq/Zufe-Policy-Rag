@@ -40,12 +40,23 @@ const factItems = computed(() => {
     return []
   }
   return [
-    { label: '申请材料', value: item.steps.materials },
-    { label: '办理地点', value: item.steps.location },
-    { label: '办理时限', value: item.steps.deadline },
-    { label: '依据条款', value: item.steps.basis_clauses },
+    { label: '申请材料', value: item.steps.materials, icon: 'materials' },
+    { label: '办理地点', value: item.steps.location, icon: 'location' },
+    { label: '办理时限', value: item.steps.deadline, icon: 'deadline' },
+    { label: '依据条款', value: item.steps.basis_clauses, icon: 'basis' },
   ]
 })
+
+const categoryPalette = ['#1e3a5f', '#b23a2b', '#2f7d5b', '#9a6a3a']
+
+function categoryColor(category?: string | null): string {
+  const key = category ?? '未分类'
+  let hash = 0
+  for (const char of key) {
+    hash = (hash * 31 + char.charCodeAt(0)) >>> 0
+  }
+  return categoryPalette[hash % categoryPalette.length]
+}
 
 const missingFactCount = computed(
   () => factItems.value.filter((fact) => isMissingField(fact.value)).length,
@@ -146,8 +157,27 @@ function categoryCount(category: string): number {
             type="button"
             class="process-item"
             :class="{ active: item.id === activeId }"
+            :style="{ '--category-color': categoryColor(item.category) }"
             @click="selectProcess(item)"
           >
+            <span class="item-mark" aria-hidden="true">
+              <svg viewBox="0 0 20 20">
+                <path
+                  d="M6 3.5h5.2L14.5 7v9.5H6V3.5Z"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linejoin="round"
+                  stroke-width="1.3"
+                />
+                <path
+                  d="M11 3.7V7h3.2M8.2 10h4.2M8.2 12.6h4.2"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-width="1.2"
+                />
+              </svg>
+            </span>
             <span class="item-main">
               <strong>{{ item.process_name }}</strong>
               <small>{{ item.category ?? '未分类' }}</small>
@@ -156,7 +186,12 @@ function categoryCount(category: string): number {
         </div>
       </aside>
 
-      <section v-if="activeProcess" ref="detailRef" class="process-detail surface">
+      <section
+        v-if="activeProcess"
+        ref="detailRef"
+        class="process-detail surface"
+        :style="{ '--category-color': categoryColor(activeProcess.category) }"
+      >
         <header class="detail-head">
           <div>
             <span class="detail-category">{{ activeProcess.category ?? '未分类' }}</span>
@@ -194,7 +229,57 @@ function categoryCount(category: string): number {
               class="fact-card"
               :class="{ 'is-missing': isMissingField(fact.value) }"
             >
-              <span>{{ fact.label }}</span>
+              <span class="fact-label">
+                <span class="fact-icon" aria-hidden="true">
+                  <svg v-if="fact.icon === 'materials'" viewBox="0 0 20 20">
+                    <path
+                      d="M6 3.5h5.2L14.5 7v9.5H6V3.5Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linejoin="round"
+                      stroke-width="1.3"
+                    />
+                    <path
+                      d="M11 3.7V7h3.2M8.2 10h4.2M8.2 12.6h4.2"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.2"
+                    />
+                  </svg>
+                  <svg v-else-if="fact.icon === 'location'" viewBox="0 0 20 20">
+                    <path
+                      d="M10 16.5s4.2-4.2 4.2-7.3a4.2 4.2 0 1 0-8.4 0C5.8 12.3 10 16.5 10 16.5Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linejoin="round"
+                      stroke-width="1.3"
+                    />
+                    <circle cx="10" cy="9" r="1.4" fill="none" stroke="currentColor" stroke-width="1.2" />
+                  </svg>
+                  <svg v-else-if="fact.icon === 'deadline'" viewBox="0 0 20 20">
+                    <circle cx="10" cy="10" r="6.2" fill="none" stroke="currentColor" stroke-width="1.3" />
+                    <path
+                      d="M10 6.6V10l2.4 1.4"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.3"
+                    />
+                  </svg>
+                  <svg v-else viewBox="0 0 20 20">
+                    <path
+                      d="M4.2 5.4c1.9-.9 3.9-.9 5.8 0 1.9-.9 3.9-.9 5.8 0v9.2c-1.9-.9-3.9-.9-5.8 0-1.9-.9-3.9-.9-5.8 0V5.4Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linejoin="round"
+                      stroke-width="1.3"
+                    />
+                    <path d="M10 5.4v9.2" stroke="currentColor" stroke-width="1.1" opacity="0.7" />
+                  </svg>
+                </span>
+                {{ fact.label }}
+              </span>
               <strong>{{ fact.value }}</strong>
             </article>
           </div>
@@ -224,10 +309,10 @@ function categoryCount(category: string): number {
 .filter-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .category-pills {
@@ -235,15 +320,18 @@ function categoryCount(category: string): number {
   flex-wrap: wrap;
   gap: 2px;
   padding: 3px;
-  background: rgba(15, 23, 42, 0.045);
+  background: rgba(16, 24, 40, 0.045);
   border-radius: 999px;
+  box-shadow:
+    inset 0 1px 2px rgba(16, 24, 40, 0.06),
+    inset 0 0 0 1px rgba(16, 24, 40, 0.03);
 }
 
 .category-pills button {
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  padding: 5px 11px;
+  padding: 5px 12px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
@@ -251,9 +339,9 @@ function categoryCount(category: string): number {
   font-size: 12px;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease,
-    box-shadow 0.18s ease;
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .category-pills button:hover {
@@ -263,18 +351,25 @@ function categoryCount(category: string): number {
 .category-pills button.active {
   color: var(--ink);
   background: var(--surface);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 9px -5px rgba(30, 58, 95, 0.24);
   font-weight: 500;
 }
 
 .category-pills button span {
   color: var(--ink-muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
 }
 
 .filter-count {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .loading-panel {
@@ -293,8 +388,8 @@ function categoryCount(category: string): number {
 
 .process-layout {
   display: grid;
-  grid-template-columns: minmax(240px, 0.68fr) minmax(0, 1.32fr);
-  gap: 12px;
+  grid-template-columns: minmax(250px, 0.68fr) minmax(0, 1.32fr);
+  gap: 14px;
   align-items: start;
 }
 
@@ -307,10 +402,26 @@ function categoryCount(category: string): number {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
+  padding: 13px 18px;
   color: var(--ink-faint);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
   border-bottom: 1px solid var(--line);
   font-size: 11px;
+}
+
+.list-head span:first-child {
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.list-head span:last-child {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .list-body {
@@ -321,24 +432,48 @@ function categoryCount(category: string): number {
 
 .process-item {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
   width: 100%;
   padding: 10px 11px;
   text-align: left;
   background: transparent;
-  border: 0;
-  border-radius: 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   cursor: pointer;
-  transition: background-color 0.18s ease;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .process-item:hover {
-  background: var(--surface-muted);
+  background: var(--surface-hover);
+  border-color: rgba(16, 24, 40, 0.04);
 }
 
 .process-item.active {
   background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.16);
+  border-color: color-mix(in srgb, var(--category-color, var(--indigo)) 26%, white);
+}
+
+.item-mark {
+  display: grid;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  color: var(--category-color, var(--indigo));
+  background: var(--surface-muted);
+  background: color-mix(in srgb, var(--category-color, var(--indigo)) 8%, white);
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 8px;
+  place-items: center;
+}
+
+.item-mark svg {
+  width: 15px;
+  height: 15px;
 }
 
 .item-main {
@@ -351,17 +486,21 @@ function categoryCount(category: string): number {
 
 .item-main strong {
   color: var(--ink-soft);
+  font-family: var(--font-serif);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
 .process-item.active .item-main strong {
-  color: var(--indigo);
+  color: var(--ink);
 }
 
 .item-main small {
   color: var(--ink-muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
 }
 
 .detail-head {
@@ -369,43 +508,76 @@ function categoryCount(category: string): number {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 20px 22px 16px;
+  padding: 24px 24px 17px;
+  background: linear-gradient(180deg, #fff, #fdfcf9);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--category-color, var(--indigo)) 4%, white),
+    #fff 78%
+  );
   border-bottom: 1px solid var(--line);
 }
 
 .detail-category {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--ink-muted);
-  font-size: 11px;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 5px;
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.detail-category::before {
+  width: 5px;
+  height: 5px;
+  content: '';
+  background: var(--category-color, var(--indigo));
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.06);
 }
 
 .detail-head h2 {
   margin: 0;
   color: var(--ink);
-  font-size: 22px;
+  font-family: var(--font-serif);
+  font-size: 24px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  line-height: 1.45;
+  letter-spacing: 0.005em;
 }
 
 .detail-body {
-  padding: 20px 22px 24px;
+  padding: 22px 24px 26px;
 }
 
-.step-section h3,
-.reader-section h3 {
-  margin: 0 0 10px;
-  color: var(--ink-faint);
-  font-size: 12px;
-  font-weight: 500;
+.step-section h3 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 14px;
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.step-section h3::after {
+  flex: 1;
+  height: 1px;
+  content: '';
+  background: var(--line);
 }
 
 .missing-line {
-  padding: 13px 14px;
+  padding: 13px 15px;
   margin: 0;
   color: var(--ink-muted);
   background: var(--surface-muted);
-  border-radius: 9px;
+  border: 1px dashed rgba(16, 24, 40, 0.1);
+  border-radius: 10px;
   font-size: 12px;
 }
 
@@ -416,68 +588,116 @@ function categoryCount(category: string): number {
 }
 
 .step-list li {
-  display: flex;
-  gap: 11px;
-  align-items: flex-start;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--line);
+  position: relative;
+  padding: 0 0 20px 42px;
 }
 
 .step-list li:last-child {
-  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.step-list li::before {
+  position: absolute;
+  top: 32px;
+  bottom: 6px;
+  left: 13px;
+  width: 1px;
+  content: '';
+  background: linear-gradient(180deg, rgba(30, 58, 95, 0.18), rgba(30, 58, 95, 0.04));
+}
+
+.step-list li:last-child::before {
+  display: none;
 }
 
 .step-number {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: grid;
-  flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
+  width: 27px;
+  height: 27px;
   color: var(--indigo);
-  background: var(--indigo-soft);
+  background: var(--surface);
+  border: 1px solid rgba(30, 58, 95, 0.16);
   border-radius: 50%;
-  font-size: 10px;
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 2px 6px -4px rgba(30, 58, 95, 0.35);
+  font-family: var(--font-serif);
+  font-size: 12px;
   font-weight: 600;
   place-items: center;
 }
 
 .step-list p {
-  margin: 1px 0 0;
+  margin: 2px 0 0;
   color: var(--ink-soft);
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 13.5px;
+  line-height: 1.8;
 }
 
 .fact-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 22px;
+  gap: 10px;
+  margin-top: 26px;
 }
 
 .fact-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px 13px;
-  background: var(--surface-muted);
-  border-radius: 9px;
+  gap: 6px;
+  padding: 13px 14px;
+  background: linear-gradient(180deg, #fff, #fdfcf9);
+  border: 1px solid rgba(16, 24, 40, 0.06);
+  border-radius: 11px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 6px 16px -18px rgba(30, 58, 95, 0.28);
 }
 
-.fact-card > span {
+.fact-label {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
   color: var(--ink-faint);
-  font-size: 10px;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.fact-icon {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.05);
+  border-radius: 7px;
+  place-items: center;
+}
+
+.fact-icon svg {
+  width: 13px;
+  height: 13px;
 }
 
 .fact-card strong {
   color: var(--ink-soft);
   font-size: 13px;
   font-weight: 500;
-  line-height: 1.6;
+  line-height: 1.68;
 }
 
 .fact-card.is-missing {
-  background: var(--bg);
-  border: 1px dashed var(--line);
+  background: #fcfbf8;
+  border-style: dashed;
+  box-shadow: none;
+}
+
+.fact-card.is-missing .fact-icon {
+  color: var(--ink-muted);
+  background: var(--surface-muted);
 }
 
 .fact-card.is-missing strong {
@@ -491,11 +711,13 @@ function categoryCount(category: string): number {
   gap: 6px 14px;
   align-items: center;
   justify-content: space-between;
-  padding-top: 14px;
-  margin-top: 20px;
+  padding-top: 16px;
+  margin-top: 24px;
   color: var(--ink-muted);
   border-top: 1px solid var(--line);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .source-list {
@@ -505,9 +727,11 @@ function categoryCount(category: string): number {
 }
 
 .source-list span {
-  padding: 1px 6px;
+  padding: 2px 7px;
   background: var(--surface-muted);
-  border-radius: 4px;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 5px;
+  font-size: 9.5px;
 }
 
 @media (max-width: 860px) {
@@ -521,25 +745,56 @@ function categoryCount(category: string): number {
 }
 
 @media (max-width: 620px) {
+  .filter-bar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+
   .category-pills {
+    flex-wrap: nowrap;
+    width: 100%;
     max-width: 100%;
     overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .category-pills::-webkit-scrollbar {
+    display: none;
   }
 
   .category-pills button {
     flex: 0 0 auto;
   }
 
+  .filter-count {
+    align-self: flex-end;
+  }
+
   .detail-head {
-    padding: 16px 16px 13px;
+    padding: 20px 16px 14px;
   }
 
   .detail-head h2 {
-    font-size: 19px;
+    font-size: 20px;
   }
 
   .detail-body {
-    padding: 16px;
+    padding: 18px 16px 22px;
+  }
+
+  .step-list li {
+    padding-left: 38px;
+  }
+
+  .step-list li::before {
+    left: 12px;
+  }
+
+  .step-number {
+    width: 25px;
+    height: 25px;
+    font-size: 11px;
   }
 
   .fact-grid {

@@ -294,8 +294,8 @@ async function submit(): Promise<void> {
   border-left: 2px solid var(--line-strong);
   cursor: pointer;
   transition:
-    border-color 0.18s ease,
-    background-color 0.18s ease;
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .relation-type:hover {

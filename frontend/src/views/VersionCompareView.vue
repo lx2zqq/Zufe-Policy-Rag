@@ -386,27 +386,37 @@ function similarityLabel(item?: ClauseDiffItem): string {
         </div>
 
         <div v-else class="policy-list">
-          <article v-for="policy in result.items" :key="policy.id" class="policy-row">
+          <article
+            v-for="policy in result.items"
+            :key="policy.id"
+            class="policy-row"
+          >
             <div class="policy-main">
-              <div class="policy-title-row">
+              <div class="policy-eyebrow">
+                <span class="policy-number">{{ policy.doc_number ?? '未标注文号' }}</span>
                 <span class="status-tag" :class="statusToneClass(policy.status)">
                   {{ POLICY_STATUS_LABELS[policy.status] }}
                 </span>
-                <button type="button" class="policy-title" @click="openDetail(policy.id)">
-                  {{ policy.title }}
-                </button>
               </div>
-              <p class="policy-number">{{ policy.doc_number ?? '未标注文号' }}</p>
+              <button type="button" class="policy-title" @click="openDetail(policy.id)">
+                {{ policy.title }}
+              </button>
               <p class="policy-meta">
-                {{ SOURCE_PORTAL_LABELS[policy.source_portal] }}
-                <template v-if="policy.category"> · {{ policy.category }}</template>
-                · {{ formatDate(policy.issue_date) }}
+                <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] }}</span>
+                <span v-if="policy.category">{{ policy.category }}</span>
+                <span>{{ formatDate(policy.issue_date) }}</span>
               </p>
             </div>
             <div class="policy-actions">
-              <button type="button" title="设为旧版" @click="setAsOld(policy)">旧</button>
-              <button type="button" title="设为新版" @click="setAsNew(policy)">新</button>
-              <button type="button" title="查看条款" @click="openDetail(policy.id)">阅</button>
+              <button type="button" title="设为旧版" aria-label="设为旧版" @click="setAsOld(policy)">
+                旧
+              </button>
+              <button type="button" title="设为新版" aria-label="设为新版" @click="setAsNew(policy)">
+                新
+              </button>
+              <button type="button" title="查看条款" aria-label="查看条款" @click="openDetail(policy.id)">
+                阅
+              </button>
             </div>
           </article>
         </div>
@@ -473,23 +483,32 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
             <article v-else class="reader">
               <header class="reader-head">
-                <div class="reader-title-row">
+                <div class="reader-eyebrow">
+                  <span class="reader-doc">{{ detail.document.doc_number ?? '未标注文号' }}</span>
                   <span class="status-tag" :class="statusToneClass(detail.document.status)">
                     {{ POLICY_STATUS_LABELS[detail.document.status] }}
                   </span>
-                  <h2>{{ detail.document.title }}</h2>
-                </div>
-                <p class="reader-number">
-                  {{ detail.document.doc_number ?? '未标注文号' }}
                   <a
                     v-if="detail.document.source_url"
+                    class="reader-source-link"
                     :href="detail.document.source_url"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    原文 ↗
+                    <span>官方原文</span>
+                    <svg viewBox="0 0 12 12" aria-hidden="true">
+                      <path
+                        d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        stroke-width="1.1"
+                      />
+                    </svg>
                   </a>
-                </p>
+                </div>
+                <h2>{{ detail.document.title }}</h2>
                 <div class="reader-meta">
                   <span>{{ SOURCE_PORTAL_LABELS[detail.document.source_portal] }}</span>
                   <span v-if="detail.document.category">{{ detail.document.category }}</span>
@@ -598,12 +617,12 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
             <div v-else class="diff">
               <div class="diff-summary">
-                <article>
+                <article class="is-old">
                   <span>旧版 · {{ comparison.old_clause_count }} 条</span>
                   <strong>{{ comparison.old_document.title }}</strong>
                   <small>{{ comparison.old_document.doc_number ?? '未标注文号' }}</small>
                 </article>
-                <article>
+                <article class="is-new">
                   <span>新版 · {{ comparison.new_clause_count }} 条</span>
                   <strong>{{ comparison.new_document.title }}</strong>
                   <small>{{ comparison.new_document.doc_number ?? '未标注文号' }}</small>
@@ -638,10 +657,11 @@ function similarityLabel(item?: ClauseDiffItem): string {
                 >
                   <div class="diff-side is-old" :class="{ 'is-empty': !row.oldItem }">
                     <template v-if="row.oldItem">
-                      <span class="clause-label">
+                      <span class="diff-side-label">旧版</span>
+                      <span class="diff-gutter">
                         {{ row.oldItem.clause_number ?? '未编号' }}
                       </span>
-                      <p>{{ row.oldItem.old_content ?? '—' }}</p>
+                      <p class="diff-content">{{ row.oldItem.old_content ?? '—' }}</p>
                     </template>
                     <span v-else class="empty-side">—</span>
                   </div>
@@ -653,10 +673,11 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
                   <div class="diff-side is-new" :class="{ 'is-empty': !row.newItem }">
                     <template v-if="row.newItem">
-                      <span class="clause-label">
+                      <span class="diff-side-label">新版</span>
+                      <span class="diff-gutter">
                         {{ row.newItem.clause_number ?? '未编号' }}
                       </span>
-                      <p>{{ row.newItem.new_content ?? '—' }}</p>
+                      <p class="diff-content">{{ row.newItem.new_content ?? '—' }}</p>
                     </template>
                     <span v-else class="empty-side">—</span>
                   </div>
@@ -684,19 +705,30 @@ function similarityLabel(item?: ClauseDiffItem): string {
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  padding: 0 0 12px;
+  padding: 0 0 14px;
 }
 
 .search-box {
   display: flex;
   gap: 7px;
   align-items: center;
-  width: 210px;
-  height: 34px;
-  padding: 0 11px;
+  width: 220px;
+  height: 36px;
+  padding: 0 12px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 11px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.search-box:focus-within {
+  border-color: rgba(30, 58, 95, 0.3);
+  box-shadow:
+    0 0 0 3px rgba(30, 58, 95, 0.07),
+    0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
 .search-box svg {
@@ -724,12 +756,15 @@ function similarityLabel(item?: ClauseDiffItem): string {
   display: flex;
   gap: 2px;
   padding: 3px;
-  background: rgba(15, 23, 42, 0.045);
+  background: rgba(16, 24, 40, 0.045);
   border-radius: 999px;
+  box-shadow:
+    inset 0 1px 2px rgba(16, 24, 40, 0.06),
+    inset 0 0 0 1px rgba(16, 24, 40, 0.03);
 }
 
 .status-pills button {
-  padding: 5px 11px;
+  padding: 5px 12px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
@@ -737,9 +772,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
   font-size: 12px;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease,
-    box-shadow 0.18s ease;
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .status-pills button:hover {
@@ -749,7 +784,10 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .status-pills button.active {
   color: var(--ink);
   background: var(--surface);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 9px -5px rgba(30, 58, 95, 0.24);
   font-weight: 500;
 }
 
@@ -760,21 +798,29 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .toolbar-select select {
-  height: 34px;
-  padding: 0 28px 0 11px;
+  height: 36px;
+  padding: 0 30px 0 12px;
   color: var(--ink-soft);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 11px;
   outline: none;
   font-size: 12px;
   cursor: pointer;
   appearance: none;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.toolbar-select select:focus-visible {
+  border-color: rgba(30, 58, 95, 0.3);
+  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.07);
 }
 
 .toolbar-select svg {
   position: absolute;
-  right: 10px;
+  right: 11px;
   width: 10px;
   height: 10px;
   color: var(--ink-muted);
@@ -789,6 +835,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
   border-radius: 7px;
   font-size: 12px;
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .reset-button:hover {
@@ -799,26 +848,33 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .toolbar-count {
   margin-left: auto;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .compare-entry {
   display: inline-flex;
   gap: 6px;
   align-items: center;
-  padding: 7px 12px;
+  padding: 8px 13px;
   color: var(--indigo);
-  background: var(--indigo-soft);
-  border: 0;
+  background: linear-gradient(180deg, #f4f7fa, var(--indigo-faint));
+  border: 1px solid rgba(30, 58, 95, 0.08);
   border-radius: 10px;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.18s ease;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 
 .compare-entry:hover {
-  background: #dfe7f0;
+  background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.14);
+  box-shadow: 0 4px 10px -8px rgba(30, 58, 95, 0.35);
 }
 
 .compare-entry svg {
@@ -829,8 +885,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .catalog-layout {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(300px, 0.78fr) minmax(0, 1.22fr);
-  gap: 12px;
+  grid-template-columns: minmax(300px, 0.8fr) minmax(0, 1.2fr);
+  gap: 14px;
   min-height: 0;
 }
 
@@ -847,17 +903,33 @@ function similarityLabel(item?: ClauseDiffItem): string {
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
+  padding: 13px 18px;
   color: var(--ink-faint);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
   border-bottom: 1px solid var(--line);
   font-size: 11px;
+}
+
+.panel-head span:first-child {
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.panel-head span:last-child {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .list-loading {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 22px 16px;
+  padding: 22px 18px;
 }
 
 .loading-row {
@@ -871,7 +943,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .list-error {
-  padding: 24px 16px;
+  padding: 24px 18px;
   margin: 0;
   color: var(--cinnabar);
   font-size: 12px;
@@ -880,6 +952,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .policy-list {
   flex: 1;
   min-height: 0;
+  padding: 6px;
   overflow-y: auto;
 }
 
@@ -888,108 +961,142 @@ function similarityLabel(item?: ClauseDiffItem): string {
   gap: 10px;
   align-items: flex-start;
   justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
-  transition: background-color 0.18s ease;
+  padding: 12px 12px 12px 14px;
+  border-radius: 11px;
+  transition:
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
-.policy-row:last-child {
-  border-bottom: 0;
-}
-
-.policy-row:hover {
-  background: var(--surface-muted);
+.policy-row:hover,
+.policy-row:focus-within {
+  background: #fbfaf6;
+  box-shadow:
+    inset 0 0 0 1px rgba(16, 24, 40, 0.04),
+    0 6px 16px -16px rgba(30, 58, 95, 0.3);
 }
 
 .policy-main {
   min-width: 0;
 }
 
-.policy-title-row {
+.policy-eyebrow {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
-  align-items: baseline;
+  align-items: center;
+  margin-bottom: 5px;
+}
+
+.policy-number {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
 }
 
 .policy-title {
+  display: block;
   padding: 0;
   color: var(--ink);
-  font-size: 13px;
-  font-weight: 500;
+  font-family: var(--font-serif);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.52;
   text-align: left;
   background: transparent;
   border: 0;
   cursor: pointer;
+  transition: color var(--dur-fast) var(--ease);
 }
 
 .policy-title:hover {
   color: var(--indigo);
 }
 
-.policy-number {
-  margin: 3px 0 0;
-  color: var(--ink-faint);
-  font-size: 11px;
+.policy-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 0;
+  margin: 5px 0 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
-.policy-meta {
-  margin: 2px 0 0;
-  color: var(--ink-muted);
-  font-size: 10px;
+.policy-meta span + span::before {
+  margin: 0 8px;
+  content: '·';
 }
 
 .policy-actions {
   display: flex;
   flex: 0 0 auto;
-  gap: 2px;
+  gap: 3px;
+  padding-top: 1px;
   opacity: 0;
-  transition: opacity 0.18s ease;
+  transform: translateX(4px);
+  transition:
+    opacity var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 
 .policy-row:hover .policy-actions,
 .policy-row:focus-within .policy-actions {
   opacity: 1;
+  transform: translateX(0);
 }
 
 .policy-actions button {
-  width: 24px;
-  height: 24px;
+  width: 25px;
+  height: 25px;
   padding: 0;
   color: var(--ink-faint);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
   font-size: 10px;
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .policy-actions button:hover {
   color: var(--indigo);
   background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.16);
 }
 
 .pager {
   display: flex;
   flex: 0 0 auto;
   flex-wrap: wrap;
-  gap: 2px;
+  gap: 3px;
   align-items: center;
   justify-content: center;
-  padding: 9px;
+  padding: 10px;
   border-top: 1px solid var(--line);
 }
 
 .pager button {
-  min-width: 24px;
-  height: 24px;
-  padding: 0 6px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 6px;
-  font-size: 11px;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .pager button:hover:not(:disabled) {
@@ -999,7 +1106,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
 .pager button.active {
   color: #fff;
-  background: var(--indigo);
+  background: linear-gradient(160deg, #31577f, var(--indigo-deep));
+  box-shadow: 0 4px 10px -6px rgba(30, 58, 95, 0.45);
 }
 
 .pager button:disabled {
@@ -1012,23 +1120,32 @@ function similarityLabel(item?: ClauseDiffItem): string {
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 14px;
+  padding: 9px 14px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
   border-bottom: 1px solid var(--line);
 }
 
 .workspace-tabs {
   display: flex;
   gap: 2px;
+  padding: 2px;
+  background: rgba(16, 24, 40, 0.045);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.06);
 }
 
 .workspace-tabs button {
-  padding: 4px 10px;
+  padding: 4px 12px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 7px;
-  font-size: 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
   cursor: pointer;
+  transition:
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .workspace-tabs button:hover {
@@ -1036,14 +1153,20 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .workspace-tabs button.active {
-  color: var(--indigo);
-  background: var(--indigo-soft);
-  font-weight: 500;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  font-weight: 600;
 }
 
 .workspace-note {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .workspace-body {
@@ -1056,7 +1179,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 26px;
+  padding: 28px;
 }
 
 .reader-loading .medium {
@@ -1080,70 +1203,117 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .reader {
-  max-width: 780px;
-  padding: 22px 26px 34px;
+  max-width: 820px;
+  padding: 28px 30px 38px;
   margin: 0 auto;
 }
 
 .reader-head {
-  padding-bottom: 14px;
+  padding-bottom: 18px;
   border-bottom: 1px solid var(--line);
 }
 
-.reader-title-row {
+.reader-eyebrow {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  align-items: baseline;
+  align-items: center;
+  margin-bottom: 9px;
 }
 
-.reader-title-row h2 {
+.reader-doc {
+  padding: 2px 7px;
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border: 1px solid rgba(16, 24, 40, 0.05);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.reader-source-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 7px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 500;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.reader-source-link svg {
+  width: 9px;
+  height: 9px;
+}
+
+.reader-source-link:hover {
+  color: var(--indigo-deep);
+  background: var(--indigo-soft);
+}
+
+.reader-head h2 {
   margin: 0;
   color: var(--ink);
-  font-size: 20px;
+  font-family: var(--font-serif);
+  font-size: 22px;
   font-weight: 600;
-  line-height: 1.45;
-}
-
-.reader-number {
-  margin: 4px 0 0;
-  color: var(--ink-faint);
-  font-size: 12px;
-}
-
-.reader-number a {
-  margin-left: 8px;
-  color: var(--indigo);
-}
-
-.reader-number a:hover {
-  text-decoration: underline;
+  line-height: 1.5;
+  letter-spacing: 0.005em;
 }
 
 .reader-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  margin-top: 9px;
-  color: var(--ink-muted);
-  font-size: 11px;
+  gap: 6px;
+  margin-top: 12px;
+  color: var(--ink-faint);
+  font-size: 10px;
+}
+
+.reader-meta span {
+  padding: 2px 7px;
+  background: #f7f5f0;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .reader-section {
-  margin-top: 22px;
+  margin-top: 26px;
 }
 
 .reader-section h3 {
-  margin: 0 0 9px;
-  color: var(--ink-faint);
-  font-size: 12px;
-  font-weight: 500;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 11px;
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.reader-section h3::after {
+  flex: 1;
+  height: 1px;
+  content: '';
+  background: var(--line);
 }
 
 .relation-card {
-  padding: 11px 12px;
+  padding: 12px 14px;
   margin-bottom: 8px;
-  background: var(--surface-muted);
+  background: linear-gradient(180deg, #fbfaf6, #f8f6f0);
+  border: 1px solid rgba(30, 58, 95, 0.12);
   border-radius: 10px;
 }
 
@@ -1166,7 +1336,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   color: var(--indigo);
   background: var(--indigo-soft);
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 9.5px;
   font-style: normal;
 }
 
@@ -1174,44 +1344,60 @@ function similarityLabel(item?: ClauseDiffItem): string {
   margin: 6px 0 0;
   color: var(--ink-faint);
   font-size: 11px;
-  line-height: 1.65;
+  line-height: 1.68;
 }
 
 .relation-card button {
-  padding: 2px 0;
-  margin-top: 6px;
+  padding: 3px 8px;
+  margin-top: 8px;
   color: var(--indigo);
-  background: transparent;
+  background: var(--indigo-faint);
   border: 0;
-  font-size: 11px;
+  border-radius: 6px;
+  font-size: 10.5px;
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.relation-card button:hover {
+  background: var(--indigo-soft);
 }
 
 .clause-row {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  gap: 12px;
-  padding: 11px 0;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 14px;
+  padding: 13px 0;
   border-bottom: 1px solid var(--line);
 }
 
 .clause-row > span {
-  color: var(--ink-muted);
-  font-size: 11px;
+  align-self: start;
+  justify-self: start;
+  padding: 1px 7px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.07);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.7;
 }
 
 .clause-row h4 {
-  margin: 0 0 3px;
-  color: var(--ink-faint);
-  font-size: 11px;
-  font-weight: 500;
+  margin: 0 0 4px;
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .clause-row p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 13px;
-  line-height: 1.75;
+  font-size: 13.5px;
+  line-height: 1.85;
   white-space: pre-wrap;
 }
 
@@ -1226,7 +1412,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   gap: 6px;
   align-items: center;
   max-width: 100%;
-  padding: 6px 9px;
+  padding: 7px 10px;
   overflow: hidden;
   color: var(--ink-soft);
   text-align: left;
@@ -1237,6 +1423,14 @@ function similarityLabel(item?: ClauseDiffItem): string {
   border-radius: 8px;
   font-size: 11px;
   cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.version-list button:hover {
+  border-color: rgba(30, 58, 95, 0.16);
+  background: var(--surface-hover);
 }
 
 .version-list button.active {
@@ -1249,7 +1443,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
   flex-wrap: wrap;
   gap: 8px;
   align-items: flex-end;
-  padding: 14px 16px;
+  padding: 16px 18px;
+  background: linear-gradient(180deg, #fbfaf6, #f8f6f0);
   border-bottom: 1px solid var(--line);
 }
 
@@ -1257,98 +1452,142 @@ function similarityLabel(item?: ClauseDiffItem): string {
   display: flex;
   flex: 1 1 190px;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   min-width: 160px;
 }
 
 .compare-field > span {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 500;
 }
 
 .compare-arrow {
-  padding-bottom: 7px;
+  display: grid;
+  width: 26px;
+  height: 26px;
+  margin-bottom: 5px;
   color: var(--ink-muted);
-  font-size: 13px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-size: 12px;
+  place-items: center;
 }
 
 .compare-error {
-  padding: 8px 16px;
+  padding: 9px 18px;
   margin: 0;
   color: var(--cinnabar);
   background: var(--cinnabar-faint);
+  border-bottom: 1px solid rgba(178, 58, 43, 0.08);
   font-size: 12px;
 }
 
 .diff {
-  max-width: 860px;
-  padding: 16px 18px 28px;
+  max-width: 880px;
+  padding: 18px 20px 30px;
   margin: 0 auto;
 }
 
 .diff-summary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  padding-bottom: 12px;
+  gap: 12px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
 
 .diff-summary article {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  padding: 12px 14px;
+  background: linear-gradient(180deg, #fbfaf6, #f8f6f0);
+  border: 1px solid rgba(16, 24, 40, 0.06);
+  border-radius: 12px;
+}
+
+.diff-summary article.is-old {
+  border-color: rgba(138, 151, 166, 0.24);
+}
+
+.diff-summary article.is-new {
+  border-color: rgba(47, 125, 91, 0.22);
 }
 
 .diff-summary span {
   color: var(--ink-muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .diff-summary strong {
   color: var(--ink);
-  font-size: 13px;
-  font-weight: 500;
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+  font-weight: 600;
   line-height: 1.5;
 }
 
 .diff-summary small {
   color: var(--ink-faint);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .diff-stats {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 10px 0;
+  padding: 12px 0;
 }
 
 .diff-stats span {
-  padding: 2px 8px;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 2px 9px;
   color: var(--ink-faint);
   background: var(--surface-muted);
+  border: 1px solid rgba(16, 24, 40, 0.04);
   border-radius: 999px;
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-stats span::before {
+  width: 5px;
+  height: 5px;
+  content: '';
+  background: currentColor;
+  border-radius: 50%;
+  opacity: 0.75;
 }
 
 .diff-stats .is-changed {
   color: var(--indigo);
   background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.08);
 }
 
 .diff-stats .is-added {
-  color: var(--indigo);
-  background: var(--indigo-faint);
+  color: var(--moss);
+  background: var(--success-faint);
+  border-color: rgba(47, 125, 91, 0.1);
 }
 
 .diff-stats .is-removed {
   color: var(--cinnabar);
   background: var(--cinnabar-faint);
+  border-color: rgba(178, 58, 43, 0.08);
 }
 
 .diff-relations {
-  padding: 2px 0 8px;
+  padding: 0 0 10px;
   color: var(--ink-muted);
   font-size: 10px;
 }
@@ -1361,16 +1600,23 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .diff-board {
-  border-top: 1px solid var(--line);
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
 }
 
 .diff-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
   gap: 8px;
-  padding: 7px 0;
+  padding: 9px 10px;
   color: var(--ink-muted);
-  font-size: 10px;
+  background: #f7f5f0;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.03em;
 }
 
 .diff-head span:nth-child(2) {
@@ -1385,31 +1631,93 @@ function similarityLabel(item?: ClauseDiffItem): string {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
   gap: 8px;
-  padding: 8px 0;
+  padding: 10px;
   border-top: 1px solid var(--line);
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.diff-row:first-of-type {
+  border-top: 0;
+}
+
+.diff-row:hover {
+  background: #fcfbf8;
 }
 
 .diff-side {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
   min-width: 0;
-  padding: 9px 10px;
-  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid rgba(16, 24, 40, 0.05);
+  border-radius: 9px;
 }
 
-.diff-row.is-removed .diff-side.is-old {
-  background: var(--cinnabar-faint);
+.diff-side-label {
+  display: none;
 }
 
-.diff-row.is-added .diff-side.is-new {
-  background: var(--indigo-faint);
+.diff-gutter {
+  display: grid;
+  grid-row: 1;
+  grid-column: 1;
+  padding: 10px 5px;
+  color: var(--ink-muted);
+  background: rgba(16, 24, 40, 0.025);
+  border-right: 1px solid rgba(16, 24, 40, 0.05);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.7;
+  text-align: center;
+  place-items: start center;
+  overflow-wrap: anywhere;
 }
 
-.diff-row.is-changed .diff-side {
-  background: var(--surface-muted);
+.diff-content {
+  grid-row: 1;
+  grid-column: 2;
+  max-height: 240px;
+  padding: 10px 12px;
+  margin: 0;
+  overflow: auto;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+
+.diff-row.is-removed .diff-side.is-old,
+.diff-row.is-changed .diff-side.is-old {
+  background: #fdf2f0;
+  border-color: rgba(178, 58, 43, 0.12);
+}
+
+.diff-row.is-added .diff-side.is-new,
+.diff-row.is-changed .diff-side.is-new {
+  background: #eff8f1;
+  border-color: rgba(47, 125, 91, 0.14);
+}
+
+.diff-row.is-removed .diff-side.is-old .diff-gutter,
+.diff-row.is-changed .diff-side.is-old .diff-gutter {
+  color: #9a4a3a;
+  background: rgba(178, 58, 43, 0.045);
+  border-right-color: rgba(178, 58, 43, 0.08);
+}
+
+.diff-row.is-added .diff-side.is-new .diff-gutter,
+.diff-row.is-changed .diff-side.is-new .diff-gutter {
+  color: #3f7a58;
+  background: rgba(47, 125, 91, 0.05);
+  border-right-color: rgba(47, 125, 91, 0.09);
 }
 
 .diff-side.is-empty {
   display: grid;
-  min-height: 42px;
+  grid-template-columns: 1fr;
+  min-height: 46px;
   background: transparent;
   border: 1px dashed var(--line-strong);
   place-items: center;
@@ -1420,56 +1728,45 @@ function similarityLabel(item?: ClauseDiffItem): string {
   font-size: 11px;
 }
 
-.clause-label {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--ink-muted);
-  font-size: 10px;
-}
-
-.diff-side p {
-  max-height: 230px;
-  margin: 0;
-  overflow: auto;
-  color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-}
-
 .diff-marker {
   display: flex;
   flex-direction: column;
   gap: 2px;
   align-items: center;
   justify-content: flex-start;
-  padding-top: 7px;
+  padding-top: 9px;
 }
 
 .diff-marker span {
   padding: 1px 6px;
+  border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 9.5px;
 }
 
 .diff-marker .is-changed {
   color: var(--indigo);
   background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.08);
 }
 
 .diff-marker .is-added {
-  color: var(--indigo);
-  background: var(--indigo-faint);
+  color: var(--moss);
+  background: var(--success-faint);
+  border-color: rgba(47, 125, 91, 0.1);
 }
 
 .diff-marker .is-removed {
   color: var(--cinnabar);
   background: var(--cinnabar-faint);
+  border-color: rgba(178, 58, 43, 0.08);
 }
 
 .diff-marker small {
   color: var(--ink-muted);
-  font-size: 9px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 1100px) {
@@ -1537,14 +1834,15 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
   .policy-actions {
     opacity: 1;
+    transform: none;
   }
 
   .reader {
-    padding: 16px 14px 26px;
+    padding: 20px 16px 28px;
   }
 
-  .reader-title-row h2 {
-    font-size: 17px;
+  .reader-head h2 {
+    font-size: 18px;
   }
 
   .compare-bar {
@@ -1557,7 +1855,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   }
 
   .diff {
-    padding: 12px 14px 22px;
+    padding: 14px 14px 24px;
   }
 
   .diff-summary,
@@ -1576,9 +1874,25 @@ function similarityLabel(item?: ClauseDiffItem): string {
     padding-top: 0;
   }
 
+  .diff-side-label {
+    display: block;
+    grid-row: 1;
+    grid-column: 1 / -1;
+    padding: 5px 9px;
+    color: var(--ink-muted);
+    background: rgba(16, 24, 40, 0.035);
+    border-bottom: 1px solid rgba(16, 24, 40, 0.05);
+    font-size: 9.5px;
+  }
+
+  .diff-gutter,
+  .diff-content {
+    grid-row: 2;
+  }
+
   .clause-row {
-    grid-template-columns: 42px minmax(0, 1fr);
-    gap: 8px;
+    grid-template-columns: 52px minmax(0, 1fr);
+    gap: 10px;
   }
 }
 </style>

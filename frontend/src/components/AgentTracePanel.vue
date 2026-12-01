@@ -173,7 +173,7 @@ function cleanSummary(text: string): string {
 
 <style scoped>
 .trace {
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .trace-bar {
@@ -181,28 +181,31 @@ function cleanSummary(text: string): string {
   gap: 8px;
   align-items: center;
   width: 100%;
-  padding: 8px 11px;
+  padding: 9px 12px;
   color: var(--ink-faint);
   text-align: left;
-  background: var(--surface-muted);
-  border: 1px solid transparent;
-  border-radius: 10px;
+  background: linear-gradient(180deg, #fbfaf6, #f5f3ed);
+  border: 1px solid var(--line);
+  border-radius: 12px;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease,
-    border-color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 
 .trace-bar:hover {
   color: var(--ink-soft);
-  background: var(--surface-hover);
+  background: var(--surface);
+  border-color: rgba(30, 58, 95, 0.14);
+  box-shadow: 0 4px 12px -10px rgba(30, 58, 95, 0.35);
 }
 
 .trace.is-open .trace-bar {
   border-color: var(--line);
-  border-bottom-right-radius: 6px;
-  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 8px;
+  border-bottom-left-radius: 8px;
 }
 
 .trace-icon {
@@ -214,11 +217,11 @@ function cleanSummary(text: string): string {
 
 .live-dot {
   flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   background: var(--indigo);
   border-radius: 50%;
-  animation: trace-pulse 1.1s ease-in-out infinite;
+  animation: trace-live 1.6s var(--ease) infinite;
 }
 
 .trace-summary {
@@ -233,10 +236,11 @@ function cleanSummary(text: string): string {
 .fallback-tag {
   flex: 0 0 auto;
   padding: 1px 6px;
-  color: var(--cinnabar);
-  background: var(--cinnabar-faint);
+  color: var(--amber);
+  background: var(--amber-faint);
+  border: 1px solid rgba(180, 83, 9, 0.1);
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 9.5px;
 }
 
 .trace-caret {
@@ -244,7 +248,7 @@ function cleanSummary(text: string): string {
   width: 11px;
   height: 11px;
   color: var(--ink-muted);
-  transition: transform 0.2s ease;
+  transition: transform var(--dur) var(--ease);
 }
 
 .trace-caret.is-open {
@@ -252,20 +256,22 @@ function cleanSummary(text: string): string {
 }
 
 .trace-detail {
-  padding: 10px 12px 8px;
+  padding: 12px 13px 10px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-top: 0;
-  border-bottom-right-radius: 10px;
-  border-bottom-left-radius: 10px;
+  border-bottom-right-radius: 12px;
+  border-bottom-left-radius: 12px;
+  box-shadow: 0 8px 20px -20px rgba(30, 58, 95, 0.3);
+  animation: trace-reveal var(--dur) var(--ease) both;
 }
 
 .fallback-note {
-  padding: 5px 8px;
-  margin: 0 0 6px;
-  color: var(--cinnabar);
-  background: var(--cinnabar-faint);
-  border-radius: 6px;
+  padding: 6px 9px;
+  margin: 0 0 7px;
+  color: var(--amber);
+  background: var(--amber-faint);
+  border-radius: 7px;
   font-size: 11px;
   line-height: 1.6;
 }
@@ -286,7 +292,7 @@ function cleanSummary(text: string): string {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  padding: 7px 0;
+  padding: 8px 0;
   border-bottom: 1px solid var(--line);
 }
 
@@ -296,8 +302,8 @@ function cleanSummary(text: string): string {
 
 .step-dot {
   flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   margin-top: 7px;
   background: var(--ink-muted);
   border-radius: 50%;
@@ -305,15 +311,17 @@ function cleanSummary(text: string): string {
 
 .trace-step.is-ok .step-dot {
   background: var(--indigo);
+  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.06);
 }
 
 .trace-step.is-error .step-dot {
   background: var(--cinnabar);
+  box-shadow: 0 0 0 3px rgba(178, 58, 43, 0.08);
 }
 
 .trace-step.is-running .step-dot {
   background: var(--indigo);
-  animation: trace-pulse 1.1s ease-in-out infinite;
+  animation: trace-live 1.6s var(--ease) infinite;
 }
 
 .trace-step.is-skipped .step-dot {
@@ -330,7 +338,7 @@ function cleanSummary(text: string): string {
 
 .step-title {
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
 }
 
@@ -350,17 +358,31 @@ function cleanSummary(text: string): string {
 .step-time {
   flex: 0 0 auto;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes trace-pulse {
+@keyframes trace-live {
   0%,
   100% {
-    opacity: 0.25;
+    opacity: 0.4;
+    box-shadow: 0 0 0 0 rgba(30, 58, 95, 0.16);
   }
   50% {
     opacity: 1;
+    box-shadow: 0 0 0 4px rgba(30, 58, 95, 0);
+  }
+}
+
+@keyframes trace-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 </style>

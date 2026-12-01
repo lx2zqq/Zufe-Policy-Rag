@@ -1,59 +1,162 @@
 /* ============================================================
-   全站设计令牌：暖白纸张、深靛墨色与克制朱砂。
+   全站设计令牌：暖纸画布、深靛墨色、克制朱砂与学术衬线。
+   Phase 5.6 视觉精修：三层表面、统一缓动与 Element Plus 彻底覆写。
    ============================================================ */
+
+/* 本地字体优先：有 Noto 用 Noto，无 Noto 则落到系统宋体/雅黑/等宽字体。
+   避免外链字体偶发失败造成首屏抖动与控制台报错。 */
+@font-face {
+  font-family: 'Noto Serif SC';
+  src:
+    local('Noto Serif SC'),
+    local('Source Han Serif SC'),
+    local('Songti SC'),
+    local('STSong'),
+    local('SimSun');
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Sans SC';
+  src:
+    local('Noto Sans SC'),
+    local('PingFang SC'),
+    local('Microsoft YaHei'),
+    local('Segoe UI');
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src:
+    local('JetBrains Mono'),
+    local('Cascadia Code'),
+    local('Consolas'),
+    local('Menlo');
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+}
+
 :root {
-  --bg: #faf9f6;
+  /* 画布与表面 */
+  --bg: #f5f4ef;
+  --canvas: #f5f4ef;
+  --canvas-deep: #eeebe3;
+  --paper: #faf8f2;
   --surface: #ffffff;
   --surface-strong: #ffffff;
-  --surface-muted: #f5f6f7;
-  --surface-hover: #f2f4f6;
-  --paper: #faf9f6;
-  --paper-deep: #f2f4f6;
-  --ink: #0f172a;
-  --ink-soft: #334155;
-  --ink-faint: #64748b;
-  --ink-muted: #94a3b8;
-  --indigo: #1e3a5f;
-  --indigo-deep: #152b47;
-  --indigo-soft: #e8edf3;
-  --indigo-faint: #f2f5f8;
-  --cinnabar: #b83b2a;
-  --cinnabar-deep: #9b2f21;
-  --cinnabar-soft: #d9a49b;
-  --cinnabar-faint: #fbf0ee;
-  --moss: #1e3a5f;
-  --gold: #9a6a3a;
-  --success: #2f7d5b;
-  --line: rgba(15, 23, 42, 0.08);
-  --line-strong: rgba(15, 23, 42, 0.14);
-  --shadow-soft: 0 8px 30px rgba(15, 23, 42, 0.06);
-  --shadow-pop: 0 16px 44px rgba(15, 23, 42, 0.12);
-  --font-display: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system,
-    BlinkMacSystemFont, sans-serif;
-  --font-sans: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system,
-    BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --radius: 14px;
-  --radius-sm: 10px;
-  --nav-height: 56px;
+  --surface-muted: #f7f5f0;
+  --surface-hover: #fbf9f4;
 
+  /* 墨色 */
+  --ink: #101828;
+  --ink-soft: #344256;
+  --ink-faint: #667085;
+  --ink-muted: #98a2b3;
+
+  /* 主色与语义色 */
+  --indigo: #1e3a5f;
+  --indigo-deep: #142b48;
+  --indigo-bright: #2a4d78;
+  --indigo-soft: #e7edf4;
+  --indigo-faint: #f1f5f9;
+  --cinnabar: #b23a2b;
+  --cinnabar-deep: #922c20;
+  --cinnabar-soft: #e6b8af;
+  --cinnabar-faint: #fbf0ed;
+  --moss: #2f7d5b;
+  --gold: #9a6a3a;
+  --amber: #b45309;
+  --amber-faint: #fdf5e7;
+  --success: #2f7d5b;
+  --success-faint: #edf7f1;
+
+  /* 线条与阴影 */
+  --line: rgba(16, 24, 40, 0.08);
+  --line-strong: rgba(16, 24, 40, 0.14);
+  --shadow-card:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 8px 24px -10px rgba(30, 58, 95, 0.1);
+  --shadow-float:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 18px 44px -16px rgba(30, 58, 95, 0.18);
+  --shadow-soft: 0 8px 30px rgba(30, 58, 95, 0.06);
+  --shadow-pop:
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 24px 60px -24px rgba(30, 58, 95, 0.28);
+
+  /* 字体 */
+  --font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong',
+    'SimSun', Georgia, serif;
+  --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei',
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', 'Cascadia Code', Consolas,
+    monospace;
+  --font-display: var(--font-serif);
+
+  /* 形状与动效 */
+  --radius: 16px;
+  --radius-sm: 10px;
+  --radius-lg: 24px;
+  --nav-height: 56px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 180ms;
+  --dur: 220ms;
+  --dur-slow: 260ms;
+
+  /* Element Plus 令牌覆写 */
   --el-color-primary: #1e3a5f;
-  --el-color-primary-light-3: #4a6484;
-  --el-color-primary-light-5: #7a8ea6;
-  --el-color-primary-light-7: #b3c1d1;
-  --el-color-primary-light-8: #d0d9e4;
+  --el-color-primary-light-3: #486080;
+  --el-color-primary-light-5: #7a8ca3;
+  --el-color-primary-light-7: #aebac9;
+  --el-color-primary-light-8: #c9d2dc;
   --el-color-primary-light-9: #e9eef4;
-  --el-color-primary-dark-2: #152b47;
+  --el-color-primary-dark-2: #142b48;
+  --el-color-success: #2f7d5b;
+  --el-color-success-light-9: #edf7f1;
+  --el-color-warning: #b45309;
+  --el-color-warning-light-9: #fdf5e7;
+  --el-color-danger: #b23a2b;
+  --el-color-danger-light-9: #fbf0ed;
+  --el-color-error: #b23a2b;
+  --el-color-info: #667085;
+  --el-color-info-light-9: #f4f2ec;
   --el-font-family: var(--font-sans);
   --el-text-color-primary: var(--ink);
   --el-text-color-regular: var(--ink-soft);
   --el-text-color-secondary: var(--ink-faint);
-  --el-border-color: var(--line);
+  --el-text-color-placeholder: var(--ink-muted);
+  --el-text-color-disabled: var(--ink-muted);
+  --el-border-color: rgba(16, 24, 40, 0.12);
   --el-border-color-light: var(--line);
+  --el-border-color-lighter: rgba(16, 24, 40, 0.06);
+  --el-border-color-extra-light: rgba(16, 24, 40, 0.04);
+  --el-border-color-hover: rgba(16, 24, 40, 0.2);
+  --el-fill-color: #f7f5f0;
+  --el-fill-color-light: #faf8f3;
+  --el-fill-color-lighter: #fcfbf8;
+  --el-fill-color-extra-light: #fdfcf9;
+  --el-fill-color-dark: #eeebe3;
+  --el-fill-color-darker: #e7e3da;
+  --el-fill-color-blank: #ffffff;
+  --el-bg-color: #ffffff;
+  --el-bg-color-page: var(--canvas);
+  --el-bg-color-overlay: #ffffff;
   --el-border-radius-base: 10px;
   --el-border-radius-small: 8px;
-  --el-fill-color-blank: var(--surface);
-  --el-bg-color: var(--surface);
-  --el-bg-color-overlay: var(--surface);
+  --el-border-radius-round: 999px;
+  --el-box-shadow-light: var(--shadow-card);
+  --el-box-shadow: var(--shadow-float);
+  --el-box-shadow-dark: var(--shadow-pop);
+  --el-disabled-bg-color: #f4f2ed;
+  --el-disabled-text-color: var(--ink-muted);
+  --el-overlay-color-lighter: rgba(16, 24, 40, 0.36);
+  --el-mask-color: rgba(255, 255, 255, 0.72);
 }
 
 *,
@@ -64,14 +167,22 @@
 
 html {
   min-width: 320px;
-  background: var(--bg);
+  color-scheme: light;
+  background: var(--canvas);
 }
 
 body {
-  margin: 0;
   min-height: 100vh;
+  margin: 0;
   color: var(--ink);
-  background: var(--bg);
+  background-color: var(--canvas);
+  background-image:
+    radial-gradient(900px 520px at 50% -260px, rgba(30, 58, 95, 0.075), transparent 68%),
+    radial-gradient(rgba(30, 58, 95, 0.028) 0.7px, transparent 0.8px);
+  background-size:
+    auto,
+    18px 18px;
+  background-attachment: fixed;
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.75;
@@ -88,6 +199,7 @@ select {
 
 button {
   color: inherit;
+  -webkit-tap-highlight-color: transparent;
 }
 
 a {
@@ -101,7 +213,7 @@ a {
 }
 
 :focus-visible {
-  outline: 2px solid var(--indigo);
+  outline: 2px solid rgba(30, 58, 95, 0.55);
   outline-offset: 2px;
 }
 
@@ -111,7 +223,7 @@ a {
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.16) transparent;
+  scrollbar-color: rgba(16, 24, 40, 0.18) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -120,9 +232,14 @@ a {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, 0.14);
+  background: rgba(16, 24, 40, 0.16);
   border: 2px solid transparent;
   border-radius: 999px;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(16, 24, 40, 0.26);
   background-clip: padding-box;
 }
 
@@ -133,7 +250,7 @@ a {
 /* ---------- 页面骨架 ---------- */
 .page-shell {
   width: 100%;
-  max-width: 1440px;
+  max-width: 1480px;
   min-height: calc(100vh - var(--nav-height));
   padding: 26px clamp(18px, 3vw, 40px) 56px;
   margin: 0 auto;
@@ -143,7 +260,7 @@ a {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  box-shadow: none;
+  box-shadow: var(--shadow-card);
 }
 
 .panel-heading {
@@ -151,23 +268,26 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 15px 18px;
+  padding: 16px 20px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.7));
   border-bottom: 1px solid var(--line);
 }
 
 .panel-heading h2,
 .panel-heading h3 {
   margin: 0;
-  font-family: var(--font-sans);
+  font-family: var(--font-serif);
   font-size: 15px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
 }
 
 .panel-kicker {
-  color: var(--ink-faint);
-  font-size: 11px;
-  letter-spacing: 0.02em;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
 }
 
 /* ---------- 状态徽章 ---------- */
@@ -178,9 +298,9 @@ a {
   padding: 2px 8px;
   color: var(--ink-faint);
   background: var(--surface-muted);
-  border: 1px solid transparent;
+  border: 1px solid rgba(16, 24, 40, 0.06);
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   line-height: 1.6;
   white-space: nowrap;
@@ -188,27 +308,32 @@ a {
 
 .status-tag.is-active {
   color: var(--indigo);
-  background: var(--indigo-soft);
+  background: #eaf0f6;
+  border-color: rgba(30, 58, 95, 0.12);
 }
 
 .status-tag.is-repealed {
-  color: var(--cinnabar);
-  background: var(--cinnabar-faint);
+  color: #5b6b7c;
+  background: #f0f3f5;
+  border-color: rgba(91, 107, 124, 0.14);
 }
 
 .status-tag.is-notice {
-  color: var(--indigo);
-  background: var(--indigo-soft);
+  color: #b45309;
+  background: #fdf2e6;
+  border-color: rgba(180, 83, 9, 0.14);
 }
 
 .status-tag.is-pending {
-  color: #9a4a1e;
-  background: #fcf1ea;
+  color: #9a5a12;
+  background: var(--amber-faint);
+  border-color: rgba(154, 90, 18, 0.16);
 }
 
 .status-tag.is-expired {
-  color: var(--cinnabar);
-  background: var(--cinnabar-faint);
+  color: #b45309;
+  background: #fdf2e6;
+  border-color: rgba(180, 83, 9, 0.14);
 }
 
 .status-tag.is-neutral {
@@ -235,22 +360,23 @@ a {
 
 .empty-mark {
   display: grid;
-  width: 44px;
-  height: 44px;
+  width: 46px;
+  height: 46px;
   margin: 0 auto 14px;
   color: var(--indigo);
-  background: var(--indigo-faint);
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  font-family: var(--font-sans);
-  font-size: 16px;
+  background: linear-gradient(160deg, #fff, var(--indigo-faint));
+  border: 1px solid rgba(30, 58, 95, 0.14);
+  border-radius: 14px;
+  box-shadow: 0 4px 12px -8px rgba(30, 58, 95, 0.3);
+  font-family: var(--font-serif);
+  font-size: 17px;
   place-items: center;
 }
 
 .empty strong {
   display: block;
   margin-bottom: 4px;
-  font-family: var(--font-sans);
+  font-family: var(--font-serif);
   font-size: 14px;
   font-weight: 600;
 }
@@ -264,7 +390,7 @@ a {
 .skeleton-line {
   height: 10px;
   overflow: hidden;
-  background: rgba(15, 23, 42, 0.06);
+  background: rgba(16, 24, 40, 0.055);
   border-radius: 999px;
 }
 
@@ -273,8 +399,8 @@ a {
   width: 45%;
   height: 100%;
   content: '';
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
-  animation: skeleton-sweep 1.8s ease-in-out infinite;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.95), transparent);
+  animation: skeleton-sweep 1.8s var(--ease) infinite;
 }
 
 .sr-only {
@@ -289,27 +415,54 @@ a {
   border: 0;
 }
 
-/* ---------- Element Plus 统一校正 ---------- */
+/* ---------- Element Plus 统一覆写 ---------- */
 .el-button {
-  border-radius: var(--radius-sm);
+  --el-button-font-weight: 500;
+  padding: 8px 15px;
+  border-radius: 10px;
   font-weight: 500;
   letter-spacing: 0;
   transition:
-    background-color 0.18s ease,
-    border-color 0.18s ease,
-    color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 
-.el-button--primary {
-  --el-button-bg-color: var(--indigo);
-  --el-button-border-color: var(--indigo);
-  --el-button-hover-bg-color: var(--indigo-deep);
-  --el-button-hover-border-color: var(--indigo-deep);
-  --el-button-active-bg-color: var(--indigo-deep);
-  --el-button-active-border-color: var(--indigo-deep);
+.el-button:not(.is-disabled):active {
+  transform: translateY(1px) scale(0.99);
 }
 
-.el-button--warning {
+.el-button--primary:not(.is-text):not(.is-link) {
+  color: #fff;
+  background: linear-gradient(180deg, #294b75 0%, var(--indigo) 58%, #19324f 100%);
+  border-color: transparent;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 1px 2px rgba(15, 23, 42, 0.08),
+    0 8px 18px -10px rgba(30, 58, 95, 0.5);
+}
+
+.el-button--primary:not(.is-text):not(.is-link):hover,
+.el-button--primary:not(.is-text):not(.is-link):focus {
+  color: #fff;
+  background: linear-gradient(180deg, #31577f 0%, #25476d 58%, var(--indigo-deep) 100%);
+  border-color: transparent;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 10px 22px -12px rgba(30, 58, 95, 0.62);
+}
+
+.el-button--primary.is-disabled,
+.el-button--primary.is-disabled:hover {
+  color: #fff;
+  background: #aab8c7;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.el-button--warning:not(.is-text):not(.is-link) {
   --el-button-text-color: #fff;
   --el-button-bg-color: var(--cinnabar);
   --el-button-border-color: var(--cinnabar);
@@ -320,16 +473,28 @@ a {
   --el-button-active-border-color: var(--cinnabar-deep);
 }
 
-.el-button:not(.is-disabled):active {
-  transform: none;
+.el-button--default:not(.is-text):not(.is-link) {
+  color: var(--ink-soft);
+  background: linear-gradient(180deg, #fff, #fbfaf6);
+  border-color: var(--line);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.el-button--default:not(.is-text):not(.is-link):hover,
+.el-button--default:not(.is-text):not(.is-link):focus {
+  color: var(--indigo);
+  background: var(--surface);
+  border-color: rgba(30, 58, 95, 0.24);
+  box-shadow: 0 4px 12px -8px rgba(30, 58, 95, 0.3);
 }
 
 .el-input__wrapper,
 .el-textarea__inner,
 .el-select__wrapper {
   background: var(--surface);
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   box-shadow: 0 0 0 1px var(--line) inset;
+  transition: box-shadow var(--dur) var(--ease);
 }
 
 .el-input__wrapper:hover,
@@ -341,7 +506,13 @@ a {
 .el-input__wrapper.is-focus,
 .el-textarea__inner:focus,
 .el-select__wrapper.is-focused {
-  box-shadow: 0 0 0 1px var(--indigo) inset;
+  box-shadow:
+    0 0 0 1px var(--indigo) inset,
+    0 0 0 4px rgba(30, 58, 95, 0.075);
+}
+
+.el-textarea__inner {
+  padding: 10px 12px;
 }
 
 .el-input__inner,
@@ -358,62 +529,213 @@ a {
   min-height: 36px;
 }
 
+.el-select__placeholder {
+  color: var(--ink-muted);
+}
+
+.el-select-dropdown__item {
+  border-radius: 8px;
+  margin: 1px 6px;
+  padding: 0 12px;
+}
+
+.el-select-dropdown__item.is-selected {
+  color: var(--indigo);
+  font-weight: 600;
+}
+
+.el-select-dropdown__item.is-hovering {
+  background: var(--indigo-faint);
+}
+
+.el-input__count,
+.el-textarea .el-input__count {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
 .el-alert {
-  border-radius: var(--radius-sm);
+  border: 1px solid rgba(16, 24, 40, 0.06);
+  border-radius: 10px;
+}
+
+.el-alert--error.is-light {
+  color: var(--cinnabar-deep);
+  background: var(--cinnabar-faint);
+  border-color: rgba(178, 58, 43, 0.12);
 }
 
 .el-message {
+  padding: 10px 16px;
   font-family: var(--font-sans);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-float);
 }
 
 .el-popper.is-light,
 .el-popover.el-popper {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
   box-shadow: var(--shadow-pop);
+}
+
+.el-popper.is-dark {
+  background: var(--ink);
+  border-radius: 8px;
+  font-family: var(--font-sans);
 }
 
 .el-dropdown__popper.el-popper {
-  border-radius: 12px;
+  padding: 5px;
+  border-radius: 14px;
   box-shadow: var(--shadow-pop);
 }
 
+.el-dropdown-menu__item {
+  border-radius: 8px;
+  font-size: 13px;
+}
+
 .el-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  margin-top: max(24px, 7vh);
+  overflow: hidden;
   background: var(--surface);
-  border-radius: 16px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
   box-shadow: var(--shadow-pop);
+}
+
+.el-dialog__header {
+  padding: 22px 24px 0;
+  margin-right: 0;
 }
 
 .el-dialog__title {
   color: var(--ink);
-  font-family: var(--font-sans);
+  font-family: var(--font-serif);
   font-weight: 600;
 }
 
+.el-dialog__headerbtn {
+  top: 18px;
+  right: 18px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.el-dialog__headerbtn:hover {
+  background: var(--surface-muted);
+}
+
+.el-dialog__body {
+  flex: 1;
+  padding: 18px 24px 20px;
+  overflow-y: auto;
+}
+
+.el-dialog__footer {
+  padding: 0 24px 22px;
+}
+
 .el-overlay {
-  background-color: rgba(15, 23, 42, 0.32);
+  background-color: rgba(16, 24, 40, 0.36);
+  backdrop-filter: blur(3px);
 }
 
 .el-message-box {
+  padding: 22px 24px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 18px;
+  box-shadow: var(--shadow-pop);
+}
+
+.el-message-box__title {
+  font-family: var(--font-serif);
+  font-weight: 600;
+}
+
+.el-message-box__btns {
+  padding-top: 16px;
 }
 
 .el-drawer {
   background: var(--surface);
+  box-shadow: var(--shadow-pop);
 }
 
 .el-drawer__header {
+  padding: 18px 20px 12px;
+  margin-bottom: 0;
   color: var(--ink);
+  border-bottom: 1px solid var(--line);
 }
 
 .el-drawer__title {
   color: var(--ink);
-  font-family: var(--font-sans);
+  font-family: var(--font-serif);
   font-weight: 600;
+}
+
+.el-tag {
+  height: auto;
+  padding: 2px 8px;
+  background: var(--surface-muted);
+  border: 1px solid rgba(16, 24, 40, 0.06);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.el-tag--primary {
+  color: var(--indigo);
+  background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.1);
+}
+
+.el-tabs {
+  --el-tabs-header-height: 42px;
+  --el-tabs-border-color: var(--line);
+}
+
+.el-tabs__item {
+  color: var(--ink-faint);
+  font-weight: 500;
+}
+
+.el-tabs__item.is-active {
+  color: var(--indigo);
+  font-weight: 600;
+}
+
+.el-tabs__active-bar {
+  height: 2px;
+  background-color: var(--indigo);
+  border-radius: 2px;
+}
+
+.el-tabs__nav-wrap::after {
+  height: 1px;
+  background-color: var(--line);
+}
+
+.el-loading-mask {
+  background-color: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(2px);
+}
+
+.el-loading-spinner .path {
+  stroke: var(--indigo);
 }
 
 .el-dialog.admin-dialog,
@@ -421,18 +743,18 @@ a {
 .el-dialog.feedback-dialog {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 20px;
 }
 
 .el-dialog.admin-dialog .el-dialog__title,
 .el-dialog.policy-dialog .el-dialog__title,
 .el-dialog.feedback-dialog .el-dialog__title {
   color: var(--ink);
-  font-family: var(--font-sans);
+  font-family: var(--font-serif);
 }
 
 .el-drawer.chat-drawer {
-  background: var(--surface);
+  background: var(--paper);
 }
 
 @keyframes skeleton-sweep {
@@ -451,6 +773,10 @@ a {
 
   .page-shell {
     padding: 16px 14px 36px;
+  }
+
+  .panel-heading {
+    padding: 14px 16px;
   }
 }
 

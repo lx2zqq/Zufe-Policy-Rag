@@ -33,10 +33,24 @@ const gradeOptions = computed(() => {
 
 const studentTypes = ['本科生', '硕士研究生', '博士研究生']
 
-const examplePrompts = [
-  '勤工助学管理办法 2020 版还能用吗？',
-  '本科生缓考怎么申请，需要什么材料？',
-  '2026-2027学年校历有哪些安排？',
+interface ExamplePrompt {
+  text: string
+  icon: 'version' | 'process' | 'calendar'
+}
+
+const examplePrompts: ExamplePrompt[] = [
+  {
+    text: '勤工助学管理办法 2020 版还能用吗？',
+    icon: 'version',
+  },
+  {
+    text: '本科生缓考怎么申请，需要什么材料？',
+    icon: 'process',
+  },
+  {
+    text: '2026-2027学年校历有哪些安排？',
+    icon: 'calendar',
+  },
 ]
 
 const clarificationSlotLabels: Record<string, string> = {
@@ -51,6 +65,7 @@ const sessionDrawer = ref(false)
 const sourcePanelOpen = ref(false)
 const selectedAssistantId = ref<string | null>(null)
 const activeCitationIndex = ref<number | null>(null)
+const citationPulse = ref(0)
 const feedbackVisible = ref(false)
 const feedbackTarget = ref<ChatMessage | null>(null)
 const helpfulSubmittingId = ref<string | null>(null)
@@ -222,6 +237,7 @@ function selectMessage(message: ChatMessage): void {
 function handleCite(message: ChatMessage, index: number): void {
   selectMessage(message)
   activeCitationIndex.value = index
+  citationPulse.value += 1
   sourcePanelOpen.value = true
 }
 
@@ -394,7 +410,10 @@ function tokenTitle(message: ChatMessage): string {
           @scroll="handleThreadScroll"
         >
           <div v-if="!chat.messages.length" class="empty-state">
-            <h1>有什么浙财政策想查？</h1>
+            <div class="hero-copy">
+              <h1>有什么浙财政策想查？</h1>
+              <span class="hero-rule" aria-hidden="true"><i></i></span>
+            </div>
 
             <ChatComposer
               class="empty-composer"
@@ -414,15 +433,74 @@ function tokenTitle(message: ChatMessage): string {
               @stop="chat.stop"
             />
 
-            <div class="example-list">
+            <div class="example-list" role="group" aria-label="示例提问">
               <button
                 v-for="prompt in examplePrompts"
-                :key="prompt"
+                :key="prompt.text"
                 type="button"
+                class="example-card"
                 :disabled="chat.streaming"
-                @click="useExample(prompt)"
+                @click="useExample(prompt.text)"
               >
-                {{ prompt }}
+                <span class="example-icon" aria-hidden="true">
+                  <svg v-if="prompt.icon === 'version'" viewBox="0 0 20 20">
+                    <path
+                      d="M10 3.5 16 7l-6 3.5L4 7l6-3.5Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linejoin="round"
+                      stroke-width="1.3"
+                    />
+                    <path
+                      d="m4 10 6 3.5 6-3.5M4 13l6 3.5 6-3.5"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linejoin="round"
+                      stroke-width="1.3"
+                    />
+                  </svg>
+                  <svg v-else-if="prompt.icon === 'process'" viewBox="0 0 20 20">
+                    <circle cx="5" cy="5" r="1.7" fill="none" stroke="currentColor" stroke-width="1.3" />
+                    <circle cx="15" cy="15" r="1.7" fill="none" stroke="currentColor" stroke-width="1.3" />
+                    <path
+                      d="M5 7v2.8a3 3 0 0 0 3 3h4a3 3 0 0 1 3 3"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.3"
+                    />
+                  </svg>
+                  <svg v-else viewBox="0 0 20 20">
+                    <rect
+                      x="3.5"
+                      y="5"
+                      width="13"
+                      height="11"
+                      rx="2"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.3"
+                    />
+                    <path
+                      d="M3.5 8.5h13M7 3.5v3M13 3.5v3M7 12h2M11 12h2"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.3"
+                    />
+                  </svg>
+                </span>
+                <span class="example-copy">{{ prompt.text }}</span>
+                <svg class="example-arrow" viewBox="0 0 20 20" aria-hidden="true">
+                  <path
+                    d="M4 10h12M11 5l5 5-5 5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="1.3"
+                  />
+                </svg>
               </button>
             </div>
           </div>
@@ -435,7 +513,10 @@ function tokenTitle(message: ChatMessage): string {
               :class="`is-${message.role}`"
             >
               <template v-if="message.role === 'user'">
-                <p class="user-text">{{ message.content }}</p>
+                <div class="user-bubble">
+                  <span class="user-kicker">提问</span>
+                  <p class="user-text">{{ message.content }}</p>
+                </div>
               </template>
 
               <template v-else>
@@ -618,7 +699,10 @@ function tokenTitle(message: ChatMessage): string {
         aria-label="原文依据"
       >
         <header class="source-panel-head">
-          <span>原文依据 · {{ sourceCitations.length }}</span>
+          <div class="source-panel-heading">
+            <span class="source-panel-title">原文依据</span>
+            <span class="source-panel-count">{{ sourceCitations.length }}</span>
+          </div>
           <button
             type="button"
             class="close-button"
@@ -635,6 +719,7 @@ function tokenTitle(message: ChatMessage): string {
           <SourcePanel
             :citations="sourceCitations"
             :active-index="activeCitationIndex"
+            :pulse-token="citationPulse"
             @select="selectCitationFromPanel"
           />
         </div>
@@ -682,8 +767,9 @@ function tokenTitle(message: ChatMessage): string {
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  height: 48px;
-  padding: 0 14px 0 10px;
+  height: 50px;
+  padding: 0 16px 0 12px;
+  border-bottom: 1px solid rgba(16, 24, 40, 0.04);
 }
 
 .topbar-left,
@@ -696,23 +782,28 @@ function tokenTitle(message: ChatMessage): string {
 
 .icon-button {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 9px;
+  border-radius: 10px;
   cursor: pointer;
   place-items: center;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 
 .icon-button:hover {
-  color: var(--ink);
-  background: var(--surface-muted);
+  color: var(--indigo);
+  background: var(--indigo-faint);
+}
+
+.icon-button:active {
+  transform: scale(0.94);
 }
 
 .icon-button svg {
@@ -721,8 +812,8 @@ function tokenTitle(message: ChatMessage): string {
 }
 
 .topbar-session {
-  max-width: 280px;
-  margin-left: 6px;
+  max-width: 300px;
+  margin-left: 8px;
   overflow: hidden;
   color: var(--ink-faint);
   font-size: 12px;
@@ -732,18 +823,20 @@ function tokenTitle(message: ChatMessage): string {
 
 .topbar-live {
   display: inline-flex;
-  gap: 6px;
+  gap: 7px;
   align-items: center;
   color: var(--ink-faint);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .topbar-live i {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   background: var(--indigo);
   border-radius: 50%;
-  animation: live-pulse 1s ease-in-out infinite;
+  animation: live-breathe 1.6s var(--ease) infinite;
 }
 
 .chat-layout {
@@ -761,6 +854,7 @@ function tokenTitle(message: ChatMessage): string {
 }
 
 .chat-scroll {
+  position: relative;
   flex: 1;
   padding: 6px clamp(16px, 3vw, 32px) 34px;
   overflow-y: auto;
@@ -769,25 +863,77 @@ function tokenTitle(message: ChatMessage): string {
 .chat-scroll.is-empty {
   display: flex;
   padding-bottom: 8vh;
+  background-color: var(--surface);
+  background-image:
+    radial-gradient(620px 340px at 50% 34%, rgba(30, 58, 95, 0.075), transparent 70%),
+    radial-gradient(420px 280px at 58% 27%, rgba(178, 58, 43, 0.04), transparent 72%),
+    radial-gradient(780px 420px at 48% 16%, rgba(214, 178, 122, 0.12), transparent 74%);
+}
+
+.chat-scroll.is-empty::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: '';
+  background-image: radial-gradient(rgba(30, 58, 95, 0.1) 0.65px, transparent 0.8px);
+  background-size: 20px 20px;
+  opacity: 0.5;
+  mask-image: radial-gradient(ellipse 56% 48% at 50% 36%, #000 0%, transparent 74%);
 }
 
 .empty-state {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   width: 100%;
-  max-width: 760px;
-  margin: auto;
+  max-width: 780px;
   padding: 0 4px;
+  margin: auto;
+}
+
+.hero-copy {
+  text-align: center;
 }
 
 .empty-state h1 {
-  margin: 0 0 22px;
+  margin: 0;
   color: var(--ink);
-  font-size: clamp(24px, 2.3vw, 30px);
-  font-weight: 500;
-  letter-spacing: -0.025em;
-  text-align: center;
+  font-family: var(--font-serif);
+  font-size: clamp(28px, 3vw, 38px);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.005em;
+  text-wrap: balance;
+}
+
+.hero-rule {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 108px;
+  margin: 16px auto 30px;
+}
+
+.hero-rule::before,
+.hero-rule::after {
+  flex: 1;
+  height: 1px;
+  content: '';
+  background: linear-gradient(90deg, transparent, rgba(30, 58, 95, 0.26));
+}
+
+.hero-rule::after {
+  background: linear-gradient(90deg, rgba(30, 58, 95, 0.26), transparent);
+}
+
+.hero-rule i {
+  width: 5px;
+  height: 5px;
+  background: var(--cinnabar);
+  opacity: 0.72;
+  transform: rotate(45deg);
 }
 
 .empty-composer {
@@ -795,52 +941,105 @@ function tokenTitle(message: ChatMessage): string {
 }
 
 .example-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
   width: 100%;
-  margin-top: 16px;
+  margin-top: 20px;
 }
 
-.example-list button {
-  max-width: 100%;
-  padding: 6px 12px;
-  overflow: hidden;
-  color: var(--ink-faint);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 12px;
+.example-card {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  min-width: 0;
+  padding: 12px 13px;
+  color: var(--ink-soft);
+  text-align: left;
+  background: rgba(255, 255, 255, 0.74);
+  border: 1px solid rgba(16, 24, 40, 0.08);
+  border-radius: 14px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 8px 20px -20px rgba(30, 58, 95, 0.28);
   cursor: pointer;
+  backdrop-filter: blur(6px);
   transition:
-    color 0.18s ease,
-    border-color 0.18s ease,
-    background-color 0.18s ease;
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 
-.example-list button:hover:not(:disabled) {
-  color: var(--indigo);
-  background: var(--indigo-faint);
-  border-color: rgba(30, 58, 95, 0.22);
+.example-card:hover:not(:disabled) {
+  color: var(--ink);
+  background: #fff;
+  border-color: rgba(30, 58, 95, 0.18);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-2px);
 }
 
-.example-list button:disabled {
+.example-card:active:not(:disabled) {
+  transform: translateY(0) scale(0.995);
+}
+
+.example-card:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }
 
+.example-icon {
+  display: grid;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.06);
+  border-radius: 9px;
+  place-items: center;
+}
+
+.example-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.example-copy {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.example-arrow {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-muted);
+  opacity: 0;
+  transform: translateX(-3px);
+  transition:
+    opacity var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.example-card:hover .example-arrow {
+  opacity: 1;
+  transform: translateX(0);
+}
+
 .conversation {
   width: 100%;
-  max-width: 760px;
-  padding: 18px 0 4px;
+  max-width: 780px;
+  padding: 22px 0 6px;
   margin: 0 auto;
 }
 
 .turn + .turn {
-  margin-top: 28px;
+  margin-top: 30px;
 }
 
 .turn.is-user {
@@ -848,15 +1047,31 @@ function tokenTitle(message: ChatMessage): string {
   justify-content: flex-end;
 }
 
+.user-bubble {
+  max-width: 78%;
+  padding: 10px 16px 12px;
+  background: linear-gradient(160deg, #f2f6fa 0%, #e9eff6 100%);
+  border: 1px solid rgba(30, 58, 95, 0.08);
+  border-radius: 18px 18px 5px 18px;
+  box-shadow: 0 8px 20px -18px rgba(30, 58, 95, 0.38);
+}
+
+.user-kicker {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  line-height: 1.4;
+}
+
 .user-text {
-  max-width: 85%;
-  padding: 9px 14px;
   margin: 0;
   color: var(--ink);
-  background: #f1f3f5;
-  border-radius: 18px 18px 4px 18px;
   font-size: 15px;
-  line-height: 1.7;
+  line-height: 1.72;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
@@ -869,13 +1084,17 @@ function tokenTitle(message: ChatMessage): string {
 .assistant-mark {
   display: grid;
   flex: 0 0 auto;
-  width: 23px;
-  height: 23px;
-  margin-top: 3px;
+  width: 26px;
+  height: 26px;
+  margin-top: 2px;
   color: #fff;
-  background: var(--indigo);
-  border-radius: 7px;
-  font-size: 10px;
+  background: linear-gradient(150deg, #33587f, #17304d);
+  border-radius: 8px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 3px 8px -4px rgba(30, 58, 95, 0.4);
+  font-family: var(--font-serif);
+  font-size: 11px;
   font-weight: 600;
   place-items: center;
 }
@@ -887,9 +1106,9 @@ function tokenTitle(message: ChatMessage): string {
 
 .streaming-line {
   display: flex;
-  gap: 8px;
+  gap: 9px;
   align-items: center;
-  padding: 4px 0;
+  padding: 6px 0;
   color: var(--ink-faint);
   font-size: 13px;
 }
@@ -899,31 +1118,34 @@ function tokenTitle(message: ChatMessage): string {
   height: 6px;
   background: var(--indigo);
   border-radius: 50%;
-  animation: live-pulse 1s ease-in-out infinite;
+  animation: live-breathe 1.6s var(--ease) infinite;
 }
 
 .stream-cursor {
   display: inline-block;
   width: 2px;
-  height: 14px;
+  height: 15px;
   margin-left: 2px;
   vertical-align: -2px;
   background: var(--indigo);
+  border-radius: 1px;
   animation: cursor-blink 0.9s steps(2, start) infinite;
 }
 
 .stream-note {
-  padding: 7px 10px;
+  padding: 8px 11px;
   margin: 12px 0 0;
   color: var(--ink-faint);
   background: var(--surface-muted);
-  border-radius: 8px;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 9px;
   font-size: 12px;
 }
 
 .stream-note.is-error {
   color: var(--cinnabar);
   background: var(--cinnabar-faint);
+  border-color: rgba(178, 58, 43, 0.1);
 }
 
 .clarify-box {
@@ -931,16 +1153,17 @@ function tokenTitle(message: ChatMessage): string {
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  padding: 10px 12px;
+  padding: 11px 13px;
   margin-top: 14px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  background: linear-gradient(180deg, #fff, #fbfaf6);
+  border: 1px solid rgba(30, 58, 95, 0.09);
+  border-radius: 12px;
+  box-shadow: 0 4px 14px -14px rgba(30, 58, 95, 0.3);
 }
 
 .clarify-label {
   color: var(--ink-faint);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .clarify-options {
@@ -950,21 +1173,23 @@ function tokenTitle(message: ChatMessage): string {
 }
 
 .clarify-options button {
-  padding: 4px 10px;
+  padding: 5px 11px;
   color: var(--ink-soft);
-  background: var(--surface-muted);
+  background: #f4f2ec;
   border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 
 .clarify-options button:hover:not(:disabled) {
   color: var(--indigo);
-  background: var(--indigo-soft);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.1);
 }
 
 .clarify-options button:disabled {
@@ -1002,8 +1227,9 @@ function tokenTitle(message: ChatMessage): string {
   gap: 10px;
   align-items: center;
   justify-content: space-between;
-  padding-top: 9px;
-  margin-top: 10px;
+  padding-top: 10px;
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
 }
 
 .answer-meta,
@@ -1016,7 +1242,10 @@ function tokenTitle(message: ChatMessage): string {
 
 .answer-meta {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
 }
 
 .meta-warn {
@@ -1032,16 +1261,16 @@ function tokenTitle(message: ChatMessage): string {
 }
 
 .text-action {
-  padding: 3px 6px;
+  padding: 3px 9px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: 999px;
   font-size: 11px;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .text-action:hover:not(:disabled) {
@@ -1055,7 +1284,7 @@ function tokenTitle(message: ChatMessage): string {
 }
 
 .feedback-done {
-  padding: 3px 4px;
+  padding: 3px 7px;
   color: var(--ink-muted);
   font-size: 11px;
 }
@@ -1078,12 +1307,17 @@ function tokenTitle(message: ChatMessage): string {
 
 .composer-dock {
   flex: 0 0 auto;
-  padding: 8px clamp(16px, 3vw, 32px) 18px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, var(--surface) 32%);
+  padding: 8px clamp(16px, 3vw, 32px) 20px;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.94) 34%,
+    var(--surface) 100%
+  );
 }
 
 .composer-wrap {
-  max-width: 760px;
+  max-width: 780px;
   margin: 0 auto;
 }
 
@@ -1094,45 +1328,77 @@ function tokenTitle(message: ChatMessage): string {
   width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface);
+  background: linear-gradient(180deg, #fbfaf6 0%, #ffffff 150px);
   border-left: 1px solid transparent;
   opacity: 0;
   transition:
-    flex-basis 0.25s ease,
-    width 0.25s ease,
-    opacity 0.2s ease;
+    flex-basis var(--dur-slow) var(--ease),
+    width var(--dur-slow) var(--ease),
+    opacity var(--dur) var(--ease);
 }
 
 .source-panel.open {
-  flex-basis: 360px;
-  width: 360px;
+  flex-basis: 372px;
+  width: 372px;
   border-left-color: var(--line);
+  box-shadow: inset 10px 0 24px -26px rgba(30, 58, 95, 0.4);
   opacity: 1;
 }
 
 .source-panel-head {
   display: flex;
   flex: 0 0 auto;
+  gap: 12px;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 14px 11px 16px;
-  color: var(--ink);
+  padding: 15px 14px 12px 18px;
+  background: rgba(255, 255, 255, 0.6);
   border-bottom: 1px solid var(--line);
-  font-size: 13px;
+  backdrop-filter: blur(8px);
+}
+
+.source-panel-heading {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.source-panel-title {
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 14px;
   font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.source-panel-count {
+  padding: 1px 7px;
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
+  border: 1px solid rgba(178, 58, 43, 0.1);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.7;
 }
 
 .close-button {
   display: grid;
-  width: 26px;
-  height: 26px;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
   padding: 0;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   cursor: pointer;
   place-items: center;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .close-button:hover {
@@ -1147,17 +1413,19 @@ function tokenTitle(message: ChatMessage): string {
 
 .source-panel-body {
   flex: 1;
-  padding: 12px;
+  padding: 14px 14px 20px;
   overflow-y: auto;
 }
 
-@keyframes live-pulse {
+@keyframes live-breathe {
   0%,
   100% {
-    opacity: 0.25;
+    opacity: 0.45;
+    box-shadow: 0 0 0 0 rgba(30, 58, 95, 0.18);
   }
   50% {
     opacity: 1;
+    box-shadow: 0 0 0 4px rgba(30, 58, 95, 0);
   }
 }
 
@@ -1178,19 +1446,19 @@ function tokenTitle(message: ChatMessage): string {
     bottom: 0;
     z-index: 40;
     flex-basis: auto;
-    width: min(360px, 92vw);
+    width: min(380px, 94vw);
     border-left: 1px solid var(--line);
     box-shadow: var(--shadow-pop);
     opacity: 0;
     pointer-events: none;
     transform: translateX(100%);
     transition:
-      transform 0.25s ease,
-      opacity 0.2s ease;
+      transform var(--dur-slow) var(--ease),
+      opacity var(--dur) var(--ease);
   }
 
   .source-panel.open {
-    width: min(360px, 92vw);
+    width: min(380px, 94vw);
     opacity: 1;
     pointer-events: auto;
     transform: translateX(0);
@@ -1199,12 +1467,12 @@ function tokenTitle(message: ChatMessage): string {
 
 @media (max-width: 760px) {
   .chat-topbar {
-    height: 44px;
+    height: 46px;
     padding: 0 8px;
   }
 
   .topbar-session {
-    max-width: 150px;
+    display: none;
   }
 
   .chat-scroll {
@@ -1212,32 +1480,45 @@ function tokenTitle(message: ChatMessage): string {
   }
 
   .empty-state h1 {
-    margin-bottom: 18px;
-    font-size: 23px;
+    font-size: 26px;
+  }
+
+  .hero-rule {
+    width: 92px;
+    margin: 14px auto 22px;
   }
 
   .example-list {
-    gap: 6px;
-    justify-content: flex-start;
+    grid-template-columns: 1fr;
+    gap: 8px;
+    margin-top: 16px;
   }
 
-  .example-list button {
-    max-width: 100%;
-    padding: 6px 10px;
-    font-size: 11px;
+  .example-card {
+    padding: 11px 12px;
+    border-radius: 12px;
+  }
+
+  .example-arrow {
+    opacity: 0.45;
+    transform: none;
   }
 
   .conversation {
-    padding-top: 12px;
+    padding-top: 14px;
   }
 
   .turn + .turn {
-    margin-top: 24px;
+    margin-top: 26px;
+  }
+
+  .user-bubble {
+    max-width: 90%;
+    padding: 9px 13px 10px;
   }
 
   .user-text {
-    max-width: 92%;
-    font-size: 14px;
+    font-size: 14.5px;
   }
 
   .assistant-row {
@@ -1245,14 +1526,22 @@ function tokenTitle(message: ChatMessage): string {
   }
 
   .assistant-mark {
-    width: 21px;
-    height: 21px;
-    border-radius: 6px;
-    font-size: 9px;
+    width: 23px;
+    height: 23px;
+    border-radius: 7px;
+    font-size: 10px;
   }
 
   .composer-dock {
     padding: 6px 12px 12px;
+  }
+
+  .source-panel-head {
+    padding: 13px 12px 11px 15px;
+  }
+
+  .source-panel-body {
+    padding: 12px 12px 18px;
   }
 
   .answer-foot {

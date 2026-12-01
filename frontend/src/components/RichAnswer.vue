@@ -155,26 +155,34 @@ function parseBlocks(content: string): AnswerBlock[] {
 
 <style scoped>
 .rich-answer {
-  color: var(--ink);
+  color: #263244;
   font-size: 15px;
-  line-height: 1.75;
+  line-height: 1.82;
   overflow-wrap: anywhere;
+  font-feature-settings: 'kern' 1;
 }
 
 .rich-answer p {
-  margin: 0 0 13px;
+  margin: 0 0 15px;
 }
 
 .rich-answer p:last-child {
   margin-bottom: 0;
 }
 
+.rich-answer strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .rich-answer h4 {
-  margin: 22px 0 9px;
-  font-family: var(--font-sans);
+  margin: 26px 0 10px;
+  color: var(--ink);
+  font-family: var(--font-serif);
   font-size: 16px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  line-height: 1.55;
+  letter-spacing: 0.01em;
 }
 
 .rich-answer h4.level-1,
@@ -182,30 +190,41 @@ function parseBlocks(content: string): AnswerBlock[] {
   font-size: 18px;
 }
 
+.rich-answer h4:first-child {
+  margin-top: 0;
+}
+
 .rich-answer ol,
 .rich-answer ul {
-  padding-left: 22px;
-  margin: 0 0 13px;
+  padding-left: 1.4em;
+  margin: 0 0 15px;
 }
 
 .rich-answer li {
   padding-left: 3px;
-  margin-bottom: 6px;
+  margin-bottom: 7px;
 }
 
 .rich-answer li::marker {
   color: var(--indigo);
-  font-family: Georgia, serif;
-  font-size: 0.9em;
+  font-family: var(--font-serif);
+  font-size: 0.92em;
+}
+
+.rich-answer ol li::marker {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  font-variant-numeric: tabular-nums;
 }
 
 .rich-answer blockquote {
-  padding: 10px 14px;
-  margin: 14px 0;
+  padding: 12px 16px;
+  margin: 16px 0;
   color: var(--ink-soft);
-  background: var(--indigo-faint);
-  border-left: 2px solid var(--indigo);
-  border-radius: 0 8px 8px 0;
+  background: linear-gradient(180deg, #faf8f2, #f7f4ed);
+  border: 1px solid rgba(30, 58, 95, 0.1);
+  border-radius: 10px;
+  font-size: 14.5px;
 }
 
 .rich-answer blockquote p {
@@ -214,7 +233,7 @@ function parseBlocks(content: string): AnswerBlock[] {
 
 .rich-answer hr {
   height: 1px;
-  margin: 20px 0;
+  margin: 24px 0;
   background: var(--line);
   border: 0;
 }

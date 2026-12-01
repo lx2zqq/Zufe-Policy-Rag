@@ -3,6 +3,7 @@ import { ElMessage } from 'element-plus'
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import BrandMark from '@/components/BrandMark.vue'
 import { useAuthStore } from '@/stores/auth'
 
 type AuthMode = 'login' | 'register'
@@ -110,222 +111,366 @@ async function submitRegister(): Promise<void> {
 
 <template>
   <div class="login-page">
-    <div class="login-card">
-      <div class="login-brand">
-        <span class="brand-mark" aria-hidden="true">浙</span>
-        <span class="brand-text">浙财政策</span>
-      </div>
-
-      <div class="mode-tabs" role="tablist" aria-label="登录或注册">
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="mode === 'login'"
-          :class="{ active: mode === 'login' }"
-          @click="switchMode('login')"
-        >
-          登录
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="mode === 'register'"
-          :class="{ active: mode === 'register' }"
-          @click="switchMode('register')"
-        >
-          注册
-        </button>
-      </div>
-
-      <form
-        v-if="mode === 'login'"
-        class="auth-form"
-        novalidate
-        @submit.prevent="submitLogin"
-      >
-        <label class="field">
-          <span>用户名</span>
-          <el-input
-            v-model="loginForm.username"
-            size="large"
-            autocomplete="username"
-            placeholder="用户名"
-          />
-        </label>
-
-        <label class="field">
-          <span>密码</span>
-          <el-input
-            v-model="loginForm.password"
-            type="password"
-            size="large"
-            autocomplete="current-password"
-            placeholder="密码"
-            show-password
-          />
-        </label>
-
-        <el-alert
-          v-if="errorMessage"
-          :title="errorMessage"
-          type="error"
-          :closable="false"
-          show-icon
-        />
-
-        <el-button
-          class="submit-button"
-          type="primary"
-          size="large"
-          native-type="submit"
-          :loading="submitting"
-        >
-          登录
-        </el-button>
-      </form>
-
-      <form
-        v-else
-        class="auth-form"
-        novalidate
-        @submit.prevent="submitRegister"
-      >
-        <label class="field">
-          <span>用户名</span>
-          <el-input
-            v-model="registerForm.username"
-            size="large"
-            autocomplete="username"
-            placeholder="3–50 位字母、数字或下划线"
-          />
-        </label>
-
-        <label class="field">
-          <span>密码</span>
-          <el-input
-            v-model="registerForm.password"
-            type="password"
-            size="large"
-            autocomplete="new-password"
-            placeholder="至少 8 位"
-            show-password
-          />
-        </label>
-
-        <div class="field-row">
-          <label class="field">
-            <span>年级</span>
-            <el-input
-              v-model="registerForm.grade"
-              size="large"
-              maxlength="4"
-              inputmode="numeric"
-              placeholder="可留空"
-            />
-          </label>
-
-          <label class="field">
-            <span>类别</span>
-            <el-select
-              v-model="registerForm.studentType"
-              size="large"
-              class="full-width"
-            >
-              <el-option
-                v-for="studentType in studentTypes"
-                :key="studentType"
-                :label="studentType"
-                :value="studentType"
-              />
-            </el-select>
-          </label>
+    <div class="login-shell">
+      <aside class="login-aside">
+        <div class="aside-brand">
+          <BrandMark :size="34" inverse />
+          <span class="aside-brand-name">浙财政策</span>
         </div>
 
-        <el-alert
-          v-if="errorMessage"
-          :title="errorMessage"
-          type="error"
-          :closable="false"
-          show-icon
-        />
+        <div class="aside-copy">
+          <p class="aside-eyebrow">浙江财经大学</p>
+          <h1>政策有据，<br />一问即达。</h1>
+          <p class="aside-desc">版本感知的政策检索，逐条回到公开原文。</p>
+        </div>
 
-        <el-button
-          class="submit-button"
-          type="primary"
-          size="large"
-          native-type="submit"
-          :loading="submitting"
-        >
-          创建账号
-        </el-button>
-      </form>
+        <ul class="aside-points">
+          <li>版本沿革与效力状态</li>
+          <li>原文条款逐条溯源</li>
+          <li>通知、指南与校历同步</li>
+        </ul>
+      </aside>
+
+      <main class="login-main">
+        <div class="login-form-wrap">
+          <div class="mode-tabs" role="tablist" aria-label="登录或注册">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="mode === 'login'"
+              :class="{ active: mode === 'login' }"
+              @click="switchMode('login')"
+            >
+              登录
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="mode === 'register'"
+              :class="{ active: mode === 'register' }"
+              @click="switchMode('register')"
+            >
+              注册
+            </button>
+          </div>
+
+          <form
+            v-if="mode === 'login'"
+            class="auth-form"
+            novalidate
+            @submit.prevent="submitLogin"
+          >
+            <label class="field">
+              <span>用户名</span>
+              <el-input
+                v-model="loginForm.username"
+                size="large"
+                autocomplete="username"
+                placeholder="用户名"
+              />
+            </label>
+
+            <label class="field">
+              <span>密码</span>
+              <el-input
+                v-model="loginForm.password"
+                type="password"
+                size="large"
+                autocomplete="current-password"
+                placeholder="密码"
+                show-password
+              />
+            </label>
+
+            <el-alert
+              v-if="errorMessage"
+              :title="errorMessage"
+              type="error"
+              :closable="false"
+              show-icon
+            />
+
+            <el-button
+              class="submit-button"
+              type="primary"
+              size="large"
+              native-type="submit"
+              :loading="submitting"
+            >
+              登录
+            </el-button>
+          </form>
+
+          <form
+            v-else
+            class="auth-form"
+            novalidate
+            @submit.prevent="submitRegister"
+          >
+            <label class="field">
+              <span>用户名</span>
+              <el-input
+                v-model="registerForm.username"
+                size="large"
+                autocomplete="username"
+                placeholder="3–50 位字母、数字或下划线"
+              />
+            </label>
+
+            <label class="field">
+              <span>密码</span>
+              <el-input
+                v-model="registerForm.password"
+                type="password"
+                size="large"
+                autocomplete="new-password"
+                placeholder="至少 8 位"
+                show-password
+              />
+            </label>
+
+            <div class="field-row">
+              <label class="field">
+                <span>年级</span>
+                <el-input
+                  v-model="registerForm.grade"
+                  size="large"
+                  maxlength="4"
+                  inputmode="numeric"
+                  placeholder="可留空"
+                />
+              </label>
+
+              <label class="field">
+                <span>类别</span>
+                <el-select
+                  v-model="registerForm.studentType"
+                  size="large"
+                  class="full-width"
+                >
+                  <el-option
+                    v-for="studentType in studentTypes"
+                    :key="studentType"
+                    :label="studentType"
+                    :value="studentType"
+                  />
+                </el-select>
+              </label>
+            </div>
+
+            <el-alert
+              v-if="errorMessage"
+              :title="errorMessage"
+              type="error"
+              :closable="false"
+              show-icon
+            />
+
+            <el-button
+              class="submit-button"
+              type="primary"
+              size="large"
+              native-type="submit"
+              :loading="submitting"
+            >
+              创建账号
+            </el-button>
+          </form>
+        </div>
+      </main>
     </div>
   </div>
 </template>
 
 <style scoped>
 .login-page {
+  position: relative;
   display: grid;
   min-height: 100vh;
-  padding: 24px;
+  padding: clamp(18px, 4vw, 52px);
+  overflow: hidden;
   background:
-    radial-gradient(circle at 50% 0%, rgba(30, 58, 95, 0.05), transparent 32%),
-    var(--bg);
+    radial-gradient(880px 600px at 50% -10%, rgba(30, 58, 95, 0.11), transparent 62%),
+    radial-gradient(620px 520px at 84% 92%, rgba(214, 178, 122, 0.16), transparent 68%),
+    var(--canvas);
   place-items: center;
 }
 
-.login-card {
-  width: min(100%, 392px);
-  padding: 26px 28px 28px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  box-shadow: 0 16px 50px rgba(15, 23, 42, 0.07);
+.login-page::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: '';
+  background-image: radial-gradient(rgba(30, 58, 95, 0.09) 0.7px, transparent 0.85px);
+  background-size: 22px 22px;
+  opacity: 0.5;
+  mask-image: radial-gradient(ellipse 70% 70% at 50% 40%, #000 0%, transparent 78%);
 }
 
-.login-brand {
+.login-shell {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+  width: min(100%, 980px);
+  min-height: 580px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid rgba(16, 24, 40, 0.08);
+  border-radius: 30px;
+  box-shadow: var(--shadow-pop);
+}
+
+.login-aside {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 38px 40px 34px;
+  overflow: hidden;
+  color: #fff;
+  background:
+    radial-gradient(420px 340px at 14% -6%, rgba(214, 178, 122, 0.2), transparent 64%),
+    radial-gradient(440px 420px at 100% 92%, rgba(255, 255, 255, 0.1), transparent 66%),
+    linear-gradient(152deg, #264a71 0%, #1c3859 46%, #122740 100%);
+}
+
+.login-aside::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: '';
+  background-image: radial-gradient(rgba(255, 255, 255, 0.26) 0.65px, transparent 0.8px);
+  background-size: 20px 20px;
+  opacity: 0.16;
+  mask-image: radial-gradient(ellipse 72% 72% at 50% 42%, #000 0%, transparent 76%);
+}
+
+.login-aside::after {
+  position: absolute;
+  right: -120px;
+  bottom: -140px;
+  width: 380px;
+  height: 380px;
+  pointer-events: none;
+  content: '';
+  background: radial-gradient(circle, rgba(214, 178, 122, 0.16), transparent 65%);
+  border-radius: 50%;
+}
+
+.aside-brand {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 11px;
+  align-items: center;
+}
+
+.aside-brand-name {
+  color: #fff;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.aside-copy {
+  position: relative;
+  z-index: 1;
+  margin-top: clamp(46px, 9vh, 86px);
+}
+
+.aside-eyebrow {
+  margin: 0 0 12px;
+  color: rgba(255, 255, 255, 0.58);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+}
+
+.aside-copy h1 {
+  margin: 0;
+  color: #fff;
+  font-family: var(--font-serif);
+  font-size: clamp(32px, 3.2vw, 44px);
+  font-weight: 600;
+  line-height: 1.38;
+  letter-spacing: 0.01em;
+}
+
+.aside-desc {
+  max-width: 300px;
+  margin: 16px 0 0;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 13px;
+  line-height: 1.9;
+}
+
+.aside-points {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0;
+  margin: auto 0 0;
+  list-style: none;
+}
+
+.aside-points li {
   display: flex;
   gap: 9px;
   align-items: center;
-  justify-content: center;
-  margin-bottom: 22px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 11.5px;
 }
 
-.brand-mark {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  color: #fff;
-  background: var(--indigo);
-  border-radius: 8px;
-  font-size: 15px;
-  font-weight: 600;
-  place-items: center;
+.aside-points li::before {
+  width: 4px;
+  height: 4px;
+  content: '';
+  background: #d6b27a;
+  opacity: 0.9;
+  transform: rotate(45deg);
 }
 
-.brand-text {
-  color: var(--ink);
-  font-size: 16px;
-  font-weight: 600;
+.login-main {
+  display: flex;
+  align-items: center;
+  padding: clamp(30px, 4vw, 48px) clamp(26px, 3.6vw, 44px);
+  background: linear-gradient(180deg, #fff, #fdfcf9);
+}
+
+.login-form-wrap {
+  width: 100%;
+  max-width: 360px;
+  margin: 0 auto;
 }
 
 .mode-tabs {
   display: flex;
-  gap: 20px;
-  justify-content: center;
-  margin-bottom: 22px;
-  border-bottom: 1px solid var(--line);
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 26px;
+  background: #f2f0ea;
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 2px rgba(16, 24, 40, 0.06),
+    inset 0 0 0 1px rgba(16, 24, 40, 0.03);
 }
 
 .mode-tabs button {
-  position: relative;
-  padding: 0 1px 10px;
+  flex: 1;
+  padding: 8px 0;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  font-size: 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
   cursor: pointer;
-  transition: color 0.18s ease;
+  transition:
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .mode-tabs button:hover {
@@ -333,25 +478,20 @@ async function submitRegister(): Promise<void> {
 }
 
 .mode-tabs button.active {
-  color: var(--indigo);
-  font-weight: 500;
-}
-
-.mode-tabs button.active::after {
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  content: '';
-  background: var(--indigo);
-  border-radius: 2px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  font-weight: 600;
 }
 
 .auth-form {
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 16px;
+  animation: form-in var(--dur-slow) var(--ease) both;
 }
 
 .field {
@@ -368,15 +508,18 @@ async function submitRegister(): Promise<void> {
 
 .field :deep(.el-input__wrapper),
 .field :deep(.el-select__wrapper) {
-  min-height: 44px;
+  min-height: 46px;
   background: var(--surface);
-  border-radius: 10px;
+  border-radius: 11px;
   box-shadow: 0 0 0 1px var(--line) inset;
+  transition: box-shadow var(--dur) var(--ease);
 }
 
 .field :deep(.el-input__wrapper.is-focus),
 .field :deep(.el-select__wrapper.is-focused) {
-  box-shadow: 0 0 0 1px var(--indigo) inset;
+  box-shadow:
+    0 0 0 1px var(--indigo) inset,
+    0 0 0 4px rgba(30, 58, 95, 0.07);
 }
 
 .field-row {
@@ -391,18 +534,106 @@ async function submitRegister(): Promise<void> {
 
 .submit-button {
   width: 100%;
-  height: 44px;
-  margin-top: 4px;
+  height: 46px;
+  margin-top: 6px;
+  border-radius: 11px;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.login-main :deep(.el-alert) {
+  border-radius: 10px;
+}
+
+@keyframes form-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 900px) {
+  .login-page {
+    padding: 18px;
+  }
+
+  .login-shell {
+    grid-template-columns: 1fr;
+    min-height: auto;
+    border-radius: 24px;
+  }
+
+  .login-aside {
+    padding: 26px 26px 24px;
+  }
+
+  .aside-copy {
+    margin-top: 24px;
+  }
+
+  .aside-copy h1 {
+    font-size: 28px;
+  }
+
+  .aside-desc {
+    max-width: none;
+    margin-top: 10px;
+  }
+
+  .aside-points {
+    display: none;
+  }
+
+  .login-main {
+    padding: 26px 24px 30px;
+  }
+
+  .login-form-wrap {
+    max-width: 400px;
+  }
 }
 
 @media (max-width: 480px) {
   .login-page {
-    padding: 14px;
+    padding: 10px;
   }
 
-  .login-card {
-    padding: 22px 20px;
-    border-radius: 16px;
+  .login-shell {
+    border-radius: 20px;
+  }
+
+  .login-aside {
+    padding: 22px 20px 20px;
+  }
+
+  .aside-brand-name {
+    font-size: 16px;
+  }
+
+  .aside-eyebrow {
+    margin-bottom: 8px;
+    font-size: 9px;
+  }
+
+  .aside-copy h1 {
+    font-size: 25px;
+  }
+
+  .aside-desc {
+    font-size: 12px;
+    line-height: 1.8;
+  }
+
+  .login-main {
+    padding: 22px 18px 24px;
+  }
+
+  .mode-tabs {
+    margin-bottom: 20px;
   }
 
   .field-row {

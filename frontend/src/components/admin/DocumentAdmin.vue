@@ -611,6 +611,10 @@ async function saveEdit(): Promise<void> {
       </div>
 
       <div v-else class="policy-table">
+        <div class="policy-table-head" aria-hidden="true">
+          <span>政策条目</span>
+          <span>操作</span>
+        </div>
         <article
           v-for="policy in listResult.items"
           :key="policy.id"
@@ -793,8 +797,8 @@ async function saveEdit(): Promise<void> {
   border: 1px dashed var(--line-strong);
   cursor: pointer;
   transition:
-    border-color 0.18s ease,
-    background-color 0.18s ease;
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .file-drop:hover {
@@ -1087,17 +1091,35 @@ async function saveEdit(): Promise<void> {
   flex-direction: column;
 }
 
+.policy-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 18px;
+  color: var(--ink-muted);
+  background: #f7f5f0;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
 .policy-row {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 16px;
+  padding: 12px 18px;
   border-bottom: 1px solid var(--line);
+  transition: background-color var(--dur-fast) var(--ease);
 }
 
 .policy-row:last-child {
   border-bottom: 0;
+}
+
+.policy-row:hover {
+  background: #fbfaf6;
 }
 
 .policy-main {
@@ -1107,33 +1129,39 @@ async function saveEdit(): Promise<void> {
 .policy-title-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
   gap: 7px;
+  align-items: baseline;
 }
 
 .policy-title-row strong {
-  font-family: var(--font-display);
-  font-size: 13px;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.55;
 }
 
 .policy-title-row .status-tag {
-  font-size: 12px;
+  font-size: 9.5px;
 }
 
 .policy-number {
-  margin: 2px 0 0;
-  color: var(--ink-faint);
-  font-size: 12px;
+  margin: 3px 0 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .policy-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 3px 9px;
-  margin-top: 5px;
-  color: var(--ink-faint);
-  font-size: 12px;
+  gap: 3px 0;
+  margin-top: 4px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .policy-meta span {
@@ -1150,29 +1178,37 @@ async function saveEdit(): Promise<void> {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   padding: 10px;
   border-top: 1px solid var(--line);
 }
 
 .list-foot button {
-  min-width: 25px;
-  padding: 3px 7px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
   color: var(--ink-faint);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  font-size: 11px;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .list-foot button:hover:not(:disabled) {
-  border-color: var(--line);
+  color: var(--ink);
+  background: var(--surface-muted);
 }
 
 .list-foot button.active {
-  color: var(--surface-strong);
-  background: var(--indigo);
+  color: #fff;
+  background: linear-gradient(160deg, #31577f, var(--indigo-deep));
+  box-shadow: 0 4px 10px -6px rgba(30, 58, 95, 0.45);
 }
 
 .list-foot button:disabled {

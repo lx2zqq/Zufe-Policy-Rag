@@ -271,6 +271,52 @@ function typeClass(type: NoticeType): string {
             <div class="notice-main">
               <div class="notice-meta">
                 <span class="type-badge" :class="typeClass(notice.notice_type)">
+                  <svg v-if="notice.notice_type === 'notice'" viewBox="0 0 20 20" aria-hidden="true">
+                    <path
+                      d="M5 3.8h7.2l2.8 2.8v9.6H5V3.8Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linejoin="round"
+                      stroke-width="1.3"
+                    />
+                    <path
+                      d="M12 4v2.8h2.8M7.5 10h4.6M7.5 12.5h4.6"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.2"
+                    />
+                  </svg>
+                  <svg v-else-if="notice.notice_type === 'guide'" viewBox="0 0 20 20" aria-hidden="true">
+                    <circle cx="5" cy="5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.2" />
+                    <circle cx="15" cy="15" r="1.6" fill="none" stroke="currentColor" stroke-width="1.2" />
+                    <path
+                      d="M5 6.8v2.5a3 3 0 0 0 3 3h4a3 3 0 0 1 3 3"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.2"
+                    />
+                  </svg>
+                  <svg v-else viewBox="0 0 20 20" aria-hidden="true">
+                    <rect
+                      x="3.8"
+                      y="5"
+                      width="12.4"
+                      height="10.5"
+                      rx="2"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.3"
+                    />
+                    <path
+                      d="M3.8 8.3h12.4M6.9 3.5v3M13.1 3.5v3"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.2"
+                    />
+                  </svg>
                   {{ NOTICE_TYPE_LABELS[notice.notice_type] }}
                 </span>
                 <span
@@ -304,11 +350,23 @@ function typeClass(type: NoticeType): string {
                 <a
                   v-for="(link, index) in notice.attachment_links"
                   :key="link"
+                  class="attachment-chip"
                   :href="link"
+                  :title="attachmentName(link)"
+                  :aria-label="`附件 ${index + 1}：${attachmentName(link)}`"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  附件 {{ index + 1 }} · {{ attachmentName(link) }}
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path
+                      d="M14.3 8.6 8.8 14.1a3.1 3.1 0 0 1-4.4-4.4l6-6a2.2 2.2 0 0 1 3.1 3.1L7.6 12.7a1.2 1.2 0 0 1-1.7-1.7l5.4-5.4"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.2"
+                    />
+                  </svg>
+                  <span class="attachment-index">附件 {{ index + 1 }}</span>
                 </a>
               </div>
             </div>
@@ -319,7 +377,17 @@ function typeClass(type: NoticeType): string {
               target="_blank"
               rel="noopener noreferrer"
             >
-              原文 ↗
+              <span>原文</span>
+              <svg viewBox="0 0 12 12" aria-hidden="true">
+                <path
+                  d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="1.1"
+                />
+              </svg>
             </a>
           </article>
         </div>
@@ -380,11 +448,23 @@ function typeClass(type: NoticeType): string {
               <a
                 v-for="(link, index) in notice.attachment_links"
                 :key="link"
+                class="attachment-chip is-mini"
                 :href="link"
+                :title="attachmentName(link)"
+                :aria-label="`附件 ${index + 1}：${attachmentName(link)}`"
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                附件 {{ index + 1 }} ↗
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path
+                    d="M14.3 8.6 8.8 14.1a3.1 3.1 0 0 1-4.4-4.4l6-6a2.2 2.2 0 0 1 3.1 3.1L7.6 12.7a1.2 1.2 0 0 1-1.7-1.7l5.4-5.4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-width="1.2"
+                  />
+                </svg>
+                <span class="attachment-index">附件 {{ index + 1 }}</span>
               </a>
             </div>
           </article>
@@ -404,19 +484,22 @@ function typeClass(type: NoticeType): string {
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .type-pills {
   display: flex;
   gap: 2px;
   padding: 3px;
-  background: rgba(15, 23, 42, 0.045);
+  background: rgba(16, 24, 40, 0.045);
   border-radius: 999px;
+  box-shadow:
+    inset 0 1px 2px rgba(16, 24, 40, 0.06),
+    inset 0 0 0 1px rgba(16, 24, 40, 0.03);
 }
 
 .type-pills button {
-  padding: 5px 11px;
+  padding: 5px 12px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
@@ -424,9 +507,9 @@ function typeClass(type: NoticeType): string {
   font-size: 12px;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease,
-    box-shadow 0.18s ease;
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .type-pills button:hover {
@@ -436,7 +519,10 @@ function typeClass(type: NoticeType): string {
 .type-pills button.active {
   color: var(--ink);
   background: var(--surface);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 9px -5px rgba(30, 58, 95, 0.24);
   font-weight: 500;
 }
 
@@ -444,12 +530,23 @@ function typeClass(type: NoticeType): string {
   display: flex;
   gap: 7px;
   align-items: center;
-  width: 200px;
-  height: 34px;
-  padding: 0 11px;
+  width: 210px;
+  height: 36px;
+  padding: 0 12px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 11px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.search-box:focus-within {
+  border-color: rgba(30, 58, 95, 0.3);
+  box-shadow:
+    0 0 0 3px rgba(30, 58, 95, 0.07),
+    0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
 .search-box svg {
@@ -480,21 +577,29 @@ function typeClass(type: NoticeType): string {
 }
 
 .toolbar-select select {
-  height: 34px;
-  padding: 0 28px 0 11px;
+  height: 36px;
+  padding: 0 30px 0 12px;
   color: var(--ink-soft);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 11px;
   outline: none;
   font-size: 12px;
   cursor: pointer;
   appearance: none;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.toolbar-select select:focus-visible {
+  border-color: rgba(30, 58, 95, 0.3);
+  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.07);
 }
 
 .toolbar-select svg {
   position: absolute;
-  right: 10px;
+  right: 11px;
   width: 10px;
   height: 10px;
   color: var(--ink-muted);
@@ -521,9 +626,10 @@ function typeClass(type: NoticeType): string {
   position: relative;
   width: 28px;
   height: 16px;
-  background: rgba(15, 23, 42, 0.12);
+  background: rgba(16, 24, 40, 0.12);
   border-radius: 999px;
-  transition: background-color 0.18s ease;
+  box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.08);
+  transition: background-color var(--dur) var(--ease);
 }
 
 .active-toggle span::after {
@@ -535,7 +641,8 @@ function typeClass(type: NoticeType): string {
   content: '';
   background: #fff;
   border-radius: 50%;
-  transition: transform 0.18s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+  transition: transform var(--dur) var(--ease);
 }
 
 .active-toggle input:checked + span {
@@ -554,6 +661,9 @@ function typeClass(type: NoticeType): string {
   border-radius: 7px;
   font-size: 12px;
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .reset-button:hover {
@@ -564,13 +674,15 @@ function typeClass(type: NoticeType): string {
 .filter-count {
   margin-left: auto;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .notice-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 0.42fr);
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 0.42fr);
+  gap: 14px;
   align-items: start;
 }
 
@@ -583,10 +695,26 @@ function typeClass(type: NoticeType): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
+  padding: 13px 18px;
   color: var(--ink-faint);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
   border-bottom: 1px solid var(--line);
   font-size: 11px;
+}
+
+.list-head span:first-child {
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.list-head span:last-child {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .list-loading {
@@ -601,8 +729,9 @@ function typeClass(type: NoticeType): string {
   flex-direction: column;
   gap: 9px;
   padding: 14px;
-  background: var(--surface-muted);
-  border-radius: 10px;
+  background: #fbfaf6;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 12px;
 }
 
 .loading-card .short {
@@ -614,7 +743,7 @@ function typeClass(type: NoticeType): string {
 }
 
 .list-error {
-  padding: 24px 16px;
+  padding: 24px 18px;
   margin: 0;
   color: var(--cinnabar);
   font-size: 12px;
@@ -623,88 +752,123 @@ function typeClass(type: NoticeType): string {
 .notice-list {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  padding: 12px;
 }
 
 .notice-item {
   display: flex;
-  gap: 12px;
+  gap: 14px;
   justify-content: space-between;
   padding: 16px;
-  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  background: linear-gradient(180deg, #fff, #fdfcf9);
+  border: 1px solid rgba(16, 24, 40, 0.07);
+  border-radius: 14px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 8px 22px -22px rgba(30, 58, 95, 0.35);
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 
-.notice-item:last-child {
-  border-bottom: 0;
+.notice-item:hover {
+  border-color: rgba(30, 58, 95, 0.13);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-1px);
 }
 
 .notice-item.is-expired {
-  background: rgba(15, 23, 42, 0.015);
+  background: #fcfbf8;
 }
 
 .notice-main {
+  flex: 1;
   min-width: 0;
 }
 
 .notice-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 7px;
   align-items: center;
 }
 
 .type-badge {
-  padding: 1px 6px;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 3px 8px;
   color: var(--ink-faint);
   background: var(--surface-muted);
-  border-radius: 4px;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 6px;
   font-size: 10px;
+  font-weight: 500;
+}
+
+.type-badge svg {
+  width: 11px;
+  height: 11px;
 }
 
 .type-badge.is-notice {
   color: var(--indigo);
   background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.08);
 }
 
 .type-badge.is-guide {
-  color: var(--indigo);
-  background: var(--indigo-faint);
+  color: var(--moss);
+  background: var(--success-faint);
+  border-color: rgba(47, 125, 91, 0.1);
 }
 
 .type-badge.is-calendar {
-  color: var(--ink-faint);
-  background: var(--surface-muted);
+  color: var(--amber);
+  background: var(--amber-faint);
+  border-color: rgba(180, 83, 9, 0.1);
 }
 
 .notice-meta .status-tag {
-  font-size: 10px;
+  font-size: 9.5px;
 }
 
 .notice-date {
+  margin-left: auto;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .notice-item h3 {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   color: var(--ink);
-  font-size: 14px;
+  font-family: var(--font-serif);
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.5;
+  line-height: 1.55;
+  letter-spacing: 0.005em;
 }
 
 .notice-sub {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .notice-content {
   display: -webkit-box;
-  margin: 8px 0 0;
+  margin: 9px 0 0;
   overflow: hidden;
   color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.75;
+  font-size: 12.5px;
+  line-height: 1.82;
   white-space: pre-wrap;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
@@ -722,56 +886,110 @@ function typeClass(type: NoticeType): string {
   color: var(--indigo);
   background: transparent;
   border: 0;
-  font-size: 11px;
+  font-size: 10.5px;
   cursor: pointer;
+  text-underline-offset: 3px;
+}
+
+.expand-button:hover {
+  text-decoration: underline;
 }
 
 .attachment-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px 10px;
-  margin-top: 8px;
+  gap: 6px;
+  margin-top: 10px;
 }
 
-.attachment-list a {
+.attachment-chip {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  padding: 5px 9px;
+  color: var(--ink-soft);
+  background: #fbfaf6;
+  border: 1px solid rgba(16, 24, 40, 0.06);
+  border-radius: 7px;
+  font-size: 10px;
+  transition:
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.attachment-chip svg {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  color: var(--ink-muted);
+}
+
+.attachment-index {
+  flex: 0 0 auto;
+  color: var(--ink-faint);
+}
+
+.attachment-chip:hover {
   color: var(--indigo);
-  font-size: 11px;
-}
-
-.attachment-list a:hover {
-  text-decoration: underline;
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.12);
 }
 
 .notice-link {
+  display: inline-flex;
   flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+  align-self: flex-start;
+  padding: 6px 9px;
   color: var(--indigo);
-  font-size: 11px;
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.07);
+  border-radius: 8px;
+  font-size: 10.5px;
+  font-weight: 500;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.notice-link svg {
+  width: 9px;
+  height: 9px;
 }
 
 .notice-link:hover {
-  text-decoration: underline;
+  background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.12);
 }
 
 .pager {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
+  gap: 3px;
   align-items: center;
   justify-content: center;
-  padding: 9px;
+  padding: 10px;
   border-top: 1px solid var(--line);
 }
 
 .pager button {
-  min-width: 24px;
-  height: 24px;
-  padding: 0 6px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 6px;
-  font-size: 11px;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .pager button:hover:not(:disabled) {
@@ -781,7 +999,8 @@ function typeClass(type: NoticeType): string {
 
 .pager button.active {
   color: #fff;
-  background: var(--indigo);
+  background: linear-gradient(160deg, #31577f, var(--indigo-deep));
+  box-shadow: 0 4px 10px -6px rgba(30, 58, 95, 0.45);
 }
 
 .pager button:disabled {
@@ -792,31 +1011,40 @@ function typeClass(type: NoticeType): string {
 .calendar-panel {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  background: linear-gradient(180deg, #fff, #fdfaf4);
+  border-color: rgba(180, 83, 9, 0.14);
 }
 
 .calendar-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  padding: 16px;
+  padding: 20px 18px 16px;
+  background: linear-gradient(180deg, #fff, #fbf8f1);
   border-bottom: 1px solid var(--line);
 }
 
 .calendar-head span {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-family: var(--font-serif);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
 }
 
 .calendar-head strong {
-  color: var(--indigo);
-  font-size: 24px;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 25px;
   font-weight: 500;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.01em;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .calendar-body {
-  padding: 0 16px 12px;
+  padding: 4px 18px 14px;
 }
 
 .calendar-loading {
@@ -838,19 +1066,47 @@ function typeClass(type: NoticeType): string {
 }
 
 .calendar-item {
-  padding: 12px 0;
+  position: relative;
+  padding: 14px 0 14px 16px;
   border-bottom: 1px solid var(--line);
+}
+
+.calendar-item::before {
+  position: absolute;
+  top: 20px;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  content: '';
+  background: var(--amber);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.07);
+}
+
+.calendar-item::after {
+  position: absolute;
+  top: 29px;
+  bottom: 4px;
+  left: 2.5px;
+  width: 1px;
+  content: '';
+  background: linear-gradient(180deg, rgba(180, 83, 9, 0.16), transparent);
 }
 
 .calendar-item:last-child {
   border-bottom: 0;
 }
 
+.calendar-item:last-child::after {
+  display: none;
+}
+
 .calendar-title {
   color: var(--ink-soft);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.6;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.65;
+  transition: color var(--dur-fast) var(--ease);
 }
 
 .calendar-title:hover {
@@ -858,32 +1114,30 @@ function typeClass(type: NoticeType): string {
 }
 
 .calendar-sub {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .calendar-excerpt {
-  margin: 5px 0 0;
+  margin: 6px 0 0;
   color: var(--ink-faint);
-  font-size: 11px;
-  line-height: 1.65;
+  font-size: 11.5px;
+  line-height: 1.7;
 }
 
 .calendar-attachments {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px 9px;
-  margin-top: 6px;
+  gap: 6px;
+  margin-top: 8px;
 }
 
-.calendar-attachments a {
-  color: var(--indigo);
-  font-size: 10px;
-}
-
-.calendar-attachments a:hover {
-  text-decoration: underline;
+.attachment-chip.is-mini {
+  padding: 3px 7px;
+  font-size: 9.5px;
 }
 
 @media (max-width: 960px) {
@@ -900,6 +1154,11 @@ function typeClass(type: NoticeType): string {
   .type-pills {
     max-width: 100%;
     overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .type-pills::-webkit-scrollbar {
+    display: none;
   }
 
   .type-pills button {
@@ -915,10 +1174,19 @@ function typeClass(type: NoticeType): string {
     display: none;
   }
 
+  .notice-list {
+    gap: 8px;
+    padding: 8px;
+  }
+
   .notice-item {
     flex-direction: column;
     gap: 8px;
-    padding: 14px;
+    padding: 14px 13px 13px 16px;
+  }
+
+  .notice-date {
+    margin-left: 0;
   }
 
   .notice-link {

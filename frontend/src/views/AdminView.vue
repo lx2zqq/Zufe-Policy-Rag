@@ -154,23 +154,37 @@ async function handleRefreshNotices(mode: 'smoke' | 'full'): Promise<void> {
 
 .admin-tabs {
   display: flex;
-  gap: 22px;
-  padding: 4px 4px 0;
-  margin: 14px 0;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  margin: 18px 0 16px;
   overflow-x: auto;
-  border-bottom: 1px solid var(--line);
+  background: rgba(16, 24, 40, 0.045);
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 2px rgba(16, 24, 40, 0.06),
+    inset 0 0 0 1px rgba(16, 24, 40, 0.03);
+  scrollbar-width: none;
+}
+
+.admin-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .admin-tabs button {
-  position: relative;
-  padding: 8px 2px 10px;
+  padding: 6px 17px;
   color: var(--ink-faint);
   white-space: nowrap;
   background: transparent;
   border: 0;
-  font-size: 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
   cursor: pointer;
-  transition: color 0.18s ease;
+  transition:
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .admin-tabs button:hover {
@@ -178,23 +192,17 @@ async function handleRefreshNotices(mode: 'smoke' | 'full'): Promise<void> {
 }
 
 .admin-tabs button.active {
-  color: var(--indigo);
-  font-weight: 500;
-}
-
-.admin-tabs button.active::after {
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  content: '';
-  background: var(--indigo);
-  border-radius: 2px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  font-weight: 600;
 }
 
 .admin-content {
-  animation: admin-fade 0.22s ease both;
+  animation: admin-fade var(--dur) var(--ease);
 }
 
 @keyframes admin-fade {

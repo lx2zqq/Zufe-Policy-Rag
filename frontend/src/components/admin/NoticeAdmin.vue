@@ -644,7 +644,7 @@ function replaceNotice(notice: NoticeListItem): void {
   height: 14px;
   background: rgba(15, 23, 42, 0.12);
   border-radius: 999px;
-  transition: background-color 0.18s ease;
+  transition: background-color var(--dur-fast) var(--ease);
 }
 
 .expired-check span::after {
@@ -656,7 +656,7 @@ function replaceNotice(notice: NoticeListItem): void {
   content: '';
   background: var(--surface-strong);
   border-radius: 50%;
-  transition: transform 0.18s ease;
+  transition: transform var(--dur-fast) var(--ease);
 }
 
 .expired-check input:checked + span {

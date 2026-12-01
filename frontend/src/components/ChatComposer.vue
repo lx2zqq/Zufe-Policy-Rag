@@ -193,24 +193,38 @@ function handlePrimaryAction(): void {
 <style scoped>
 .composer {
   width: 100%;
-  padding: 10px 10px 8px 14px;
+  padding: 12px 12px 10px 16px;
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.05);
+  border: 1px solid rgba(16, 24, 40, 0.09);
+  border-radius: 20px;
+  box-shadow: var(--shadow-card);
   transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur-slow) var(--ease);
 }
 
 .composer:focus-within {
-  border-color: rgba(30, 58, 95, 0.28);
-  box-shadow: 0 12px 36px rgba(15, 23, 42, 0.08);
+  border-color: rgba(30, 58, 95, 0.3);
+  box-shadow:
+    0 0 0 3px rgba(30, 58, 95, 0.07),
+    0 0 0 7px rgba(30, 58, 95, 0.035),
+    var(--shadow-float);
 }
 
 .composer.is-large {
-  padding: 16px 14px 12px 18px;
-  border-radius: 22px;
+  padding: 20px 18px 14px 22px;
+  border-radius: 24px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 20px 46px -20px rgba(30, 58, 95, 0.22);
+}
+
+.composer.is-large:focus-within {
+  box-shadow:
+    0 0 0 3px rgba(30, 58, 95, 0.075),
+    0 0 0 8px rgba(30, 58, 95, 0.04),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 24px 54px -22px rgba(30, 58, 95, 0.3);
 }
 
 .composer-input {
@@ -224,15 +238,15 @@ function handlePrimaryAction(): void {
   border: 0;
   outline: none;
   font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.7;
+  font-size: 15.5px;
+  line-height: 1.78;
   resize: none;
 }
 
 .composer.is-large .composer-input {
-  min-height: 68px;
-  font-size: 16px;
-  line-height: 1.75;
+  min-height: 72px;
+  font-size: 17px;
+  line-height: 1.8;
 }
 
 .composer-input::placeholder {
@@ -245,7 +259,7 @@ function handlePrimaryAction(): void {
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-  padding-top: 8px;
+  padding-top: 10px;
 }
 
 .toolbar-left,
@@ -262,27 +276,37 @@ function handlePrimaryAction(): void {
 }
 
 .pill-select select {
-  height: 28px;
-  padding: 0 22px 0 10px;
+  height: 30px;
+  padding: 0 24px 0 11px;
   color: var(--ink-faint);
-  background: var(--surface-muted);
-  border: 0;
+  background: #f4f2ec;
+  border: 1px solid transparent;
   border-radius: 999px;
   outline: none;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   appearance: none;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 
 .pill-select select:hover {
   color: var(--ink-soft);
-  background: var(--surface-hover);
+  background: #efece5;
+  border-color: rgba(16, 24, 40, 0.06);
+}
+
+.pill-select select:focus-visible {
+  border-color: rgba(30, 58, 95, 0.35);
+  outline: none;
 }
 
 .pill-select svg {
   position: absolute;
-  right: 8px;
+  right: 9px;
   width: 10px;
   height: 10px;
   color: var(--ink-muted);
@@ -292,18 +316,18 @@ function handlePrimaryAction(): void {
 .mode-trigger {
   position: relative;
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   cursor: pointer;
   place-items: center;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .mode-trigger:hover {
@@ -319,39 +343,58 @@ function handlePrimaryAction(): void {
 .mode-badge {
   position: absolute;
   top: -3px;
-  right: -8px;
+  right: -7px;
   padding: 0 4px;
   color: var(--indigo);
   background: var(--indigo-soft);
+  border: 1px solid rgba(30, 58, 95, 0.1);
   border-radius: 999px;
+  font-family: var(--font-mono);
   font-size: 8px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 13px;
 }
 
 .send-button {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 37px;
+  height: 37px;
   padding: 0;
   color: #fff;
-  background: var(--indigo);
+  background: linear-gradient(160deg, #31577f 0%, var(--indigo) 52%, #17304d 100%);
   border: 0;
   border-radius: 50%;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 5px 14px -6px rgba(30, 58, 95, 0.55);
   cursor: pointer;
   place-items: center;
   transition:
-    background-color 0.18s ease,
-    opacity 0.18s ease;
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease),
+    opacity var(--dur) var(--ease);
+}
+
+.composer.is-large .send-button {
+  width: 41px;
+  height: 41px;
 }
 
 .send-button:hover:not(:disabled) {
-  background: var(--indigo-deep);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 8px 20px -8px rgba(30, 58, 95, 0.62);
+}
+
+.send-button:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
 .send-button:disabled {
   cursor: not-allowed;
-  opacity: 0.3;
+  box-shadow: none;
+  opacity: 0.32;
 }
 
 .send-button svg {
@@ -360,7 +403,10 @@ function handlePrimaryAction(): void {
 }
 
 .send-button.is-stop {
-  background: var(--ink-soft);
+  background: linear-gradient(160deg, #516274, #344256);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 5px 14px -6px rgba(16, 24, 40, 0.4);
 }
 
 .stop-icon {
@@ -372,16 +418,17 @@ function handlePrimaryAction(): void {
 
 @media (max-width: 520px) {
   .composer.is-large {
-    padding: 12px 10px 10px 14px;
+    padding: 14px 12px 11px 16px;
+    border-radius: 20px;
   }
 
   .composer.is-large .composer-input {
-    min-height: 52px;
-    font-size: 15px;
+    min-height: 54px;
+    font-size: 15.5px;
   }
 
   .pill-select select {
-    padding: 0 20px 0 8px;
+    padding: 0 20px 0 9px;
     font-size: 10.5px;
   }
 }
@@ -390,6 +437,8 @@ function handlePrimaryAction(): void {
 <style>
 .mode-popover {
   padding: 6px !important;
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-pop) !important;
 }
 
 .mode-menu {
@@ -399,18 +448,18 @@ function handlePrimaryAction(): void {
 }
 
 .mode-menu button {
-  height: 32px;
+  height: 34px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 8px;
-  font-family: Georgia, serif;
-  font-size: 12px;
+  border-radius: 9px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .mode-menu button:hover {
@@ -420,6 +469,7 @@ function handlePrimaryAction(): void {
 
 .mode-menu button.active {
   color: #fff;
-  background: var(--indigo);
+  background: linear-gradient(160deg, #31577f, var(--indigo-deep));
+  box-shadow: 0 4px 10px -6px rgba(30, 58, 95, 0.5);
 }
 </style>

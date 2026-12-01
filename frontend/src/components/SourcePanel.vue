@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue'
-import { nextTick, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 import type { Citation } from '@/api/qa'
 import {
@@ -13,6 +13,7 @@ import {
 const props = defineProps<{
   citations: Citation[]
   activeIndex: number | null
+  pulseToken?: number
 }>()
 
 const emit = defineEmits<{
@@ -20,6 +21,21 @@ const emit = defineEmits<{
 }>()
 
 const cardRefs = new Map<number, HTMLElement>()
+const pulseIndex = ref<number | null>(null)
+let pulseTimer: number | undefined
+
+function accentClass(citation: Citation): string {
+  if (citation.source_type === '时效通知' || citation.source_type === '校历') {
+    return 'is-accent-notice'
+  }
+  if (citation.status === 'repealed') {
+    return 'is-accent-repealed'
+  }
+  if (citation.status === 'pending_review') {
+    return 'is-accent-pending'
+  }
+  return 'is-accent-active'
+}
 
 function setCardRef(
   index: number,
@@ -33,15 +49,33 @@ function setCardRef(
 }
 
 watch(
-  () => props.activeIndex,
-  async (index) => {
+  () => [props.activeIndex, props.pulseToken ?? 0] as const,
+  async ([index]) => {
     if (index === null) {
+      pulseIndex.value = null
       return
     }
     await nextTick()
     cardRefs.get(index)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+
+    if (pulseTimer !== undefined) {
+      window.clearTimeout(pulseTimer)
+    }
+    pulseIndex.value = null
+    window.requestAnimationFrame(() => {
+      pulseIndex.value = index
+    })
+    pulseTimer = window.setTimeout(() => {
+      pulseIndex.value = null
+    }, 1250)
   },
 )
+
+onBeforeUnmount(() => {
+  if (pulseTimer !== undefined) {
+    window.clearTimeout(pulseTimer)
+  }
+})
 </script>
 
 <template>
@@ -56,8 +90,18 @@ watch(
       :key="citation.index"
       :ref="(element) => setCardRef(citation.index, element)"
       class="source-card"
-      :class="{ 'is-target': activeIndex === citation.index }"
+      :class="[
+        accentClass(citation),
+        {
+          'is-target': activeIndex === citation.index,
+          'is-pulsing': pulseIndex === citation.index,
+        },
+      ]"
+      role="button"
+      tabindex="0"
       @click="emit('select', citation.index)"
+      @keydown.enter="emit('select', citation.index)"
+      @keydown.space.prevent="emit('select', citation.index)"
     >
       <header class="source-head">
         <span class="source-index">[{{ citation.index }}]</span>
@@ -91,8 +135,17 @@ watch(
         rel="noopener noreferrer"
         @click.stop
       >
-        查看原文
-        <span aria-hidden="true">↗</span>
+        <span>查看原文</span>
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <path
+            d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.1"
+          />
+        </svg>
       </a>
       <span v-else class="source-link is-disabled">暂无原文链接</span>
     </article>
@@ -103,7 +156,7 @@ watch(
 .source-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .source-empty {
@@ -126,25 +179,69 @@ watch(
 }
 
 .source-card {
-  padding: 12px 13px;
+  position: relative;
+  padding: 14px 14px 13px;
+  overflow: hidden;
   cursor: pointer;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 6px 18px -18px rgba(30, 58, 95, 0.3);
   transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease,
-    box-shadow 0.2s ease;
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.source-card::before {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  content: '';
+  background: var(--accent, var(--indigo));
+  opacity: 0.72;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.source-card.is-accent-active {
+  --accent: #1e3a5f;
+}
+
+.source-card.is-accent-repealed {
+  --accent: #8a97a6;
+}
+
+.source-card.is-accent-pending {
+  --accent: #b45309;
+}
+
+.source-card.is-accent-notice {
+  --accent: #c2410c;
 }
 
 .source-card:hover {
   border-color: var(--line-strong);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-1px);
 }
 
 .source-card.is-target {
-  background: var(--indigo-faint);
-  border-color: rgba(30, 58, 95, 0.28);
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+  background: #fdfcf9;
+  border-color: rgba(30, 58, 95, 0.2);
+  box-shadow:
+    0 0 0 1px rgba(30, 58, 95, 0.04),
+    var(--shadow-card);
+}
+
+.source-card.is-target::before {
+  opacity: 1;
+}
+
+.source-card.is-pulsing {
+  animation: source-pulse 1.2s var(--ease);
 }
 
 .source-head {
@@ -152,65 +249,78 @@ watch(
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
-  margin-bottom: 6px;
+  margin-bottom: 7px;
 }
 
 .source-index {
+  padding: 1px 5px;
   color: var(--cinnabar);
-  font-family: Georgia, serif;
-  font-size: 11px;
+  background: var(--cinnabar-faint);
+  border: 1px solid rgba(178, 58, 43, 0.1);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
+  line-height: 1.6;
 }
 
 .source-type {
   padding: 1px 6px;
   color: var(--ink-faint);
   background: var(--surface-muted);
-  border-radius: 4px;
-  font-size: 10px;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 5px;
+  font-size: 9.5px;
 }
 
 .source-type.is-policy {
   color: var(--indigo);
   background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.08);
 }
 
 .source-type.is-notice {
-  color: var(--indigo);
-  background: var(--indigo-faint);
+  color: #b45309;
+  background: #fdf2e6;
+  border-color: rgba(180, 83, 9, 0.1);
 }
 
 .source-type.is-guide {
-  color: var(--indigo);
-  background: var(--indigo-faint);
+  color: var(--moss);
+  background: var(--success-faint);
+  border-color: rgba(47, 125, 91, 0.1);
 }
 
 .source-type.is-calendar {
-  color: var(--ink-faint);
-  background: var(--surface-muted);
+  color: #b45309;
+  background: var(--amber-faint);
+  border-color: rgba(180, 83, 9, 0.1);
 }
 
 .source-head .status-tag {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 9.5px;
 }
 
 .source-card h3 {
   margin: 0;
   color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 13px;
+  font-family: var(--font-serif);
+  font-size: 14px;
   font-weight: 600;
-  line-height: 1.55;
+  line-height: 1.58;
 }
 
 .source-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 3px 10px;
-  margin-top: 3px;
+  margin-top: 4px;
   color: var(--ink-faint);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .source-meta span + span::before {
@@ -221,36 +331,79 @@ watch(
 .source-fetched {
   margin: 4px 0 0;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .source-excerpt {
   display: -webkit-box;
-  margin: 8px 0 0;
+  margin: 9px 0 0;
   overflow: hidden;
   color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.72;
+  font-size: 12.5px;
+  line-height: 1.8;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
+  -webkit-line-clamp: 7;
 }
 
 .source-link {
-  display: inline-block;
-  margin-top: 9px;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 5px 9px;
+  margin-top: 10px;
   color: var(--indigo);
-  font-size: 11px;
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.07);
+  border-radius: 7px;
+  font-size: 10.5px;
   font-weight: 500;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.source-link svg {
+  width: 10px;
+  height: 10px;
 }
 
 .source-link:hover {
   color: var(--indigo-deep);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.12);
 }
 
 .source-link.is-disabled {
   color: var(--ink-muted);
+  background: var(--surface-muted);
+  border-color: transparent;
   font-weight: 400;
+}
+
+@keyframes source-pulse {
+  0% {
+    background: #fffaf8;
+    border-color: rgba(178, 58, 43, 0.68);
+    box-shadow:
+      0 0 0 0 rgba(178, 58, 43, 0.24),
+      0 10px 26px -16px rgba(30, 58, 95, 0.25);
+  }
+  55% {
+    background: #fffcfb;
+    border-color: rgba(178, 58, 43, 0.34);
+    box-shadow:
+      0 0 0 7px rgba(178, 58, 43, 0),
+      0 10px 26px -16px rgba(30, 58, 95, 0.2);
+  }
+  100% {
+    background: #fdfcf9;
+    border-color: rgba(30, 58, 95, 0.2);
+    box-shadow:
+      0 0 0 1px rgba(30, 58, 95, 0.04),
+      var(--shadow-card);
+  }
 }
 </style>

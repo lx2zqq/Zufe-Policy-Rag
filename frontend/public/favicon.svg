@@ -1,5 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="8" fill="#9f3128" />
-  <rect x="9" y="9" width="46" height="46" rx="3" fill="none" stroke="#f3eee3" stroke-width="1.5" />
-  <text x="32" y="42" text-anchor="middle" font-family="Songti SC, SimSun, serif" font-size="30" fill="#f3eee3">浙</text>
+  <defs>
+    <linearGradient id="seal" x1="10" y1="6" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#31577f" />
+      <stop offset="1" stop-color="#152b47" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="17" fill="url(#seal)" />
+  <rect x="7.5" y="7.5" width="49" height="49" rx="12" fill="none" stroke="#f3eee3" stroke-opacity="0.32" stroke-width="1.2" />
+  <circle cx="32" cy="15.5" r="1.8" fill="#d6b27a" />
+  <path d="M17.5 28c4.8-2.4 9.7-2.4 14.5 0 4.8-2.4 9.7-2.4 14.5 0v14.5c-4.8-2.4-9.7-2.4-14.5 0-4.8-2.4-9.7-2.4-14.5 0V28Z" fill="none" stroke="#f7f4ec" stroke-width="2" stroke-linejoin="round" />
+  <path d="M32 28v14.5" stroke="#f7f4ec" stroke-width="1.6" stroke-linecap="round" opacity="0.8" />
+  <path d="M21.5 32.7c2.8-.8 5.6-.8 8.4 0M21.5 37c2.8-.8 5.6-.8 8.4 0M34.1 32.7c2.8-.8 5.6-.8 8.4 0M34.1 37c2.8-.8 5.6-.8 8.4 0" stroke="#f7f4ec" stroke-width="1.2" stroke-linecap="round" opacity="0.55" />
 </svg>

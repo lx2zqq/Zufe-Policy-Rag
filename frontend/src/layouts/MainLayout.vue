@@ -5,6 +5,7 @@ import { RouterLink, RouterView, useRouter } from 'vue-router'
 
 import { fetchHealth } from '@/api/health'
 import type { HealthResponse } from '@/api/types'
+import BrandMark from '@/components/BrandMark.vue'
 import { useAuthStore } from '@/stores/auth'
 
 interface NavItem {
@@ -84,7 +85,7 @@ onBeforeUnmount(() => {
     <header class="top-nav">
       <div class="nav-left">
         <RouterLink class="brand" to="/chat" aria-label="返回问答">
-          <span class="brand-mark" aria-hidden="true">浙</span>
+          <BrandMark :size="30" />
           <span class="brand-text">浙财政策</span>
         </RouterLink>
       </div>
@@ -153,7 +154,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .app-shell {
   min-height: 100vh;
-  background: var(--bg);
+  background: transparent;
 }
 
 .top-nav {
@@ -166,9 +167,12 @@ onBeforeUnmount(() => {
   align-items: center;
   height: var(--nav-height);
   padding: 0 clamp(12px, 2.4vw, 28px);
-  background: rgba(250, 249, 246, 0.86);
-  border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(16px);
+  background: rgba(245, 244, 239, 0.8);
+  border-bottom: 1px solid rgba(16, 24, 40, 0.07);
+  box-shadow:
+    inset 0 -1px 0 rgba(255, 255, 255, 0.55),
+    0 10px 28px -26px rgba(30, 58, 95, 0.5);
+  backdrop-filter: blur(18px) saturate(1.25);
 }
 
 .nav-left {
@@ -189,30 +193,20 @@ onBeforeUnmount(() => {
 
 .brand {
   display: inline-flex;
-  gap: 9px;
+  gap: 10px;
   align-items: center;
   min-width: 0;
-}
-
-.brand-mark {
-  display: grid;
-  flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  color: #fff;
-  background: var(--indigo);
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  place-items: center;
+  padding: 2px 4px 2px 0;
+  border-radius: 10px;
 }
 
 .brand-text {
   overflow: hidden;
   color: var(--ink);
+  font-family: var(--font-serif);
   font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.045em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -222,38 +216,45 @@ onBeforeUnmount(() => {
   gap: 2px;
   align-items: center;
   padding: 3px;
-  background: rgba(15, 23, 42, 0.045);
+  background: rgba(16, 24, 40, 0.045);
   border-radius: 999px;
+  box-shadow:
+    inset 0 1px 2px rgba(16, 24, 40, 0.07),
+    inset 0 0 0 1px rgba(16, 24, 40, 0.035);
 }
 
 .nav-pill {
-  padding: 6px 16px;
+  padding: 6px 17px;
   color: var(--ink-faint);
   border-radius: 999px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   white-space: nowrap;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease,
-    box-shadow 0.18s ease;
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .nav-pill:hover {
   color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.42);
 }
 
 .nav-pill.is-active {
   color: var(--ink);
   background: var(--surface);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 10px -4px rgba(30, 58, 95, 0.22);
   font-weight: 600;
 }
 
 .health-indicator {
   display: grid;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   background: transparent;
   border: 0;
@@ -269,47 +270,67 @@ onBeforeUnmount(() => {
   background: var(--ink-muted);
   border-radius: 50%;
   transition:
-    background-color 0.2s ease,
-    box-shadow 0.2s ease;
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.health-indicator:hover::before {
+  transform: scale(1.15);
 }
 
 .health-indicator.is-ok::before {
   background: var(--success);
-  box-shadow: 0 0 0 3px rgba(47, 125, 91, 0.1);
+  box-shadow:
+    0 0 0 3px rgba(47, 125, 91, 0.1),
+    0 0 12px rgba(47, 125, 91, 0.2);
 }
 
 .health-indicator.is-degraded::before {
-  background: #b45309;
-  box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.1);
+  background: var(--amber);
+  box-shadow:
+    0 0 0 3px rgba(180, 83, 9, 0.1),
+    0 0 12px rgba(180, 83, 9, 0.18);
 }
 
 .health-indicator.is-offline::before {
   background: var(--cinnabar);
-  box-shadow: 0 0 0 3px rgba(184, 59, 42, 0.1);
+  box-shadow:
+    0 0 0 3px rgba(178, 58, 43, 0.1),
+    0 0 12px rgba(178, 58, 43, 0.18);
 }
 
 .health-indicator.is-checking::before {
-  animation: health-pulse 1.2s ease-in-out infinite;
+  animation: health-pulse 1.2s var(--ease) infinite;
 }
 
 .user-avatar {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 31px;
+  height: 31px;
   padding: 0;
   color: #fff;
-  background: var(--indigo);
+  background: linear-gradient(150deg, #33587f, #17304d);
   border: 0;
   border-radius: 50%;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 2px 6px -2px rgba(30, 58, 95, 0.4);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   place-items: center;
-  transition: box-shadow 0.18s ease;
+  transition:
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 
 .user-avatar:hover {
-  box-shadow: 0 0 0 3px var(--indigo-soft);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 0 0 3px rgba(30, 58, 95, 0.1),
+    0 6px 14px -6px rgba(30, 58, 95, 0.45);
 }
 
 .app-main {
@@ -329,12 +350,21 @@ onBeforeUnmount(() => {
 @media (max-width: 760px) {
   .top-nav {
     grid-template-columns: auto minmax(0, 1fr) auto;
-    gap: 8px;
-    padding: 0 10px;
+    gap: 6px;
+    padding: 0 8px;
   }
 
   .brand-text {
     display: none;
+  }
+
+  .brand {
+    gap: 0;
+  }
+
+  .brand :deep(.brand-seal) {
+    width: 26px;
+    height: 26px;
   }
 
   .nav-center {
@@ -345,12 +375,18 @@ onBeforeUnmount(() => {
   .nav-capsule {
     justify-content: center;
     max-width: 100%;
-    overflow: hidden;
+    padding: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .nav-capsule::-webkit-scrollbar {
+    display: none;
   }
 
   .nav-pill {
-    padding: 6px 9px;
-    font-size: 12px;
+    padding: 6px 8px;
+    font-size: 11.5px;
   }
 
   .nav-right {
@@ -360,8 +396,8 @@ onBeforeUnmount(() => {
 
 @media (max-width: 400px) {
   .nav-pill {
-    padding: 6px 7px;
-    font-size: 11.5px;
+    padding: 6px 6.5px;
+    font-size: 11px;
   }
 
   .health-indicator {
@@ -391,41 +427,43 @@ onBeforeUnmount(() => {
 .user-dropdown {
   padding: 0 !important;
   border: 1px solid var(--line) !important;
-  border-radius: 12px !important;
+  border-radius: 14px !important;
   box-shadow: var(--shadow-pop) !important;
 }
 
 .user-menu {
-  min-width: 190px;
+  min-width: 196px;
   padding: 6px;
   overflow: hidden;
   background: var(--surface);
-  border-radius: 12px;
+  border-radius: 14px;
 }
 
 .user-summary {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 9px 11px 10px;
+  padding: 10px 12px 11px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--line);
 }
 
 .user-summary strong {
   color: var(--ink);
+  font-family: var(--font-serif);
   font-size: 13px;
   font-weight: 600;
 }
 
 .user-summary span {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
 }
 
 .logout-button {
   width: 100%;
-  padding: 8px 11px;
+  padding: 8px 12px;
   color: var(--ink-soft);
   text-align: left;
   background: transparent;
@@ -434,12 +472,12 @@ onBeforeUnmount(() => {
   font-size: 13px;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .logout-button:hover {
-  color: var(--ink);
-  background: var(--surface-muted);
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
 }
 </style>

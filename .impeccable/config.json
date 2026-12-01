@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/src/components/SourcePanel.vue"
+        ],
+        "createdAt": "2026-12-01T06:04:20.282Z",
+        "reason": "user confirmed: Phase 5.6 要求右侧原文卡片顶部 2–3px 语义色细条"
+      }
+    ]
+  }
+}

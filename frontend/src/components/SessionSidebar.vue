@@ -177,7 +177,7 @@ const groups = computed<SessionGroup[]>(() => {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.18s ease;
+  transition: background-color var(--dur-fast) var(--ease);
 }
 
 .new-session:hover {
@@ -234,7 +234,7 @@ const groups = computed<SessionGroup[]>(() => {
   border: 0;
   border-radius: 9px;
   cursor: pointer;
-  transition: background-color 0.18s ease;
+  transition: background-color var(--dur-fast) var(--ease);
 }
 
 .session-item:hover {
@@ -281,9 +281,9 @@ const groups = computed<SessionGroup[]>(() => {
   opacity: 0;
   place-items: center;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease,
-    opacity 0.18s ease;
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
 }
 
 .session-item:hover .item-delete,
