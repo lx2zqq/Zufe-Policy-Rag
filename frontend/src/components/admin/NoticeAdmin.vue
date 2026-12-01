@@ -448,7 +448,7 @@ function replaceNotice(notice: NoticeListItem): void {
   padding: 20px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .notice-list {
@@ -470,7 +470,7 @@ function replaceNotice(notice: NoticeListItem): void {
 }
 
 .notice-row.is-expired {
-  background: rgba(25, 36, 31, 0.018);
+  background: rgba(15, 23, 42, 0.018);
 }
 
 .notice-main {
@@ -487,33 +487,33 @@ function replaceNotice(notice: NoticeListItem): void {
 .notice-type {
   padding: 1px 6px;
   border: 1px solid var(--line);
-  border-radius: 2px;
-  font-size: 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
   font-weight: 600;
 }
 
 .notice-type.is-notice {
-  color: var(--cinnabar);
-  border-color: rgba(159, 49, 40, 0.24);
+  color: var(--indigo);
+  border-color: rgba(30, 58, 95, 0.22);
 }
 
 .notice-type.is-guide {
-  color: var(--moss);
-  border-color: rgba(81, 107, 89, 0.28);
+  color: var(--indigo);
+  border-color: rgba(30, 58, 95, 0.28);
 }
 
 .notice-type.is-calendar {
-  color: #9b631f;
-  border-color: rgba(170, 134, 82, 0.32);
+  color: var(--ink-faint);
+  border-color: var(--line);
 }
 
 .notice-head .status-tag {
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .notice-date {
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .notice-row h3 {
@@ -527,7 +527,7 @@ function replaceNotice(notice: NoticeListItem): void {
 .notice-excerpt {
   margin: 4px 0 0;
   color: var(--ink-faint);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.7;
 }
 
@@ -535,7 +535,7 @@ function replaceNotice(notice: NoticeListItem): void {
   margin: 4px 0 0;
   color: var(--ink-faint);
   font-family: Georgia, serif;
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .notice-actions {
@@ -562,8 +562,8 @@ function replaceNotice(notice: NoticeListItem): void {
   color: var(--ink-faint);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 2px;
-  font-size: 9px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -573,7 +573,7 @@ function replaceNotice(notice: NoticeListItem): void {
 
 .list-foot button.active {
   color: var(--surface-strong);
-  background: var(--ink);
+  background: var(--indigo);
 }
 
 .list-foot button:disabled {
@@ -600,7 +600,7 @@ function replaceNotice(notice: NoticeListItem): void {
 
 .form-field > span {
   color: var(--ink-faint);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.07em;
 }
@@ -613,14 +613,14 @@ function replaceNotice(notice: NoticeListItem): void {
   color: var(--ink);
   background: var(--surface-strong);
   border: 1px solid var(--line);
-  border-radius: 2px;
-  font-size: 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
   outline: none;
 }
 
 .form-field input:focus,
 .form-field select:focus {
-  border-color: var(--cinnabar);
+  border-color: var(--indigo);
 }
 
 .expired-check {
@@ -628,7 +628,7 @@ function replaceNotice(notice: NoticeListItem): void {
   align-items: center;
   gap: 7px;
   color: var(--ink-soft);
-  font-size: 9px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -642,7 +642,7 @@ function replaceNotice(notice: NoticeListItem): void {
   position: relative;
   width: 26px;
   height: 14px;
-  background: rgba(25, 36, 31, 0.12);
+  background: rgba(15, 23, 42, 0.12);
   border-radius: 999px;
   transition: background-color 0.18s ease;
 }
@@ -671,9 +671,9 @@ function replaceNotice(notice: NoticeListItem): void {
   padding: 8px 10px;
   margin: 12px 0 0;
   color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.04);
+  background: rgba(184, 59, 42, 0.04);
   border-left: 2px solid var(--cinnabar);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .dialog-footer {
@@ -685,7 +685,7 @@ function replaceNotice(notice: NoticeListItem): void {
 :deep(.admin-dialog) {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
 }
 
 :deep(.admin-dialog .el-dialog__title) {

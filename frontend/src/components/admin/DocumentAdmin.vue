@@ -401,9 +401,7 @@ async function saveEdit(): Promise<void> {
               <strong>{{ selectedFile ? selectedFile.name : '选择政策原始文件' }}</strong>
               <small>
                 {{
-                  selectedFile
-                    ? `${selectedFileSize} · 上传后将重新解析与切分`
-                    : '单个文件不超过 20MB，重复文件按内容哈希或文号替换'
+                  selectedFile ? selectedFileSize : '≤ 20MB'
                 }}
               </small>
             </span>
@@ -458,7 +456,7 @@ async function saveEdit(): Promise<void> {
                   {{ option.label }}
                 </option>
               </select>
-              <small class="form-hint">留空时由系统根据文号与落款日期自动判定</small>
+              <small class="form-hint">留空则自动判定</small>
             </label>
             <label class="form-field is-wide">
               <span>适用年级</span>
@@ -524,10 +522,8 @@ async function saveEdit(): Promise<void> {
 
         <div v-if="!uploadResult" class="preview-empty">
           <span class="preview-mark" aria-hidden="true">析</span>
-          <strong>解析结果将在这里展示</strong>
-          <p>
-            系统按“章—节—条”切分，保留条款号、章节标题与原文链接；缺失文号或落款日期会标记为待核验。
-          </p>
+          <strong>尚未上传</strong>
+          <p>上传后预览条款切分</p>
         </div>
 
         <div v-else class="preview-body">
@@ -793,7 +789,7 @@ async function saveEdit(): Promise<void> {
   align-items: center;
   gap: 11px;
   padding: 13px;
-  background: rgba(25, 36, 31, 0.025);
+  background: rgba(15, 23, 42, 0.025);
   border: 1px dashed var(--line-strong);
   cursor: pointer;
   transition:
@@ -802,7 +798,7 @@ async function saveEdit(): Promise<void> {
 }
 
 .file-drop:hover {
-  background: rgba(159, 49, 40, 0.03);
+  background: rgba(184, 59, 42, 0.03);
   border-color: var(--cinnabar-soft);
 }
 
@@ -819,8 +815,8 @@ async function saveEdit(): Promise<void> {
   flex: 0 0 auto;
   width: 34px;
   height: 34px;
-  color: var(--cinnabar);
-  border: 1px solid rgba(159, 49, 40, 0.25);
+  color: var(--indigo);
+  border: 1px solid rgba(30, 58, 95, 0.22);
   border-radius: 50%;
   font-family: var(--font-display);
   font-size: 14px;
@@ -845,14 +841,14 @@ async function saveEdit(): Promise<void> {
 
 .file-copy small {
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
 .file-action {
   flex: 0 0 auto;
-  color: var(--cinnabar);
-  font-size: 9px;
+  color: var(--indigo);
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -877,7 +873,7 @@ async function saveEdit(): Promise<void> {
 
 .form-field > span {
   color: var(--ink-faint);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.07em;
 }
@@ -890,23 +886,23 @@ async function saveEdit(): Promise<void> {
   color: var(--ink);
   background: var(--surface-strong);
   border: 1px solid var(--line);
-  border-radius: 2px;
-  font-size: 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
   outline: none;
 }
 
 .form-field input:focus,
 .form-field select:focus {
-  border-color: var(--cinnabar);
+  border-color: var(--indigo);
 }
 
 .form-field input::placeholder {
-  color: #9a9d91;
+  color: var(--ink-muted);
 }
 
 .form-hint {
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -914,9 +910,9 @@ async function saveEdit(): Promise<void> {
   padding: 8px 10px;
   margin: 12px 0 0;
   color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.04);
+  background: rgba(184, 59, 42, 0.04);
   border-left: 2px solid var(--cinnabar);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .form-actions {
@@ -938,8 +934,8 @@ async function saveEdit(): Promise<void> {
   width: 48px;
   height: 48px;
   margin: 0 auto 13px;
-  color: var(--cinnabar);
-  border: 1px solid rgba(159, 49, 40, 0.24);
+  color: var(--indigo);
+  border: 1px solid rgba(30, 58, 95, 0.22);
   border-radius: 50%;
   font-family: var(--font-display);
   font-size: 20px;
@@ -957,7 +953,7 @@ async function saveEdit(): Promise<void> {
   max-width: 330px;
   margin: 6px auto 0;
   color: var(--ink-faint);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.8;
 }
 
@@ -985,12 +981,12 @@ async function saveEdit(): Promise<void> {
 .preview-head p {
   margin: 3px 0 0;
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .preview-count {
   flex: 0 0 auto;
-  color: var(--gold);
+  color: var(--indigo);
   font-family: Georgia, serif;
   font-size: 19px;
 }
@@ -999,12 +995,12 @@ async function saveEdit(): Promise<void> {
 .warning-list {
   padding-left: 15px;
   margin: 9px 0 0;
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.7;
 }
 
 .review-list {
-  color: #8a5a1c;
+  color: var(--cinnabar);
 }
 
 .warning-list {
@@ -1025,26 +1021,26 @@ async function saveEdit(): Promise<void> {
   grid-template-columns: 64px minmax(0, 1fr);
   gap: 8px;
   padding: 8px;
-  background: rgba(25, 36, 31, 0.025);
+  background: rgba(15, 23, 42, 0.025);
   border: 1px solid var(--line);
 }
 
 .chunk-no {
-  color: var(--cinnabar);
+  color: var(--ink-faint);
   font-family: var(--font-display);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .preview-chunk h4 {
   margin: 0 0 2px;
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .preview-chunk p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.65;
 }
 
@@ -1083,7 +1079,7 @@ async function saveEdit(): Promise<void> {
   padding: 20px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .policy-table {
@@ -1122,13 +1118,13 @@ async function saveEdit(): Promise<void> {
 }
 
 .policy-title-row .status-tag {
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .policy-number {
   margin: 2px 0 0;
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .policy-meta {
@@ -1137,7 +1133,7 @@ async function saveEdit(): Promise<void> {
   gap: 3px 9px;
   margin-top: 5px;
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .policy-meta span {
@@ -1165,8 +1161,8 @@ async function saveEdit(): Promise<void> {
   color: var(--ink-faint);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 2px;
-  font-size: 9px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -1176,7 +1172,7 @@ async function saveEdit(): Promise<void> {
 
 .list-foot button.active {
   color: var(--surface-strong);
-  background: var(--ink);
+  background: var(--indigo);
 }
 
 .list-foot button:disabled {
@@ -1193,7 +1189,7 @@ async function saveEdit(): Promise<void> {
 :deep(.admin-dialog) {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
 }
 
 :deep(.admin-dialog .el-dialog__title) {

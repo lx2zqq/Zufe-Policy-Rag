@@ -113,8 +113,7 @@ async function submit(): Promise<void> {
         <div class="rule-strip">
           <span class="rule-mark" aria-hidden="true">链</span>
           <p>
-            关系只用于版本治理与对比，不改变原文内容。登记
-            <strong>repeals</strong> 时，旧版会自动标记为已废止，并同步条款片段效力元数据。
+            登记废止关系会自动标记旧版状态。
           </p>
         </div>
 
@@ -247,8 +246,8 @@ async function submit(): Promise<void> {
   align-items: flex-start;
   gap: 10px;
   padding: 11px 12px;
-  background: rgba(25, 36, 31, 0.035);
-  border-left: 2px solid var(--gold);
+  background: var(--indigo-faint);
+  border-left: 2px solid var(--indigo);
 }
 
 .rule-mark {
@@ -256,25 +255,25 @@ async function submit(): Promise<void> {
   flex: 0 0 auto;
   width: 23px;
   height: 23px;
-  color: var(--surface-strong);
-  background: var(--gold);
+  color: #fff;
+  background: var(--indigo);
   border-radius: 50%;
   font-family: var(--font-display);
-  font-size: 10px;
+  font-size: 12px;
   place-items: center;
 }
 
 .rule-strip p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.8;
 }
 
 .rule-strip strong {
   color: var(--ink);
   font-family: Consolas, monospace;
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .relation-types {
@@ -290,7 +289,7 @@ async function submit(): Promise<void> {
   gap: 2px;
   padding: 11px 12px;
   text-align: left;
-  background: rgba(255, 253, 248, 0.6);
+  background: var(--surface);
   border: 1px solid var(--line);
   border-left: 2px solid var(--line-strong);
   cursor: pointer;
@@ -304,9 +303,9 @@ async function submit(): Promise<void> {
 }
 
 .relation-type.active {
-  background: rgba(159, 49, 40, 0.045);
-  border-color: rgba(159, 49, 40, 0.3);
-  border-left-color: var(--cinnabar);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.22);
+  border-left-color: var(--indigo);
 }
 
 .relation-type strong {
@@ -316,14 +315,14 @@ async function submit(): Promise<void> {
 }
 
 .relation-type span {
-  color: var(--cinnabar);
+  color: var(--indigo);
   font-family: Consolas, monospace;
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .relation-type small {
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -337,16 +336,16 @@ async function submit(): Promise<void> {
 
 .swap-button {
   height: 33px;
-  color: var(--cinnabar);
+  color: var(--indigo);
   background: transparent;
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-size: 16px;
   cursor: pointer;
 }
 
 .swap-button:hover {
-  background: rgba(159, 49, 40, 0.04);
+  background: rgba(184, 59, 42, 0.04);
   border-color: var(--cinnabar-soft);
 }
 
@@ -363,7 +362,7 @@ async function submit(): Promise<void> {
 
 .form-field > span {
   color: var(--ink-faint);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.07em;
 }
@@ -376,9 +375,9 @@ async function submit(): Promise<void> {
   padding: 8px 10px;
   margin: 12px 0 0;
   color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.04);
+  background: rgba(184, 59, 42, 0.04);
   border-left: 2px solid var(--cinnabar);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .form-actions {
@@ -392,8 +391,8 @@ async function submit(): Promise<void> {
 .relation-result {
   padding: 13px;
   margin-top: 15px;
-  background: rgba(81, 107, 89, 0.045);
-  border: 1px solid rgba(81, 107, 89, 0.22);
+  background: rgba(30, 58, 95, 0.045);
+  border: 1px solid rgba(30, 58, 95, 0.22);
 }
 
 .result-head {
@@ -418,20 +417,20 @@ async function submit(): Promise<void> {
 
 .result-node {
   padding: 8px 9px;
-  background: rgba(255, 253, 248, 0.7);
+  background: var(--surface);
   border: 1px solid var(--line);
   border-left: 2px solid var(--line-strong);
 }
 
 .result-node.is-new {
-  border-left-color: var(--cinnabar);
+  border-left-color: var(--indigo);
 }
 
 .result-node span {
   display: block;
   margin-bottom: 2px;
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .result-node strong {
@@ -444,12 +443,12 @@ async function submit(): Promise<void> {
 
 .result-node small {
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .result-arrow {
-  color: var(--cinnabar);
-  font-size: 9px;
+  color: var(--indigo);
+  font-size: 11px;
   text-align: center;
 }
 
@@ -458,7 +457,7 @@ async function submit(): Promise<void> {
   margin: 9px 0 0;
   color: var(--ink-faint);
   border-top: 1px dashed var(--line);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.7;
 }
 

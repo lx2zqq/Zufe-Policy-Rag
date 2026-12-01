@@ -8,7 +8,9 @@ import {
   ElDropdownMenu,
   ElInput,
   ElOption,
+  ElPopover,
   ElSelect,
+  ElTooltip,
 } from 'element-plus'
 import 'element-plus/dist/index.css'
 import { createPinia } from 'pinia'
@@ -34,7 +36,9 @@ app.use(ElDropdownItem)
 app.use(ElDropdownMenu)
 app.use(ElInput)
 app.use(ElOption)
+app.use(ElPopover)
 app.use(ElSelect)
+app.use(ElTooltip)
 
 // JWT 失效时由 axios 拦截器广播事件，在这里统一清理会话并回到登录页。
 window.addEventListener('auth:unauthorized', () => {

@@ -15,56 +15,137 @@ const props = withDefaults(
   },
 )
 
-const open = ref(props.live)
+const open = ref(false)
+const fallbackActive = computed(
+  () => Boolean(props.fallbackReason) || props.steps.some((step) => step.title.includes('回退')),
+)
+const fallbackNote = computed(() =>
+  fallbackActive.value ? '部分检索步骤未完成，已切换基础检索继续回答。' : '',
+)
+
 const totalElapsed = computed(() =>
   props.steps.reduce((total, step) => total + (step.elapsedMs ?? 0), 0),
 )
+
+const summary = computed(() => {
+  if (props.live) {
+    return '正在处理…'
+  }
+
+  let clauses = 0
+  let diffs = 0
+  let notices = 0
+  let hasProcess = false
+  let hasClauseRead = false
+
+  for (const step of props.steps) {
+    if (step.toolName === 'search_policy') {
+      clauses += extractNumber(step.summary, /(\d+)\s*条/)
+    } else if (step.toolName === 'compare_policy_versions') {
+      diffs += extractNumber(step.summary, /(\d+)\s*处/)
+    } else if (step.toolName === 'search_notices_and_calendar') {
+      notices += extractNumber(step.summary, /(\d+)\s*条/)
+    } else if (step.toolName === 'get_process_checklist') {
+      hasProcess = true
+    } else if (step.toolName === 'get_policy_clauses') {
+      hasClauseRead = true
+    }
+  }
+
+  const parts: string[] = []
+  if (clauses) {
+    parts.push(`已查阅 ${clauses} 条条款`)
+  }
+  if (diffs) {
+    parts.push(`对比 ${diffs} 处差异`)
+  }
+  if (notices) {
+    parts.push(`已查阅 ${notices} 条通知`)
+  }
+  if (hasClauseRead && !clauses) {
+    parts.push('读取条款原文')
+  }
+  if (hasProcess) {
+    parts.push('核对办理流程')
+  }
+  if (!parts.length && props.steps.length) {
+    parts.push(`完成 ${props.steps.length} 个步骤`)
+  }
+  if (fallbackActive.value) {
+    parts.push('已回退基础检索')
+  }
+
+  if (totalElapsed.value > 0) {
+    parts.push(formatDuration(totalElapsed.value))
+  }
+  return parts.join(' · ') || '已获取回答依据'
+})
 
 watch(
   () => props.live,
   (live) => {
     if (live) {
-      open.value = true
+      open.value = false
     }
   },
 )
 
+function extractNumber(text: string, pattern: RegExp): number {
+  const match = text.match(pattern)
+  return match ? Number(match[1]) : 0
+}
+
+function formatDuration(ms: number): string {
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+}
+
 function statusLabel(status: TraceStepView['status']): string {
   const labels: Record<TraceStepView['status'], string> = {
-    ok: '完成',
+    ok: '',
     error: '异常',
-    running: '执行中',
+    running: '进行中',
     skipped: '跳过',
   }
   return labels[status]
 }
+
+function cleanSummary(text: string): string {
+  return text
+    .replace(/Agent\s*回退\s*G2[：:]?/g, '检索回退：')
+    .replace(/Planner/g, '规划')
+    .replace(/JSON/g, '结构化结果')
+    .replace(/\bG[0-3]\b/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
 </script>
 
 <template>
-  <section class="trace-panel" :class="{ 'is-live': live, 'is-open': open }">
-    <button class="trace-toggle" type="button" @click="open = !open">
-      <span class="trace-mark" aria-hidden="true">轨</span>
-      <span class="trace-title">
-        <strong>Agent 执行轨迹</strong>
-        <small>
-          {{ steps.length }} 步
-          <template v-if="totalElapsed"> · {{ totalElapsed }} ms</template>
-        </small>
-      </span>
-      <span v-if="fallbackReason" class="trace-fallback">已回退 G2</span>
-      <span class="trace-caret" aria-hidden="true">{{ open ? '−' : '+' }}</span>
+  <section class="trace" :class="{ 'is-live': live, 'is-open': open }">
+    <button
+      class="trace-bar"
+      type="button"
+      :aria-expanded="open"
+      @click="open = !open"
+    >
+      <svg class="trace-icon" viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="9" cy="9" r="5.2" fill="none" stroke="currentColor" stroke-width="1.4" />
+        <path d="m13 13 3.4 3.4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
+      </svg>
+      <span v-if="live" class="live-dot" aria-hidden="true"></span>
+      <span class="trace-summary">{{ summary }}</span>
+      <span v-if="fallbackActive" class="fallback-tag">已回退</span>
+      <svg class="trace-caret" :class="{ 'is-open': open }" viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
+      </svg>
     </button>
 
-    <div v-if="open" class="trace-body">
-      <div v-if="fallbackReason" class="fallback-banner">
-        <span aria-hidden="true">↩</span>
-        <p>{{ fallbackReason }}</p>
-      </div>
+    <div v-if="open" class="trace-detail">
+      <p v-if="fallbackNote" class="fallback-note">{{ fallbackNote }}</p>
 
-      <div v-if="!steps.length" class="trace-empty">
-        <i aria-hidden="true"></i>
-        {{ live ? '正在初始化 Agent…' : '本轮没有记录执行轨迹' }}
-      </div>
+      <p v-if="!steps.length" class="trace-empty">
+        {{ live ? '正在初始化检索…' : '本轮没有记录检索步骤' }}
+      </p>
 
       <ol v-else class="trace-list">
         <li
@@ -73,20 +154,17 @@ function statusLabel(status: TraceStepView['status']): string {
           class="trace-step"
           :class="`is-${step.status}`"
         >
-          <span class="step-axis" aria-hidden="true">
-            <i></i>
-          </span>
-          <div class="step-copy">
-            <div class="step-head">
-              <strong>{{ step.title }}</strong>
-              <span v-if="step.toolName" class="step-tool">{{ step.toolName }}</span>
-              <span class="step-status">{{ statusLabel(step.status) }}</span>
-              <span v-if="step.elapsedMs !== undefined" class="step-time">
-                {{ step.elapsedMs }} ms
-              </span>
-            </div>
-            <p>{{ step.summary }}</p>
+          <span class="step-dot" aria-hidden="true"></span>
+          <div class="step-main">
+            <span class="step-title">{{ step.title }}</span>
+            <span class="step-summary">{{ cleanSummary(step.summary) }}</span>
           </div>
+          <span v-if="statusLabel(step.status)" class="step-state">
+            {{ statusLabel(step.status) }}
+          </span>
+          <span v-if="step.elapsedMs !== undefined" class="step-time">
+            {{ step.elapsedMs }}ms
+          </span>
         </li>
       </ol>
     </div>
@@ -94,240 +172,192 @@ function statusLabel(status: TraceStepView['status']): string {
 </template>
 
 <style scoped>
-.trace-panel {
-  overflow: hidden;
-  background: rgba(25, 36, 31, 0.028);
-  border: 1px solid var(--line);
-  border-radius: 2px;
+.trace {
+  margin-bottom: 12px;
 }
 
-.trace-panel.is-live {
-  border-color: rgba(159, 49, 40, 0.24);
-}
-
-.trace-toggle {
+.trace-bar {
   display: flex;
+  gap: 8px;
   align-items: center;
-  gap: 10px;
   width: 100%;
-  padding: 9px 12px;
-  color: var(--ink);
+  padding: 8px 11px;
+  color: var(--ink-faint);
   text-align: left;
-  background: transparent;
-  border: 0;
+  background: var(--surface-muted);
+  border: 1px solid transparent;
+  border-radius: 10px;
   cursor: pointer;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease,
+    border-color 0.18s ease;
 }
 
-.trace-toggle:hover {
-  background: rgba(25, 36, 31, 0.025);
+.trace-bar:hover {
+  color: var(--ink-soft);
+  background: var(--surface-hover);
 }
 
-.trace-mark {
-  display: grid;
+.trace.is-open .trace-bar {
+  border-color: var(--line);
+  border-bottom-right-radius: 6px;
+  border-bottom-left-radius: 6px;
+}
+
+.trace-icon {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  color: var(--cinnabar);
-  border: 1px solid rgba(159, 49, 40, 0.26);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 10px;
-  place-items: center;
+  width: 13px;
+  height: 13px;
+  opacity: 0.7;
 }
 
-.trace-title {
-  display: flex;
-  flex: 1;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-.trace-title strong {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-
-.trace-title small {
-  color: var(--ink-faint);
-  font-size: 9px;
-  letter-spacing: 0.04em;
-}
-
-.trace-fallback {
-  padding: 2px 6px;
-  color: #9b631f;
-  background: rgba(170, 134, 82, 0.12);
-  border-radius: 999px;
-  font-size: 9px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.trace-caret {
-  width: 18px;
-  color: var(--ink-faint);
-  font-family: Georgia, serif;
-  font-size: 15px;
-  text-align: center;
-}
-
-.trace-body {
-  padding: 4px 14px 13px;
-  border-top: 1px solid var(--line);
-}
-
-.fallback-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 10px;
-  margin: 9px 0 4px;
-  color: #8a5a1c;
-  background: rgba(170, 134, 82, 0.1);
-  border-left: 2px solid var(--gold);
-  font-size: 10px;
-  line-height: 1.7;
-}
-
-.fallback-banner p {
-  margin: 0;
-}
-
-.trace-empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 2px 8px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-
-.trace-empty i {
+.live-dot {
+  flex: 0 0 auto;
   width: 6px;
   height: 6px;
-  background: var(--cinnabar-soft);
+  background: var(--indigo);
   border-radius: 50%;
   animation: trace-pulse 1.1s ease-in-out infinite;
 }
 
+.trace-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fallback-tag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
+  border-radius: 999px;
+  font-size: 10px;
+}
+
+.trace-caret {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  color: var(--ink-muted);
+  transition: transform 0.2s ease;
+}
+
+.trace-caret.is-open {
+  transform: rotate(180deg);
+}
+
+.trace-detail {
+  padding: 10px 12px 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-bottom-right-radius: 10px;
+  border-bottom-left-radius: 10px;
+}
+
+.fallback-note {
+  padding: 5px 8px;
+  margin: 0 0 6px;
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.trace-empty {
+  margin: 2px 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
 .trace-list {
-  padding: 2px 0 0;
+  padding: 0;
   margin: 0;
   list-style: none;
 }
 
 .trace-step {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  gap: 7px;
-  padding-top: 10px;
-}
-
-.step-axis {
-  position: relative;
   display: flex;
-  justify-content: center;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
 }
 
-.step-axis::after {
-  position: absolute;
-  top: 9px;
-  bottom: -12px;
-  left: 50%;
-  width: 1px;
-  content: '';
-  background: var(--line);
+.trace-step:last-child {
+  border-bottom: 0;
 }
 
-.trace-step:last-child .step-axis::after {
-  display: none;
-}
-
-.step-axis i {
-  position: relative;
-  z-index: 1;
-  width: 7px;
-  height: 7px;
-  margin-top: 4px;
-  background: var(--surface);
-  border: 1px solid var(--moss);
+.step-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  background: var(--ink-muted);
   border-radius: 50%;
 }
 
-.trace-step.is-error .step-axis i {
+.trace-step.is-ok .step-dot {
+  background: var(--indigo);
+}
+
+.trace-step.is-error .step-dot {
   background: var(--cinnabar);
-  border-color: var(--cinnabar);
 }
 
-.trace-step.is-running .step-axis i {
-  background: var(--gold);
-  border-color: var(--gold);
-  animation: trace-pulse 1s ease-in-out infinite;
+.trace-step.is-running .step-dot {
+  background: var(--indigo);
+  animation: trace-pulse 1.1s ease-in-out infinite;
 }
 
-.trace-step.is-skipped .step-axis i {
-  border-color: var(--line-strong);
+.trace-step.is-skipped .step-dot {
+  background: var(--ink-muted);
 }
 
-.step-copy {
+.step-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
   min-width: 0;
 }
 
-.step-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 7px;
+.step-title {
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 500;
 }
 
-.step-head strong {
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.step-tool {
-  padding: 1px 5px;
+.step-summary {
   color: var(--ink-faint);
-  background: rgba(25, 36, 31, 0.05);
-  border-radius: 2px;
-  font-family: Consolas, monospace;
-  font-size: 8px;
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
-.step-status {
-  color: var(--moss);
-  font-size: 8px;
-  font-weight: 600;
-}
-
-.trace-step.is-error .step-status {
+.step-state {
+  flex: 0 0 auto;
   color: var(--cinnabar);
-}
-
-.trace-step.is-skipped .step-status {
-  color: var(--ink-faint);
+  font-size: 10px;
 }
 
 .step-time {
-  margin-left: auto;
-  color: var(--ink-faint);
-  font-family: Georgia, serif;
-  font-size: 8px;
-}
-
-.step-copy p {
-  margin: 3px 0 0;
-  color: var(--ink-soft);
+  flex: 0 0 auto;
+  color: var(--ink-muted);
   font-size: 10px;
-  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
 }
 
 @keyframes trace-pulse {
   0%,
   100% {
-    opacity: 0.3;
+    opacity: 0.25;
   }
   50% {
     opacity: 1;

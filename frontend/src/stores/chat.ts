@@ -434,8 +434,8 @@ export const useChatStore = defineStore('chat', () => {
 })
 
 function fallbackReasonFromLiveTrace(steps: TraceStepView[]): string | null {
-  const fallback = steps.find((step) => step.title === '回退 G2')
-  return fallback?.summary ?? null
+  const fallback = steps.find((step) => step.title.includes('回退'))
+  return fallback ? '已切换基础检索' : null
 }
 
 function parseClarification(value: unknown): Clarification | null {

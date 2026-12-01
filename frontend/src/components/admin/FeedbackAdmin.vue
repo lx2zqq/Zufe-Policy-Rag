@@ -178,8 +178,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
     <div v-else-if="!result.items.length" class="empty">
       <div>
         <div class="empty-mark" aria-hidden="true">馈</div>
-        <strong>当前筛选下没有反馈</strong>
-        <p>学生提交“无用”反馈后，会进入这里等待核验。</p>
+        <strong>暂无反馈</strong>
       </div>
     </div>
 
@@ -314,7 +313,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
   padding: 20px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .feedback-list {
@@ -341,50 +340,50 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 .rating-badge {
   padding: 1px 6px;
   border: 1px solid var(--line);
-  border-radius: 2px;
-  font-size: 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
   font-weight: 600;
 }
 
 .rating-badge.is-unhelpful {
   color: var(--cinnabar);
-  border-color: rgba(159, 49, 40, 0.26);
+  border-color: rgba(184, 59, 42, 0.26);
 }
 
 .rating-badge.is-helpful {
-  color: var(--moss);
-  border-color: rgba(81, 107, 89, 0.25);
+  color: var(--indigo);
+  border-color: rgba(30, 58, 95, 0.25);
 }
 
 .issue-badge {
   padding: 1px 6px;
-  color: #8a5a1c;
-  background: rgba(170, 134, 82, 0.1);
-  border-radius: 2px;
-  font-size: 8px;
+  color: var(--cinnabar);
+  background: rgba(184, 59, 42, 0.1);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
 }
 
 .feedback-head .status-tag {
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .feedback-time {
   margin-left: auto;
   color: var(--ink-faint);
   font-family: Georgia, serif;
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .question-block,
 .comment-block {
   padding: 9px 11px;
   margin-top: 9px;
-  background: rgba(25, 36, 31, 0.025);
+  background: rgba(15, 23, 42, 0.025);
   border-left: 2px solid var(--line-strong);
 }
 
 .comment-block {
-  background: rgba(159, 49, 40, 0.03);
+  background: rgba(184, 59, 42, 0.03);
   border-left-color: var(--cinnabar-soft);
 }
 
@@ -392,7 +391,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
   display: block;
   margin-bottom: 3px;
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.08em;
 }
@@ -401,7 +400,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 .comment-block p {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.7;
 }
 
@@ -429,7 +428,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 
 .meta-line {
   color: var(--ink-faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .action-buttons {
@@ -453,8 +452,8 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
   color: var(--ink-faint);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 2px;
-  font-size: 9px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -464,7 +463,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 
 .list-foot button.active {
   color: var(--surface-strong);
-  background: var(--ink);
+  background: var(--indigo);
 }
 
 .list-foot button:disabled {

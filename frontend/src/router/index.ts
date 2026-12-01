@@ -31,31 +31,31 @@ const router = createRouter({
           path: 'chat',
           name: 'chat',
           component: () => import('@/views/ChatView.vue'),
-          meta: { title: '智能问答' },
+          meta: { title: '问答' },
         },
         {
           path: 'versions',
           name: 'versions',
           component: () => import('@/views/VersionCompareView.vue'),
-          meta: { title: '政策版本' },
+          meta: { title: '政策库' },
         },
         {
           path: 'processes',
           name: 'processes',
           component: () => import('@/views/ProcessView.vue'),
-          meta: { title: '办事流程' },
+          meta: { title: '办事清单' },
         },
         {
           path: 'notices',
           name: 'notices',
           component: () => import('@/views/NoticeView.vue'),
-          meta: { title: '时效通知' },
+          meta: { title: '通知' },
         },
         {
           path: 'admin',
           name: 'admin',
           component: () => import('@/views/AdminView.vue'),
-          meta: { title: '管理后台', adminOnly: true },
+          meta: { title: '管理', adminOnly: true },
         },
       ],
     },
@@ -103,7 +103,7 @@ router.beforeEach(async (to) => {
 })
 
 router.afterEach((to) => {
-  const title = to.meta.title ? `${to.meta.title} · 浙江财经大学政策问答` : '浙江财经大学政策问答'
+  const title = to.meta.title ? `${to.meta.title} · 浙财政策` : '浙财政策'
   document.title = title
 })
 

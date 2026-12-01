@@ -40,26 +40,10 @@ const factItems = computed(() => {
     return []
   }
   return [
-    {
-      label: '申请材料',
-      value: item.steps.materials,
-      hint: '以办事指南与正式政策列明的材料为准。',
-    },
-    {
-      label: '办理地点',
-      value: item.steps.location,
-      hint: '需登录或动态加载的栏目不自动抓取。',
-    },
-    {
-      label: '办理时限',
-      value: item.steps.deadline,
-      hint: '截止日期仅作当年办理参考，不上升为长期政策。',
-    },
-    {
-      label: '依据条款',
-      value: item.steps.basis_clauses,
-      hint: '正式政策入库后回填条款编号与原文链接。',
-    },
+    { label: '申请材料', value: item.steps.materials },
+    { label: '办理地点', value: item.steps.location },
+    { label: '办理时限', value: item.steps.deadline },
+    { label: '依据条款', value: item.steps.basis_clauses },
   ]
 })
 
@@ -86,7 +70,7 @@ async function loadProcesses(): Promise<void> {
     processes.value = await listProcesses()
     activeId.value = processes.value[0]?.id ?? null
   } catch (error) {
-    loadError.value = errorMessage(error, '办事流程加载失败')
+    loadError.value = errorMessage(error, '办事清单加载失败')
   } finally {
     loading.value = false
   }
@@ -118,125 +102,90 @@ function categoryCount(category: string): number {
 </script>
 
 <template>
-  <section class="page process-page">
-    <header class="page-head">
-      <div>
-        <span class="folio">03 / 办事流程</span>
-        <h1>把流程拆开，按步骤办。</h1>
-        <p class="page-subtitle">
-          步骤、材料、地点、时限与依据条款，逐项对照公开办事指南。
-        </p>
+  <section class="page-shell process-page">
+    <div class="filter-bar">
+      <div class="category-pills" role="group" aria-label="事项分类">
+        <button
+          v-for="category in categories"
+          :key="category"
+          type="button"
+          :class="{ active: activeCategory === category }"
+          @click="selectCategory(category)"
+        >
+          {{ category }}
+          <span>{{ categoryCount(category) }}</span>
+        </button>
       </div>
-      <span class="phase-chip">Phase 5 · 结构化清单</span>
-    </header>
+      <span class="filter-count">{{ filteredProcesses.length }} 项</span>
+    </div>
 
-    <div v-if="loading" class="process-loading surface">
+    <div v-if="loading" class="loading-panel surface">
       <span v-for="index in 5" :key="index" class="skeleton-line"></span>
     </div>
 
-    <p v-else-if="loadError" class="process-error surface">{{ loadError }}</p>
+    <p v-else-if="loadError" class="error-panel surface">{{ loadError }}</p>
 
     <div v-else-if="!processes.length" class="empty surface">
       <div>
-        <div class="empty-mark" aria-hidden="true">流</div>
-        <strong>流程清单尚未入库</strong>
-        <p>请先完成办事指南解析与知识库初始化。</p>
+        <strong>暂无办事清单</strong>
+        <p>完成办事指南解析后会显示在这里</p>
       </div>
     </div>
 
     <div v-else class="process-layout">
       <aside class="process-list surface">
-        <div class="panel-heading">
-          <h2>常见事项</h2>
-          <span class="panel-kicker">{{ processes.length }} 项</span>
-        </div>
-
-        <div class="category-strip">
-          <button
-            v-for="category in categories"
-            :key="category"
-            type="button"
-            class="category-chip"
-            :class="{ active: activeCategory === category }"
-            @click="selectCategory(category)"
-          >
-            {{ category }}
-            <small>{{ categoryCount(category) }}</small>
-          </button>
+        <div class="list-head">
+          <span>事项</span>
+          <span>{{ processes.length }}</span>
         </div>
 
         <div class="list-body">
           <button
-            v-for="(item, index) in filteredProcesses"
+            v-for="item in filteredProcesses"
             :key="item.id"
             type="button"
             class="process-item"
             :class="{ active: item.id === activeId }"
             @click="selectProcess(item)"
           >
-            <span class="item-index">{{ String(index + 1).padStart(2, '0') }}</span>
             <span class="item-main">
               <strong>{{ item.process_name }}</strong>
               <small>{{ item.category ?? '未分类' }}</small>
-              <span v-if="isMissingField(item.steps.materials)" class="item-note">
-                部分字段待核验
-              </span>
             </span>
-            <span class="item-arrow" aria-hidden="true">›</span>
           </button>
-        </div>
-
-        <div class="list-foot">
-          <span>依据公开办事指南整理</span>
-          <span class="status-tag">只呈现原文</span>
         </div>
       </aside>
 
       <section v-if="activeProcess" ref="detailRef" class="process-detail surface">
-        <div class="detail-head">
+        <header class="detail-head">
           <div>
-            <span class="detail-kicker">
-              {{ activeProcess.category ?? '未分类' }} · 结构化清单
-            </span>
+            <span class="detail-category">{{ activeProcess.category ?? '未分类' }}</span>
             <h2>{{ activeProcess.process_name }}</h2>
-            <p class="detail-updated">
-              更新于 {{ formatDateTime(activeProcess.updated_at) }}
-            </p>
           </div>
           <span
             class="status-tag"
             :class="missingFactCount || stepsMissing ? 'is-pending' : 'is-active'"
           >
-            {{ missingFactCount || stepsMissing ? '部分字段待核验' : '字段完整' }}
+            {{ missingFactCount || stepsMissing ? '待核验' : '完整' }}
           </span>
-        </div>
+        </header>
 
         <div class="detail-body">
-          <div class="step-section">
-            <div class="section-label">
-              <span>办理步骤</span>
-              <i></i>
-            </div>
+          <section class="step-section">
+            <h3>办理步骤</h3>
 
-            <div v-if="stepsMissing" class="missing-block">
-              <span class="missing-mark">未</span>
-              <div>
-                <strong>未在公开材料中找到办理步骤</strong>
-                <p>系统不对缺失步骤进行推测补全，请以学校正式通知与办事窗口说明为准。</p>
-              </div>
-            </div>
+            <p v-if="stepsMissing" class="missing-line">未在公开材料中找到</p>
 
-            <div v-else class="step-track">
-              <div
+            <ol v-else class="step-list">
+              <li
                 v-for="(step, index) in activeProcess.steps.steps"
                 :key="index"
-                class="step-node"
               >
-                <span class="step-number">{{ String(index + 1).padStart(2, '0') }}</span>
+                <span class="step-number">{{ index + 1 }}</span>
                 <p>{{ step }}</p>
-              </div>
-            </div>
-          </div>
+              </li>
+            </ol>
+          </section>
 
           <div class="fact-grid">
             <article
@@ -245,50 +194,22 @@ function categoryCount(category: string): number {
               class="fact-card"
               :class="{ 'is-missing': isMissingField(fact.value) }"
             >
-              <span class="fact-label">{{ fact.label }}</span>
+              <span>{{ fact.label }}</span>
               <strong>{{ fact.value }}</strong>
-              <p>
-                {{
-                  isMissingField(fact.value)
-                    ? '公开材料未提供，系统不做推测补全。'
-                    : fact.hint
-                }}
-              </p>
             </article>
           </div>
 
-          <div class="basis-strip">
-            <span class="basis-mark" aria-hidden="true">据</span>
-            <div>
-              <strong>来源与时效分开标注</strong>
-              <p>
-                缺失字段固定标注“未在公开材料中找到”；通知中的截止日期、办理地点仅作当年办理参考。
-              </p>
+          <footer class="detail-foot">
+            <span>更新于 {{ formatDateTime(activeProcess.updated_at) }}</span>
+            <div class="source-list">
+              <span v-for="docId in activeProcess.source_doc_ids" :key="`doc-${docId}`">
+                政策 #{{ docId }}
+              </span>
+              <span v-for="noticeId in activeProcess.source_notice_ids" :key="`notice-${noticeId}`">
+                通知 #{{ noticeId }}
+              </span>
             </div>
-          </div>
-
-          <div class="source-strip">
-            <span class="source-label">关联来源</span>
-            <span v-if="activeProcess.source_doc_ids.length" class="source-group">
-              政策
-              <i v-for="docId in activeProcess.source_doc_ids" :key="docId">#{{ docId }}</i>
-            </span>
-            <span v-if="activeProcess.source_notice_ids.length" class="source-group">
-              通知
-              <i v-for="noticeId in activeProcess.source_notice_ids" :key="noticeId">
-                #{{ noticeId }}
-              </i>
-            </span>
-            <span
-              v-if="
-                !activeProcess.source_doc_ids.length &&
-                !activeProcess.source_notice_ids.length
-              "
-              class="source-empty"
-            >
-              未关联来源编号
-            </span>
-          </div>
+          </footer>
         </div>
       </section>
     </div>
@@ -296,444 +217,297 @@ function categoryCount(category: string): number {
 </template>
 
 <style scoped>
-.process-loading {
+.process-page {
+  padding-top: 18px;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.category-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  background: rgba(15, 23, 42, 0.045);
+  border-radius: 999px;
+}
+
+.category-pills button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 5px 11px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.category-pills button:hover {
+  color: var(--ink-soft);
+}
+
+.category-pills button.active {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  font-weight: 500;
+}
+
+.category-pills button span {
+  color: var(--ink-muted);
+  font-size: 10px;
+}
+
+.filter-count {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.loading-panel {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 30px;
+  padding: 28px;
 }
 
-.process-error {
+.error-panel {
   padding: 24px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .process-layout {
   display: grid;
-  grid-template-columns: 292px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(240px, 0.68fr) minmax(0, 1.32fr);
+  gap: 12px;
   align-items: start;
 }
 
-.process-list {
-  display: flex;
-  flex-direction: column;
+.process-list,
+.process-detail {
   overflow: hidden;
 }
 
-.category-strip {
+.list-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.category-chip {
-  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
+  justify-content: space-between;
+  padding: 12px 16px;
   color: var(--ink-faint);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  font-size: 9px;
-  cursor: pointer;
-  transition:
-    color 0.18s ease,
-    border-color 0.18s ease;
-}
-
-.category-chip small {
-  font-family: Georgia, serif;
-  font-size: 8px;
-  opacity: 0.7;
-}
-
-.category-chip:hover {
-  color: var(--ink-soft);
-  border-color: var(--line);
-}
-
-.category-chip.active {
-  color: var(--surface-strong);
-  background: var(--ink);
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
 }
 
 .list-body {
-  flex: 1;
-  padding: 6px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
 }
 
 .process-item {
-  position: relative;
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
-  gap: 10px;
+  display: flex;
+  gap: 8px;
   align-items: center;
   width: 100%;
-  padding: 12px 9px;
-  color: var(--ink);
+  padding: 10px 11px;
   text-align: left;
   background: transparent;
   border: 0;
-  border-bottom: 1px solid rgba(25, 36, 31, 0.06);
+  border-radius: 9px;
   cursor: pointer;
   transition: background-color 0.18s ease;
 }
 
-.process-item:last-child {
-  border-bottom: 0;
-}
-
 .process-item:hover {
-  background: rgba(25, 36, 31, 0.035);
+  background: var(--surface-muted);
 }
 
 .process-item.active {
-  background: rgba(159, 49, 40, 0.055);
-}
-
-.process-item.active::before {
-  position: absolute;
-  top: 9px;
-  bottom: 9px;
-  left: 0;
-  width: 2px;
-  content: '';
-  background: var(--cinnabar);
-}
-
-.item-index {
-  color: var(--ink-faint);
-  font-family: Georgia, serif;
-  font-size: 9px;
+  background: var(--indigo-faint);
 }
 
 .item-main {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 
 .item-main strong {
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.process-item.active .item-main strong {
+  color: var(--indigo);
 }
 
 .item-main small {
-  color: var(--ink-faint);
-  font-size: 9px;
-  letter-spacing: 0.05em;
-}
-
-.item-note {
-  color: #9b631f;
-  font-size: 8px;
-}
-
-.item-arrow {
-  color: var(--line-strong);
-  font-family: var(--font-display);
-  font-size: 18px;
-}
-
-.process-item.active .item-arrow {
-  color: var(--cinnabar);
-}
-
-.list-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 14px;
-  color: var(--ink-faint);
-  border-top: 1px solid var(--line);
-  font-size: 9px;
-  letter-spacing: 0.04em;
-}
-
-.list-foot .status-tag {
-  font-size: 8px;
-}
-
-.process-detail {
-  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
 .detail-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 18px;
-  padding: 20px 22px;
+  gap: 16px;
+  padding: 20px 22px 16px;
   border-bottom: 1px solid var(--line);
-  background:
-    radial-gradient(circle at 82% 16%, rgba(170, 134, 82, 0.09), transparent 32%),
-    rgba(251, 248, 241, 0.5);
 }
 
-.detail-kicker {
+.detail-category {
   display: block;
-  margin-bottom: 5px;
-  color: var(--cinnabar);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
+  margin-bottom: 3px;
+  color: var(--ink-muted);
+  font-size: 11px;
 }
 
 .detail-head h2 {
   margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(24px, 2.4vw, 32px);
+  color: var(--ink);
+  font-size: 22px;
   font-weight: 600;
   letter-spacing: -0.02em;
 }
 
-.detail-updated {
-  margin: 4px 0 0;
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-
 .detail-body {
-  padding: 20px 22px 22px;
+  padding: 20px 22px 24px;
 }
 
-.section-label {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 14px;
+.step-section h3,
+.reader-section h3 {
+  margin: 0 0 10px;
   color: var(--ink-faint);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  font-size: 12px;
+  font-weight: 500;
 }
 
-.section-label i {
-  flex: 1;
-  height: 1px;
-  background: var(--line);
-}
-
-.missing-block {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
+.missing-line {
   padding: 13px 14px;
-  background: rgba(25, 36, 31, 0.03);
-  border: 1px dashed var(--line-strong);
+  margin: 0;
+  color: var(--ink-muted);
+  background: var(--surface-muted);
+  border-radius: 9px;
+  font-size: 12px;
 }
 
-.missing-mark {
-  display: grid;
-  flex: 0 0 auto;
-  width: 27px;
-  height: 27px;
-  color: var(--ink-faint);
-  border: 1px solid var(--line-strong);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 10px;
-  place-items: center;
+.step-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
 }
 
-.missing-block strong {
-  display: block;
-  color: var(--ink-soft);
-  font-family: var(--font-display);
-  font-size: 13px;
-  font-weight: 600;
+.step-list li {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
 }
 
-.missing-block p {
-  margin: 3px 0 0;
-  color: var(--ink-faint);
-  font-size: 9px;
-  line-height: 1.7;
-}
-
-.step-track {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.step-node {
-  position: relative;
-  padding: 13px;
-  background: rgba(25, 36, 31, 0.025);
-  border: 1px solid var(--line);
-}
-
-.step-node:not(:last-child)::after {
-  position: absolute;
-  top: 27px;
-  right: -11px;
-  z-index: 1;
-  width: 11px;
-  height: 1px;
-  content: '';
-  background: var(--line-strong);
+.step-list li:last-child {
+  border-bottom: 0;
 }
 
 .step-number {
-  display: inline-grid;
-  width: 27px;
-  height: 27px;
-  margin-bottom: 10px;
-  color: var(--cinnabar);
-  border: 1px solid rgba(159, 49, 40, 0.3);
+  display: grid;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  color: var(--indigo);
+  background: var(--indigo-soft);
   border-radius: 50%;
-  font-family: Georgia, serif;
-  font-size: 8px;
+  font-size: 10px;
+  font-weight: 600;
   place-items: center;
 }
 
-.step-node p {
-  margin: 0;
+.step-list p {
+  margin: 1px 0 0;
   color: var(--ink-soft);
-  font-size: 10px;
-  line-height: 1.75;
+  font-size: 13px;
+  line-height: 1.7;
 }
 
 .fact-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
-  margin-top: 16px;
+  gap: 8px;
+  margin-top: 22px;
 }
 
 .fact-card {
-  padding: 13px 14px;
-  background: rgba(255, 253, 248, 0.6);
-  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 13px;
+  background: var(--surface-muted);
+  border-radius: 9px;
 }
 
-.fact-card.is-missing {
-  background: rgba(25, 36, 31, 0.02);
-  border-style: dashed;
-}
-
-.fact-label {
-  display: block;
-  margin-bottom: 5px;
+.fact-card > span {
   color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  font-size: 10px;
 }
 
 .fact-card strong {
-  display: block;
   color: var(--ink-soft);
-  font-family: var(--font-display);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.6;
 }
 
+.fact-card.is-missing {
+  background: var(--bg);
+  border: 1px dashed var(--line);
+}
+
 .fact-card.is-missing strong {
-  color: var(--ink-faint);
-  font-family: var(--font-sans);
-  font-size: 11px;
+  color: var(--ink-muted);
   font-weight: 400;
 }
 
-.fact-card p {
-  margin: 4px 0 0;
-  color: var(--ink-faint);
-  font-size: 9px;
-  line-height: 1.7;
-}
-
-.basis-strip {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 13px 14px;
-  margin-top: 16px;
-  background: rgba(25, 36, 31, 0.04);
-  border-left: 2px solid var(--cinnabar);
-}
-
-.basis-mark {
-  display: grid;
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  color: var(--surface-strong);
-  background: var(--cinnabar);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 11px;
-  place-items: center;
-}
-
-.basis-strip strong {
-  display: block;
-  font-family: var(--font-display);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.basis-strip p {
-  margin: 3px 0 0;
-  color: var(--ink-faint);
-  font-size: 9px;
-  line-height: 1.7;
-}
-
-.source-strip {
+.detail-foot {
   display: flex;
   flex-wrap: wrap;
+  gap: 6px 14px;
   align-items: center;
-  gap: 7px 12px;
-  padding-top: 13px;
-  margin-top: 14px;
+  justify-content: space-between;
+  padding-top: 14px;
+  margin-top: 20px;
+  color: var(--ink-muted);
   border-top: 1px solid var(--line);
+  font-size: 10px;
 }
 
-.source-label {
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+.source-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.source-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-
-.source-group i {
-  padding: 1px 5px;
-  color: var(--ink-soft);
-  background: rgba(25, 36, 31, 0.05);
-  border-radius: 2px;
-  font-family: Georgia, serif;
-  font-size: 8px;
-  font-style: normal;
-}
-
-.source-empty {
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-
-@media (max-width: 1080px) {
-  .process-layout {
-    grid-template-columns: 250px minmax(0, 1fr);
-  }
+.source-list span {
+  padding: 1px 6px;
+  background: var(--surface-muted);
+  border-radius: 4px;
 }
 
 @media (max-width: 860px) {
@@ -741,54 +515,35 @@ function categoryCount(category: string): number {
     grid-template-columns: 1fr;
   }
 
-  .list-body {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 2px;
-    padding: 8px;
-  }
-
-  .process-item {
-    border: 1px solid rgba(25, 36, 31, 0.06);
-  }
-
-  .process-item.active::before {
-    top: 0;
-    bottom: 0;
-  }
-
-  .list-foot {
-    display: none;
+  .process-detail {
+    margin-top: 2px;
   }
 }
 
-@media (max-width: 660px) {
-  .list-body {
-    grid-template-columns: 1fr;
+@media (max-width: 620px) {
+  .category-pills {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .category-pills button {
+    flex: 0 0 auto;
   }
 
   .detail-head {
-    align-items: flex-start;
-    flex-direction: column;
-    padding: 17px;
+    padding: 16px 16px 13px;
+  }
+
+  .detail-head h2 {
+    font-size: 19px;
   }
 
   .detail-body {
-    padding: 17px;
+    padding: 16px;
   }
 
-  .step-track,
   .fact-grid {
     grid-template-columns: 1fr;
-  }
-
-  .step-node:not(:last-child)::after {
-    top: auto;
-    right: auto;
-    bottom: -11px;
-    left: 26px;
-    width: 1px;
-    height: 11px;
   }
 }
 </style>

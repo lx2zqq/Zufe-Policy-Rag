@@ -15,6 +15,7 @@ const emit = defineEmits<{
   create: []
   select: [sessionId: number]
   remove: [session: QaSessionSummary]
+  close: []
 }>()
 
 interface SessionGroup {
@@ -36,15 +37,24 @@ const groups = computed<SessionGroup[]>(() => {
 
 <template>
   <div class="session-sidebar">
-    <div class="panel-heading">
-      <h2>会话</h2>
-      <span class="panel-kicker">{{ sessions.length }} 条</span>
+    <div class="session-head">
+      <strong>历史会话</strong>
+      <div class="session-head-actions">
+        <span>{{ sessions.length }}</span>
+        <button type="button" aria-label="关闭" @click="emit('close')">
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path d="m3 3 6 6M9 3 3 9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.2" />
+          </svg>
+        </button>
+      </div>
     </div>
 
     <div class="session-body">
       <button class="new-session" type="button" @click="emit('create')">
-        <span aria-hidden="true">＋</span>
-        新建会话
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
+        </svg>
+        新对话
       </button>
 
       <div v-if="loading" class="session-loading">
@@ -53,38 +63,40 @@ const groups = computed<SessionGroup[]>(() => {
 
       <p v-else-if="error" class="session-error">{{ error }}</p>
 
-      <p v-else-if="!sessions.length" class="session-empty">
-        暂无历史会话。<br />从一个具体问题开始，系统会自动保存记录。
-      </p>
+      <p v-else-if="!sessions.length" class="session-empty">暂无历史记录</p>
 
       <template v-else>
         <section v-for="group in groups" :key="group.label" class="session-group">
-          <p class="history-label">{{ group.label }}</p>
+          <p class="session-label">{{ group.label }}</p>
           <button
             v-for="session in group.items"
             :key="session.id"
             type="button"
-            class="history-item"
+            class="session-item"
             :class="{ active: session.id === activeId }"
             @click="emit('select', session.id)"
           >
-            <span class="item-row">
+            <span class="item-copy">
               <span class="item-title">{{ session.title }}</span>
-              <span class="item-delete" title="删除会话" @click.stop="emit('remove', session)">
-                ×
-              </span>
+              <small>
+                {{ formatRelativeTime(session.updated_at) }} · {{ session.record_count }} 轮
+              </small>
             </span>
-            <small>
-              {{ formatRelativeTime(session.updated_at) }} · {{ session.record_count }} 轮
-            </small>
+            <span
+              class="item-delete"
+              role="button"
+              tabindex="0"
+              title="删除会话"
+              @click.stop="emit('remove', session)"
+              @keydown.enter.stop="emit('remove', session)"
+            >
+              <svg viewBox="0 0 12 12" aria-hidden="true">
+                <path d="m3 3 6 6M9 3 3 9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.2" />
+              </svg>
+            </span>
           </button>
         </section>
       </template>
-    </div>
-
-    <div class="session-foot">
-      <span>会话仅本人可见</span>
-      <span class="session-foot-mark" aria-hidden="true">存</span>
     </div>
   </div>
 </template>
@@ -93,134 +105,155 @@ const groups = computed<SessionGroup[]>(() => {
 .session-sidebar {
   display: flex;
   flex-direction: column;
-  min-height: 0;
   height: 100%;
+  min-height: 0;
 }
 
-.panel-heading {
+.session-head {
+  display: flex;
   flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 18px 10px;
+}
+
+.session-head strong {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.session-head-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.session-head-actions > span {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.session-head-actions button {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  place-items: center;
+}
+
+.session-head-actions button:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
+}
+
+.session-head-actions svg {
+  width: 10px;
+  height: 10px;
 }
 
 .session-body {
   flex: 1;
-  padding: 12px 10px;
+  padding: 0 10px 18px;
   overflow: auto;
 }
 
 .new-session {
   display: flex;
+  gap: 7px;
   align-items: center;
-  gap: 8px;
   width: 100%;
-  padding: 10px 11px;
-  color: var(--ink-soft);
+  padding: 9px 11px;
+  color: var(--indigo);
   text-align: left;
-  background: transparent;
-  border: 1px dashed var(--line-strong);
-  border-radius: 2px;
+  background: var(--indigo-faint);
+  border: 0;
+  border-radius: 10px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
-  transition:
-    color 0.2s ease,
-    border-color 0.2s ease,
-    background-color 0.2s ease;
+  transition: background-color 0.18s ease;
 }
 
 .new-session:hover {
-  color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.035);
-  border-color: var(--cinnabar-soft);
+  background: var(--indigo-soft);
 }
 
-.new-session span {
-  color: var(--cinnabar);
-  font-size: 15px;
-  line-height: 1;
+.new-session svg {
+  width: 13px;
+  height: 13px;
 }
 
 .session-loading {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 24px 4px;
+  padding: 26px 6px;
 }
 
 .session-error {
-  padding: 18px 5px;
+  padding: 18px 6px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 10px;
-  line-height: 1.8;
+  font-size: 12px;
+  line-height: 1.7;
 }
 
 .session-empty {
-  padding: 22px 6px;
+  padding: 26px 6px;
   margin: 0;
-  color: var(--ink-faint);
-  font-size: 10px;
-  line-height: 1.8;
+  color: var(--ink-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
-.history-label {
-  margin: 21px 4px 7px;
-  color: var(--ink-faint);
+.session-label {
+  margin: 20px 8px 5px;
+  color: var(--ink-muted);
   font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
+  font-weight: 500;
 }
 
-.session-group:first-of-type .history-label {
+.session-group:first-of-type .session-label {
   margin-top: 18px;
 }
 
-.history-item {
-  position: relative;
+.session-item {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  gap: 6px;
+  align-items: center;
   width: 100%;
-  padding: 8px 8px 8px 13px;
-  color: var(--ink);
+  padding: 8px 9px;
   text-align: left;
   background: transparent;
   border: 0;
-  border-radius: 2px;
+  border-radius: 9px;
   cursor: pointer;
   transition: background-color 0.18s ease;
 }
 
-.history-item::before {
-  position: absolute;
-  top: 11px;
-  bottom: 11px;
-  left: 3px;
-  width: 2px;
-  content: '';
-  background: transparent;
+.session-item:hover {
+  background: var(--surface-muted);
 }
 
-.history-item:hover {
-  background: rgba(25, 36, 31, 0.035);
+.session-item.active {
+  background: var(--indigo-faint);
 }
 
-.history-item.active {
-  background: rgba(255, 253, 248, 0.86);
-}
-
-.history-item.active::before {
-  background: var(--cinnabar);
-}
-
-.item-row {
+.item-copy {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
 .item-title {
-  flex: 1;
   overflow: hidden;
   color: var(--ink-soft);
   font-size: 12px;
@@ -228,63 +261,49 @@ const groups = computed<SessionGroup[]>(() => {
   white-space: nowrap;
 }
 
-.history-item.active .item-title {
-  color: var(--ink);
-  font-weight: 600;
+.session-item.active .item-title {
+  color: var(--indigo);
+  font-weight: 500;
+}
+
+.item-copy small {
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
 .item-delete {
+  display: grid;
   flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  color: var(--ink-faint);
-  border-radius: 50%;
-  font-size: 14px;
-  line-height: 16px;
-  text-align: center;
+  width: 20px;
+  height: 20px;
+  color: var(--ink-muted);
+  border-radius: 6px;
   opacity: 0;
+  place-items: center;
   transition:
     color 0.18s ease,
     background-color 0.18s ease,
     opacity 0.18s ease;
 }
 
-.history-item:hover .item-delete,
-.history-item.active .item-delete {
+.session-item:hover .item-delete,
+.session-item.active .item-delete {
   opacity: 1;
 }
 
 .item-delete:hover {
-  color: var(--surface-strong);
-  background: var(--cinnabar);
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
 }
 
-.history-item small {
-  color: var(--ink-faint);
-  font-size: 9px;
+.item-delete svg {
+  width: 10px;
+  height: 10px;
 }
 
-.session-foot {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  padding: 11px 14px;
-  color: var(--ink-faint);
-  border-top: 1px solid var(--line);
-  font-size: 9px;
-  letter-spacing: 0.05em;
-}
-
-.session-foot-mark {
-  display: grid;
-  width: 20px;
-  height: 20px;
-  color: var(--line-strong);
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 9px;
-  place-items: center;
+@media (max-width: 760px) {
+  .item-delete {
+    opacity: 1;
+  }
 }
 </style>

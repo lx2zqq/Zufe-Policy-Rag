@@ -45,7 +45,7 @@ export function traceStepsFromHistory(trace: Record<string, unknown>): TraceStep
       steps.push({
         key: `agent-${step.step ?? index}-${index}`,
         title: titleFor('agent_step', phase, toolName),
-        summary: typeof step.summary === 'string' ? step.summary : 'Agent 步骤',
+        summary: typeof step.summary === 'string' ? step.summary : '检索步骤',
         status: normalizeStatus(step.status),
         elapsedMs: typeof step.elapsed_ms === 'number' ? step.elapsed_ms : undefined,
         toolName,
@@ -58,15 +58,14 @@ export function traceStepsFromHistory(trace: Record<string, unknown>): TraceStep
     steps.push(...synthesizeStageSteps(trace))
   }
 
-  const fallbackReason =
-    (typeof agent?.fallback_reason === 'string' && agent.fallback_reason) ||
-    (typeof trace.fallback_reason === 'string' && trace.fallback_reason) ||
-    ''
-  if (trace.fallback_to_g2 === true && !steps.some((step) => step.title === '回退 G2')) {
+  if (
+    trace.fallback_to_g2 === true &&
+    !steps.some((step) => step.title === '回退基础检索')
+  ) {
     steps.push({
-      key: 'fallback-g2',
-      title: '回退 G2',
-      summary: fallbackReason ? `Agent 回退固定流水线：${fallbackReason}` : 'Agent 回退固定流水线',
+      key: 'fallback-basic',
+      title: '回退基础检索',
+      summary: '检索步骤未完成，已切换基础检索继续回答',
       status: 'error',
     })
   }
@@ -168,7 +167,7 @@ function titleFor(
       return '发起追问'
     }
     if (phase === 'fallback') {
-      return 'Agent 回退'
+      return '检索回退'
     }
     if (toolName && TOOL_LABELS[toolName]) {
       return TOOL_LABELS[toolName]

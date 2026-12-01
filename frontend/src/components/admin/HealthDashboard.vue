@@ -19,402 +19,289 @@ const emit = defineEmits<{
 
 const refreshMode = ref<'smoke' | 'full'>('smoke')
 
-interface Metric {
+interface KpiItem {
   key: string
-  mark: string
   label: string
   value: number | string
-  hint: string
-  tone: 'normal' | 'warn' | 'danger' | 'muted'
+  warn?: boolean
+  title?: string
 }
 
-const metrics = computed<Metric[]>(() => {
+const metrics = computed<KpiItem[]>(() => {
   const report = props.report
   if (!report) {
     return []
   }
+  const missingVectors =
+    report.missing_policy_embeddings + report.missing_notice_embeddings
   return [
     {
       key: 'pending',
-      mark: '核',
-      label: '待核验文档',
+      label: '待核验',
       value: report.pending_review_documents,
-      hint: '缺文号、日期或附件错链',
-      tone: report.pending_review_documents > 0 ? 'warn' : 'normal',
+      warn: report.pending_review_documents > 0,
     },
     {
       key: 'repealed',
-      mark: '废',
-      label: '已废止文档',
+      label: '已废止',
       value: report.repealed_documents,
-      hint: '保留历史库供版本对比',
-      tone: 'muted',
+      warn: report.repealed_documents > 0,
     },
     {
       key: 'expired',
-      mark: '期',
       label: '过期通知',
       value: report.expired_notices,
-      hint: '不得作为长期政策依据',
-      tone: report.expired_notices > 0 ? 'warn' : 'normal',
+      warn: report.expired_notices > 0,
     },
     {
-      key: 'policy-vector',
-      mark: '向',
-      label: '缺失政策向量',
-      value: report.missing_policy_embeddings,
-      hint: '政策片段待补全向量',
-      tone: report.missing_policy_embeddings > 0 ? 'danger' : 'normal',
-    },
-    {
-      key: 'notice-vector',
-      mark: '量',
-      label: '缺失通知向量',
-      value: report.missing_notice_embeddings,
-      hint: '通知快照待补全向量',
-      tone: report.missing_notice_embeddings > 0 ? 'danger' : 'normal',
+      key: 'vectors',
+      label: '缺失向量',
+      value: missingVectors,
+      warn: missingVectors > 0,
     },
     {
       key: 'feedback',
-      mark: '馈',
-      label: '待处理反馈',
+      label: '待反馈',
       value: report.pending_feedbacks,
-      hint: '学生标记的问题回答',
-      tone: report.pending_feedbacks > 0 ? 'warn' : 'normal',
-    },
-    {
-      key: 'chunks',
-      mark: '片',
-      label: '政策片段',
-      value: report.total_policy_chunks,
-      hint: '问答主索引与历史库',
-      tone: 'normal',
-    },
-    {
-      key: 'notices',
-      mark: '通',
-      label: '通知快照',
-      value: report.total_notices,
-      hint: '通知、指南与校历',
-      tone: 'normal',
+      warn: report.pending_feedbacks > 0,
     },
     {
       key: 'bm25',
-      mark: '索',
-      label: 'BM25 同步',
+      label: '索引',
       value: report.bm25_synced ? '已同步' : '待同步',
-      hint: report.bm25_synced ? '内存索引与数据库一致' : '建议重建索引',
-      tone: report.bm25_synced ? 'normal' : 'danger',
+      warn: !report.bm25_synced,
+      title: report.bm25.detail,
+    },
+    {
+      key: 'chunks',
+      label: '政策片段',
+      value: report.total_policy_chunks,
+    },
+    {
+      key: 'notices',
+      label: '通知',
+      value: report.total_notices,
     },
   ]
 })
 </script>
 
 <template>
-  <section class="health-dashboard surface">
-    <div class="dashboard-head">
-      <div>
-        <span class="folio">知识库健康度</span>
-        <h2>九项指标，一眼核对。</h2>
-        <p v-if="report">
-          生成于 {{ formatDateTime(report.generated_at) }} ·
-          {{ report.bm25.detail }}
-        </p>
-        <p v-else>正在读取健康报告。</p>
+  <section class="kpi-strip surface">
+    <div class="kpi-main">
+      <div v-if="loading && !report" class="kpi-loading">
+        <span v-for="index in 8" :key="index" class="skeleton-line"></span>
       </div>
 
-      <div class="dashboard-actions">
-        <button type="button" class="ghost-action" :disabled="loading" @click="emit('refresh')">
-          {{ loading ? '检测中' : '重新检测' }}
-        </button>
-        <el-button
-          size="small"
-          :loading="busy === 'rebuild'"
-          :disabled="Boolean(busy)"
-          @click="emit('rebuild')"
+      <div v-else-if="report" class="kpi-items">
+        <div
+          v-for="item in metrics"
+          :key="item.key"
+          class="kpi-item"
+          :title="item.title"
         >
-          一键重建索引
-        </el-button>
-        <div class="refresh-group">
-          <select v-model="refreshMode" class="mode-select" :disabled="Boolean(busy)">
-            <option value="smoke">快速刷新</option>
-            <option value="full">全量刷新</option>
-          </select>
-          <el-button
-            size="small"
-            type="primary"
-            :loading="busy === 'refresh'"
-            :disabled="Boolean(busy)"
-            @click="emit('refresh-notices', refreshMode)"
-          >
-            刷新通知快照
-          </el-button>
+          <span>{{ item.label }}</span>
+          <strong :class="{ 'is-warn': item.warn }">{{ item.value }}</strong>
         </div>
+      </div>
+
+      <p v-if="error" class="kpi-error">{{ error }}</p>
+    </div>
+
+    <div class="kpi-actions">
+      <button type="button" class="ghost-button" :disabled="loading" @click="emit('refresh')">
+        重新检测
+      </button>
+      <button
+        type="button"
+        class="action-button"
+        :disabled="Boolean(busy)"
+        @click="emit('rebuild')"
+      >
+        {{ busy === 'rebuild' ? '重建中…' : '重建索引' }}
+      </button>
+      <div class="refresh-group">
+        <select v-model="refreshMode" aria-label="刷新模式" :disabled="Boolean(busy)">
+          <option value="smoke">快速</option>
+          <option value="full">全量</option>
+        </select>
+        <button
+          type="button"
+          class="action-button is-primary"
+          :disabled="Boolean(busy)"
+          @click="emit('refresh-notices', refreshMode)"
+        >
+          {{ busy === 'refresh' ? '刷新中…' : '刷新通知' }}
+        </button>
       </div>
     </div>
 
-    <p v-if="error" class="dashboard-error">{{ error }}</p>
-
-    <div v-if="!report && loading" class="dashboard-loading">
-      <div v-for="index in 9" :key="index" class="metric-skeleton"></div>
-    </div>
-
-    <div v-else-if="report" class="metric-grid">
-      <article
-        v-for="metric in metrics"
-        :key="metric.key"
-        class="metric-card"
-        :class="`is-${metric.tone}`"
-      >
-        <div class="metric-top">
-          <span class="metric-mark">{{ metric.mark }}</span>
-          <span class="metric-label">{{ metric.label }}</span>
-        </div>
-        <strong class="metric-value">{{ metric.value }}</strong>
-        <p>{{ metric.hint }}</p>
-      </article>
-    </div>
-
-    <div v-if="report" class="dashboard-foot">
-      <span class="bm25-line" :class="{ 'is-ok': report.bm25_synced }">
-        <i aria-hidden="true"></i>
-        {{ report.bm25.status === 'ready' ? 'BM25 就绪' : 'BM25 未就绪' }}
-      </span>
-      <span>
-        已纳入 {{ report.total_policy_chunks }} 条政策片段与
-        {{ report.total_notices }} 条通知快照
-      </span>
-      <span>重建索引会补全缺失向量并热更新内存 BM25。</span>
+    <div v-if="report" class="kpi-foot">
+      <span>{{ report.bm25.detail }}</span>
+      <span>{{ formatDateTime(report.generated_at) }}</span>
     </div>
   </section>
 </template>
 
 <style scoped>
-.health-dashboard {
-  padding: 18px 20px 14px;
-  margin-bottom: 18px;
-}
-
-.dashboard-head {
+.kpi-strip {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px 20px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
-}
-
-.dashboard-head .folio {
-  margin-bottom: 6px;
-  font-size: 9px;
-}
-
-.dashboard-head h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 22px;
-  font-weight: 600;
-}
-
-.dashboard-head p {
-  margin: 4px 0 0;
-  color: var(--ink-faint);
-  font-size: 9px;
-  line-height: 1.7;
-}
-
-.dashboard-actions {
-  display: flex;
-  flex-wrap: wrap;
+  gap: 12px 20px;
   align-items: center;
-  gap: 7px;
+  padding: 12px 16px;
 }
 
-.ghost-action {
-  padding: 5px 10px;
-  color: var(--ink-soft);
-  background: transparent;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  font-size: 9px;
-  cursor: pointer;
+.kpi-main {
+  flex: 1;
+  min-width: 0;
 }
 
-.ghost-action:hover:not(:disabled) {
+.kpi-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  align-items: center;
+}
+
+.kpi-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 44px;
+}
+
+.kpi-item span {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.kpi-item strong {
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-item strong.is-warn {
   color: var(--cinnabar);
-  border-color: var(--cinnabar);
 }
 
-.ghost-action:disabled {
+.kpi-loading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 7px 0;
+}
+
+.kpi-loading span {
+  width: 42px;
+}
+
+.kpi-error {
+  padding: 6px 0;
+  margin: 0;
+  color: var(--cinnabar);
+  font-size: 12px;
+}
+
+.kpi-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ghost-button,
+.action-button {
+  height: 30px;
+  padding: 0 10px;
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    color 0.18s ease,
+    border-color 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.ghost-button:hover:not(:disabled),
+.action-button:hover:not(:disabled) {
+  color: var(--indigo);
+  border-color: rgba(30, 58, 95, 0.24);
+  background: var(--indigo-faint);
+}
+
+.ghost-button:disabled,
+.action-button:disabled {
   cursor: wait;
-  opacity: 0.5;
+  opacity: 0.55;
+}
+
+.action-button.is-primary {
+  color: #fff;
+  background: var(--indigo);
+  border-color: var(--indigo);
+}
+
+.action-button.is-primary:hover:not(:disabled) {
+  color: #fff;
+  background: var(--indigo-deep);
+  border-color: var(--indigo-deep);
 }
 
 .refresh-group {
   display: flex;
+  gap: 4px;
   align-items: center;
-  gap: 5px;
 }
 
-.mode-select {
-  padding: 5px 6px;
-  color: var(--ink-soft);
-  background: var(--surface-strong);
+.refresh-group select {
+  height: 30px;
+  padding: 0 6px;
+  color: var(--ink-faint);
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 2px;
-  font-size: 9px;
+  border-radius: 9px;
+  outline: none;
+  font-size: 11px;
 }
 
-.dashboard-error {
-  padding: 12px 0 4px;
-  margin: 0;
-  color: var(--cinnabar);
-  font-size: 10px;
-}
-
-.dashboard-loading {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  padding: 14px 0;
-}
-
-.metric-skeleton {
-  height: 74px;
-  background: rgba(25, 36, 31, 0.04);
-  border-radius: 2px;
-}
-
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  padding: 14px 0 10px;
-}
-
-.metric-card {
-  position: relative;
-  padding: 10px 11px;
-  overflow: hidden;
-  background: rgba(255, 253, 248, 0.6);
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--line-strong);
-}
-
-.metric-card.is-warn {
-  background: rgba(170, 134, 82, 0.045);
-  border-left-color: var(--gold);
-}
-
-.metric-card.is-danger {
-  background: rgba(159, 49, 40, 0.035);
-  border-left-color: var(--cinnabar);
-}
-
-.metric-card.is-muted {
-  background: rgba(25, 36, 31, 0.02);
-}
-
-.metric-top {
+.kpi-foot {
   display: flex;
+  flex: 1 1 100%;
+  gap: 6px 16px;
   align-items: center;
-  gap: 6px;
-}
-
-.metric-mark {
-  display: grid;
-  width: 19px;
-  height: 19px;
-  color: var(--ink-faint);
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 8px;
-  place-items: center;
-}
-
-.metric-label {
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-
-.metric-value {
-  display: block;
-  margin-top: 4px;
-  color: var(--ink);
-  font-family: Georgia, var(--font-display);
-  font-size: 25px;
-  font-weight: 400;
-  line-height: 1.1;
-}
-
-.metric-card.is-warn .metric-value {
-  color: #8a5a1c;
-}
-
-.metric-card.is-danger .metric-value {
-  color: var(--cinnabar);
-}
-
-.metric-card p {
-  margin: 3px 0 0;
-  color: var(--ink-faint);
-  font-size: 8px;
-  line-height: 1.5;
-}
-
-.dashboard-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  padding-top: 9px;
-  color: var(--ink-faint);
+  justify-content: space-between;
+  padding-top: 7px;
+  color: var(--ink-muted);
   border-top: 1px solid var(--line);
-  font-size: 8px;
+  font-size: 12px;
 }
 
-.bm25-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--cinnabar);
-  font-weight: 600;
-}
-
-.bm25-line.is-ok {
-  color: var(--moss);
-}
-
-.bm25-line i {
-  width: 5px;
-  height: 5px;
-  background: currentColor;
-  border-radius: 50%;
-}
-
-@media (max-width: 900px) {
-  .metric-grid,
-  .dashboard-loading {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 560px) {
-  .health-dashboard {
-    padding: 14px;
+@media (max-width: 760px) {
+  .kpi-strip {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
-  .metric-grid,
-  .dashboard-loading {
-    grid-template-columns: 1fr;
-  }
-
-  .dashboard-actions {
+  .kpi-actions {
     width: 100%;
+  }
+
+  .kpi-items {
+    gap: 6px 18px;
+  }
+
+  .kpi-foot {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }
 </style>

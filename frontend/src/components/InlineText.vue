@@ -77,9 +77,8 @@ function tokenize(text: string): InlineToken[] {
 .inline-code {
   padding: 1px 5px;
   color: var(--ink-soft);
-  background: rgba(25, 36, 31, 0.06);
-  border: 1px solid var(--line);
-  border-radius: 2px;
+  background: var(--surface-muted);
+  border-radius: 4px;
   font-family: 'JetBrains Mono', Consolas, monospace;
   font-size: 0.88em;
 }
@@ -88,36 +87,33 @@ function tokenize(text: string): InlineToken[] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 4px;
   margin: 0 1px;
   color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.07);
-  border: 1px solid rgba(159, 49, 40, 0.3);
-  border-radius: 2px;
+  background: var(--cinnabar-faint);
+  border: 0;
+  border-radius: 4px;
   font-family: Georgia, serif;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
   vertical-align: 1px;
   cursor: pointer;
   transition:
     color 0.18s ease,
-    background-color 0.18s ease,
-    border-color 0.18s ease;
+    background-color 0.18s ease;
 }
 
 .cite-badge:hover {
-  color: var(--surface-strong);
+  color: #fff;
   background: var(--cinnabar);
-  border-color: var(--cinnabar);
 }
 
 .cite-badge.is-unknown {
-  color: var(--ink-faint);
-  background: transparent;
-  border-color: var(--line);
+  color: var(--ink-muted);
+  background: var(--surface-muted);
   cursor: help;
 }
 </style>

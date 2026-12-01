@@ -47,9 +47,8 @@ watch(
 <template>
   <div class="source-list">
     <div v-if="!citations.length" class="source-empty">
-      <span class="bracket-mark" aria-hidden="true">[1]</span>
-      <strong>证据待引用</strong>
-      <p>回答生成后，点击正文中的引用徽标即可在此定位原文条款。</p>
+      <span aria-hidden="true">↗</span>
+      <p>暂无原文依据</p>
     </div>
 
     <article
@@ -60,7 +59,7 @@ watch(
       :class="{ 'is-target': activeIndex === citation.index }"
       @click="emit('select', citation.index)"
     >
-      <header class="source-card-head">
+      <header class="source-head">
         <span class="source-index">[{{ citation.index }}]</span>
         <span class="source-type" :class="citationSourceClass(citation.source_type)">
           {{ citation.source_type }}
@@ -75,14 +74,14 @@ watch(
       <div class="source-meta">
         <span v-if="citation.doc_number">{{ citation.doc_number }}</span>
         <span v-if="citation.clause_number">{{ citation.clause_number }}</span>
-        <span v-if="!citation.doc_number && !citation.clause_number">未标注文号与条款</span>
+        <span v-if="!citation.doc_number && !citation.clause_number">未标注文号</span>
       </div>
 
-      <p v-if="citation.fetched_at" class="fetched">
+      <p v-if="citation.fetched_at" class="source-fetched">
         抓取于 {{ formatDateTime(citation.fetched_at) }}
       </p>
 
-      <p class="excerpt">{{ citation.excerpt }}</p>
+      <p class="source-excerpt">{{ citation.excerpt }}</p>
 
       <a
         v-if="citation.source_url"
@@ -92,9 +91,10 @@ watch(
         rel="noopener noreferrer"
         @click.stop
       >
-        查看官方原文 ↗
+        查看原文
+        <span aria-hidden="true">↗</span>
       </a>
-      <span v-else class="source-link is-disabled">未提供官方原文链接</span>
+      <span v-else class="source-link is-disabled">暂无原文链接</span>
     </article>
   </div>
 </template>
@@ -103,115 +103,102 @@ watch(
 .source-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .source-empty {
-  padding: 26px 10px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  padding: 48px 12px;
+  color: var(--ink-muted);
+  text-align: center;
 }
 
-.bracket-mark {
-  display: inline-block;
-  margin-bottom: 10px;
-  color: var(--cinnabar);
-  font-family: Georgia, serif;
-  font-size: 16px;
-}
-
-.source-empty strong {
-  display: block;
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
+.source-empty span {
+  font-size: 20px;
 }
 
 .source-empty p {
-  margin: 7px 0 0;
-  color: var(--ink-faint);
-  font-size: 11px;
-  line-height: 1.8;
+  margin: 0;
+  font-size: 12px;
 }
 
 .source-card {
-  position: relative;
-  padding: 13px 13px 12px;
-  background: rgba(255, 253, 248, 0.62);
-  border: 1px solid var(--line);
-  border-left: 2px solid transparent;
-  border-radius: 2px;
+  padding: 12px 13px;
   cursor: pointer;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
   transition:
     border-color 0.2s ease,
     background-color 0.2s ease,
-    transform 0.2s ease;
+    box-shadow 0.2s ease;
 }
 
 .source-card:hover {
-  background: rgba(255, 253, 248, 0.9);
   border-color: var(--line-strong);
 }
 
 .source-card.is-target {
-  background: rgba(255, 253, 248, 0.98);
-  border-color: rgba(159, 49, 40, 0.32);
-  border-left-color: var(--cinnabar);
-  box-shadow: 0 10px 24px rgba(47, 41, 28, 0.08);
-  animation: source-flash 1.4s ease;
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.28);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
 }
 
-.source-card-head {
+.source-head {
   display: flex;
   flex-wrap: wrap;
+  gap: 6px;
   align-items: center;
-  gap: 5px;
-  margin-bottom: 7px;
+  margin-bottom: 6px;
 }
 
 .source-index {
   color: var(--cinnabar);
   font-family: Georgia, serif;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .source-type {
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border-radius: 4px;
+  font-size: 10px;
 }
 
 .source-type.is-policy {
-  color: var(--cinnabar);
-  border-color: rgba(159, 49, 40, 0.25);
+  color: var(--indigo);
+  background: var(--indigo-soft);
 }
 
 .source-type.is-notice {
-  color: #9b631f;
-  border-color: rgba(170, 134, 82, 0.35);
+  color: var(--indigo);
+  background: var(--indigo-faint);
 }
 
 .source-type.is-guide {
-  color: var(--moss);
-  border-color: rgba(81, 107, 89, 0.3);
+  color: var(--indigo);
+  background: var(--indigo-faint);
 }
 
 .source-type.is-calendar {
-  color: var(--ink-soft);
-  border-color: var(--line-strong);
+  color: var(--ink-faint);
+  background: var(--surface-muted);
 }
 
-.source-card-head .status-tag {
+.source-head .status-tag {
   margin-left: auto;
-  padding: 1px 6px;
-  font-size: 8px;
+  font-size: 10px;
 }
 
 .source-card h3 {
   margin: 0;
-  font-family: var(--font-display);
+  color: var(--ink);
+  font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 600;
   line-height: 1.55;
@@ -220,34 +207,29 @@ watch(
 .source-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
+  gap: 3px 10px;
+  margin-top: 3px;
   color: var(--ink-faint);
-  font-size: 9px;
-}
-
-.source-meta span {
-  position: relative;
+  font-size: 11px;
 }
 
 .source-meta span + span::before {
-  margin-right: 8px;
+  margin-right: 10px;
   content: '·';
 }
 
-.fetched {
-  margin: 5px 0 0;
-  color: #9b631f;
-  font-size: 8px;
-  letter-spacing: 0.02em;
+.source-fetched {
+  margin: 4px 0 0;
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
-.excerpt {
+.source-excerpt {
   display: -webkit-box;
   margin: 8px 0 0;
   overflow: hidden;
   color: var(--ink-soft);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.72;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 6;
@@ -255,31 +237,20 @@ watch(
 
 .source-link {
   display: inline-block;
-  padding-top: 8px;
-  margin-top: 8px;
-  color: var(--cinnabar);
-  border-top: 1px solid var(--line);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  margin-top: 9px;
+  color: var(--indigo);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .source-link:hover {
-  color: var(--cinnabar-deep);
+  color: var(--indigo-deep);
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .source-link.is-disabled {
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   font-weight: 400;
-}
-
-@keyframes source-flash {
-  0% {
-    background: rgba(159, 49, 40, 0.1);
-  }
-  100% {
-    background: rgba(255, 253, 248, 0.98);
-  }
 }
 </style>

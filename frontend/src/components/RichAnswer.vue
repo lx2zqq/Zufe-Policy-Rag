@@ -156,13 +156,13 @@ function parseBlocks(content: string): AnswerBlock[] {
 <style scoped>
 .rich-answer {
   color: var(--ink);
-  font-size: 14px;
-  line-height: 1.9;
+  font-size: 15px;
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 
 .rich-answer p {
-  margin: 0 0 11px;
+  margin: 0 0 13px;
 }
 
 .rich-answer p:last-child {
@@ -170,41 +170,42 @@ function parseBlocks(content: string): AnswerBlock[] {
 }
 
 .rich-answer h4 {
-  margin: 18px 0 8px;
-  font-family: var(--font-display);
+  margin: 22px 0 9px;
+  font-family: var(--font-sans);
   font-size: 16px;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.01em;
 }
 
 .rich-answer h4.level-1,
 .rich-answer h4.level-2 {
-  font-size: 19px;
+  font-size: 18px;
 }
 
 .rich-answer ol,
 .rich-answer ul {
-  padding-left: 21px;
-  margin: 0 0 11px;
+  padding-left: 22px;
+  margin: 0 0 13px;
 }
 
 .rich-answer li {
   padding-left: 3px;
-  margin-bottom: 5px;
+  margin-bottom: 6px;
 }
 
 .rich-answer li::marker {
-  color: var(--cinnabar);
+  color: var(--indigo);
   font-family: Georgia, serif;
   font-size: 0.9em;
 }
 
 .rich-answer blockquote {
-  padding: 9px 14px;
-  margin: 12px 0;
+  padding: 10px 14px;
+  margin: 14px 0;
   color: var(--ink-soft);
-  background: rgba(25, 36, 31, 0.035);
-  border-left: 2px solid var(--cinnabar);
+  background: var(--indigo-faint);
+  border-left: 2px solid var(--indigo);
+  border-radius: 0 8px 8px 0;
 }
 
 .rich-answer blockquote p {
@@ -213,7 +214,7 @@ function parseBlocks(content: string): AnswerBlock[] {
 
 .rich-answer hr {
   height: 1px;
-  margin: 18px 0;
+  margin: 20px 0;
   background: var(--line);
   border: 0;
 }

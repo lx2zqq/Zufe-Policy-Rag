@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, reactive, ref, computed } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 
 import {
   comparePolicies,
@@ -23,6 +23,8 @@ import {
   formatDate,
   statusToneClass,
 } from '@/utils/display'
+
+type ViewMode = 'reader' | 'compare'
 
 interface DiffRow {
   key: string
@@ -56,20 +58,20 @@ const listError = ref('')
 const allPolicies = ref<PolicyListItem[]>([])
 const allLoading = ref(false)
 
-const detailVisible = ref(false)
+const detail = ref<PolicyDetailResponse | null>(null)
 const detailLoading = ref(false)
 const detailError = ref('')
-const detail = ref<PolicyDetailResponse | null>(null)
 
+const viewMode = ref<ViewMode>('reader')
 const compareOldId = ref<number | null>(null)
 const compareNewId = ref<number | null>(null)
 const comparison = ref<PolicyCompareResponse | null>(null)
 const compareLoading = ref(false)
 const compareError = ref('')
-const diffAnchor = ref<HTMLElement | null>(null)
+const workspaceRef = ref<HTMLElement | null>(null)
 
 const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
-  { value: '', label: '全部效力' },
+  { value: '', label: '全部' },
   { value: 'effective', label: POLICY_STATUS_LABELS.effective },
   { value: 'repealed', label: POLICY_STATUS_LABELS.repealed },
   { value: 'pending_review', label: POLICY_STATUS_LABELS.pending_review },
@@ -166,6 +168,11 @@ async function loadPolicies(): Promise<void> {
   }
 }
 
+function setStatus(status: PolicyStatus | ''): void {
+  filters.status = status
+  applyFilters()
+}
+
 function applyFilters(): void {
   result.value.page = 1
   void loadPolicies()
@@ -178,6 +185,18 @@ function resetFilters(): void {
   filters.keyword = ''
   result.value.page = 1
   void loadPolicies()
+}
+
+function handleSourceChange(event: Event): void {
+  filters.source_portal = (event.target as HTMLSelectElement).value as
+    | PolicySourcePortal
+    | ''
+  applyFilters()
+}
+
+function handleCategoryChange(event: Event): void {
+  filters.category = (event.target as HTMLSelectElement).value
+  applyFilters()
 }
 
 function goToPage(page: number): void {
@@ -194,19 +213,25 @@ function policyLabel(policy: PolicyListItem): string {
 
 function setAsOld(policy: PolicyListItem): void {
   compareOldId.value = policy.id
+  viewMode.value = 'compare'
 }
 
 function setAsNew(policy: PolicyListItem): void {
   compareNewId.value = policy.id
+  viewMode.value = 'compare'
 }
 
 async function openDetail(docId: number): Promise<void> {
-  detailVisible.value = true
+  viewMode.value = 'reader'
   detailLoading.value = true
   detailError.value = ''
   detail.value = null
   try {
     detail.value = await getPolicy(docId)
+    if (window.matchMedia('(max-width: 1100px)').matches) {
+      await nextTick()
+      workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
   } catch (error) {
     detailError.value = errorMessage(error, '政策详情加载失败')
   } finally {
@@ -214,13 +239,21 @@ async function openDetail(docId: number): Promise<void> {
   }
 }
 
+async function openCompareMode(): Promise<void> {
+  viewMode.value = 'compare'
+  await nextTick()
+  if (window.matchMedia('(max-width: 1100px)').matches) {
+    workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+}
+
 async function runCompare(): Promise<void> {
   if (!compareOldId.value || !compareNewId.value) {
-    compareError.value = '请先选择旧版与新版政策'
+    compareError.value = '请选择旧版与新版政策'
     return
   }
   if (compareOldId.value === compareNewId.value) {
-    compareError.value = '旧版与新版不能是同一份政策'
+    compareError.value = '旧版与新版不能相同'
     return
   }
   compareLoading.value = true
@@ -229,7 +262,7 @@ async function runCompare(): Promise<void> {
   try {
     comparison.value = await comparePolicies(compareOldId.value, compareNewId.value)
     await nextTick()
-    diffAnchor.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (error) {
     compareError.value = errorMessage(error, '版本对比失败')
   } finally {
@@ -240,7 +273,7 @@ async function runCompare(): Promise<void> {
 function compareFromRelation(relation: PolicyRelationLink): void {
   compareOldId.value = relation.old_doc_id
   compareNewId.value = relation.new_doc_id
-  detailVisible.value = false
+  viewMode.value = 'compare'
   void runCompare()
 }
 
@@ -269,143 +302,118 @@ function similarityLabel(item?: ClauseDiffItem): string {
 </script>
 
 <template>
-  <section class="page version-page">
-    <header class="page-head">
-      <div>
-        <span class="folio">02 / 政策版本</span>
-        <h1>版本更替，条款有迹。</h1>
-        <p class="page-subtitle">
-          沿废止关系链对照新旧版本，逐条定位新增、删除与修改。
-        </p>
-      </div>
-      <span class="phase-chip">Phase 5 · 条款级 Diff</span>
-    </header>
-
-    <section class="version-toolbar surface">
-      <div class="toolbar-filters">
-        <el-select
-          v-model="filters.status"
-          class="toolbar-select"
-          placeholder="全部效力"
-          @change="applyFilters"
-        >
-          <el-option
-            v-for="option in statusOptions"
-            :key="option.value"
-            :label="option.label"
-            :value="option.value"
-          />
-        </el-select>
-
-        <el-select
-          v-model="filters.source_portal"
-          class="toolbar-select"
-          placeholder="全部来源"
-          @change="applyFilters"
-        >
-          <el-option
-            v-for="option in sourceOptions"
-            :key="option.value"
-            :label="option.label"
-            :value="option.value"
-          />
-        </el-select>
-
-        <el-select
-          v-model="filters.category"
-          class="toolbar-select"
-          clearable
-          placeholder="全部分类"
-          :loading="allLoading"
-          @change="applyFilters"
-        >
-          <el-option
-            v-for="category in categoryOptions"
-            :key="category"
-            :label="category"
-            :value="category"
-          />
-        </el-select>
-
-        <el-input
+  <section class="page-shell version-page">
+    <div class="toolbar">
+      <label class="search-box">
+        <svg viewBox="0 0 18 18" aria-hidden="true">
+          <circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+          <path d="m11.6 11.6 3 3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
+        </svg>
+        <input
           v-model="filters.keyword"
-          class="toolbar-keyword"
-          clearable
-          placeholder="标题、文号或分类关键词"
+          type="search"
+          placeholder="搜索政策"
           @keydown.enter="applyFilters"
         />
-        <el-button type="primary" @click="applyFilters">检索</el-button>
-        <el-button @click="resetFilters">重置</el-button>
+      </label>
+
+      <div class="status-pills" role="group" aria-label="效力筛选">
+        <button
+          v-for="option in statusOptions"
+          :key="option.value"
+          type="button"
+          :class="{ active: filters.status === option.value }"
+          @click="setStatus(option.value)"
+        >
+          {{ option.label }}
+        </button>
       </div>
-      <span class="toolbar-note">
-        共 {{ result.total }} 份 · 第 {{ result.page }} / {{ result.pages || 1 }} 页
-      </span>
-    </section>
+
+      <label class="toolbar-select">
+        <select :value="filters.source_portal" aria-label="来源" @change="handleSourceChange">
+          <option v-for="option in sourceOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+      </label>
+
+      <label class="toolbar-select">
+        <select :value="filters.category" aria-label="分类" @change="handleCategoryChange">
+          <option value="">全部分类</option>
+          <option v-for="category in categoryOptions" :key="category" :value="category">
+            {{ category }}
+          </option>
+        </select>
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+      </label>
+
+      <button type="button" class="reset-button" @click="resetFilters">重置</button>
+      <span class="toolbar-count">{{ result.total }} 份</span>
+      <button type="button" class="compare-entry" @click="openCompareMode">
+        <svg viewBox="0 0 18 18" aria-hidden="true">
+          <path d="M6 4.5h8M6 9h8M6 13.5h8M3 4.5h.01M3 9h.01M3 13.5h.01" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
+        </svg>
+        版本对比
+      </button>
+    </div>
 
     <div class="catalog-layout">
-      <section class="policy-catalog surface">
-        <div class="panel-heading">
-          <h2>政策目录</h2>
-          <span class="panel-kicker">按效力与发文时间排序</span>
+      <section class="policy-panel surface">
+        <div class="panel-head">
+          <span>政策</span>
+          <span>{{ result.page }} / {{ result.pages || 1 }}</span>
         </div>
 
-        <div v-if="loading" class="catalog-loading">
-          <div v-for="index in 5" :key="index" class="loading-row">
+        <div v-if="loading" class="list-loading">
+          <div v-for="index in 6" :key="index" class="loading-row">
             <span class="skeleton-line short"></span>
             <span class="skeleton-line"></span>
           </div>
         </div>
 
-        <p v-else-if="listError" class="catalog-error">{{ listError }}</p>
+        <p v-else-if="listError" class="list-error">{{ listError }}</p>
 
         <div v-else-if="!result.items.length" class="empty">
           <div>
-            <div class="empty-mark" aria-hidden="true">档</div>
             <strong>没有匹配的政策</strong>
-            <p>调整筛选条件或关键词后重试。</p>
+            <p>调整筛选条件后重试</p>
           </div>
         </div>
 
         <div v-else class="policy-list">
-          <article
-            v-for="policy in result.items"
-            :key="policy.id"
-            class="policy-row"
-          >
+          <article v-for="policy in result.items" :key="policy.id" class="policy-row">
             <div class="policy-main">
               <div class="policy-title-row">
                 <span class="status-tag" :class="statusToneClass(policy.status)">
                   {{ POLICY_STATUS_LABELS[policy.status] }}
                 </span>
-                <button
-                  type="button"
-                  class="policy-title"
-                  @click="openDetail(policy.id)"
-                >
+                <button type="button" class="policy-title" @click="openDetail(policy.id)">
                   {{ policy.title }}
                 </button>
               </div>
               <p class="policy-number">{{ policy.doc_number ?? '未标注文号' }}</p>
-              <div class="policy-meta">
-                <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] }}</span>
-                <span v-if="policy.category">{{ policy.category }}</span>
-                <span>发文 {{ formatDate(policy.issue_date) }}</span>
-                <span>适用 {{ policy.applicable_grades.join('、') || '未标注' }}</span>
-              </div>
+              <p class="policy-meta">
+                {{ SOURCE_PORTAL_LABELS[policy.source_portal] }}
+                <template v-if="policy.category"> · {{ policy.category }}</template>
+                · {{ formatDate(policy.issue_date) }}
+              </p>
             </div>
             <div class="policy-actions">
-              <button type="button" @click="setAsOld(policy)">设为旧版</button>
-              <button type="button" @click="setAsNew(policy)">设为新版</button>
-              <button type="button" class="is-detail" @click="openDetail(policy.id)">
-                详情
-              </button>
+              <button type="button" title="设为旧版" @click="setAsOld(policy)">旧</button>
+              <button type="button" title="设为新版" @click="setAsNew(policy)">新</button>
+              <button type="button" title="查看条款" @click="openDetail(policy.id)">阅</button>
             </div>
           </article>
         </div>
 
-        <footer v-if="result.pages > 1" class="catalog-foot">
+        <footer v-if="result.pages > 1" class="pager">
           <button type="button" :disabled="result.page <= 1" @click="goToPage(result.page - 1)">
-            上一页
+            ‹
           </button>
           <button
             v-for="page in pageNumbers"
@@ -421,329 +429,435 @@ function similarityLabel(item?: ClauseDiffItem): string {
             :disabled="result.page >= result.pages"
             @click="goToPage(result.page + 1)"
           >
-            下一页
+            ›
           </button>
         </footer>
       </section>
 
-      <section class="compare-workbench surface">
-        <div class="panel-heading">
-          <h2>条款级对比</h2>
-          <span class="panel-kicker">新增 / 删除 / 修改</span>
-        </div>
-
-        <div class="compare-controls">
-          <div class="compare-field">
-            <span class="compare-label">旧版</span>
-            <el-select
-              v-model="compareOldId"
-              filterable
-              clearable
-              placeholder="选择旧版政策"
-              :loading="allLoading"
+      <section ref="workspaceRef" class="workspace surface">
+        <header class="workspace-head">
+          <div class="workspace-tabs">
+            <button
+              type="button"
+              :class="{ active: viewMode === 'reader' }"
+              @click="viewMode = 'reader'"
             >
-              <el-option
-                v-for="policy in allPolicies"
-                :key="policy.id"
-                :label="policyLabel(policy)"
-                :value="policy.id"
-              />
-            </el-select>
-          </div>
-
-          <span class="compare-arrow" aria-hidden="true">→</span>
-
-          <div class="compare-field">
-            <span class="compare-label">新版</span>
-            <el-select
-              v-model="compareNewId"
-              filterable
-              clearable
-              placeholder="选择新版政策"
-              :loading="allLoading"
+              条款
+            </button>
+            <button
+              type="button"
+              :class="{ active: viewMode === 'compare' }"
+              @click="openCompareMode"
             >
-              <el-option
-                v-for="policy in allPolicies"
-                :key="policy.id"
-                :label="policyLabel(policy)"
-                :value="policy.id"
-              />
-            </el-select>
+              对比
+            </button>
           </div>
+          <span v-if="viewMode === 'reader' && detail" class="workspace-note">
+            {{ detail.chunks.length }} 条
+          </span>
+        </header>
 
-          <el-button type="primary" :loading="compareLoading" @click="runCompare">
-            开始对比
-          </el-button>
-        </div>
-
-        <p v-if="compareError" class="compare-error">{{ compareError }}</p>
-
-        <div v-if="!comparison" class="compare-empty">
-          <span class="compare-glyph" aria-hidden="true">版</span>
-          <div>
-            <strong>选择两份政策开始条款对照</strong>
-            <p>也可以打开政策详情，从废止关系链一键对比新旧版本。</p>
-          </div>
-        </div>
-
-        <div v-else ref="diffAnchor" class="compare-result">
-          <div class="compare-summary">
-            <article class="summary-card is-old">
-              <span class="summary-kicker">旧版 · 已废止或历史版本</span>
-              <h3>{{ comparison.old_document.title }}</h3>
-              <p>{{ comparison.old_document.doc_number ?? '未标注文号' }}</p>
-              <span>{{ comparison.old_clause_count }} 条条款</span>
-            </article>
-            <article class="summary-card is-new">
-              <span class="summary-kicker">新版 · 当前对照版本</span>
-              <h3>{{ comparison.new_document.title }}</h3>
-              <p>{{ comparison.new_document.doc_number ?? '未标注文号' }}</p>
-              <span>{{ comparison.new_clause_count }} 条条款</span>
-            </article>
-          </div>
-
-          <div class="compare-stats">
-            <span class="is-changed">修改 {{ comparison.changed.length }}</span>
-            <span class="is-added">新增 {{ comparison.added.length }}</span>
-            <span class="is-removed">删除 {{ comparison.removed.length }}</span>
-            <span>未变 {{ comparison.unchanged_count }}</span>
-          </div>
-
-          <div v-if="comparison.relations.length" class="relation-note">
-            <span aria-hidden="true">链</span>
-            <p>
-              已识别 {{ comparison.relations.length }} 条版本关系：
-              {{ comparison.relations.map((item) => RELATION_TYPE_LABELS[item.relation_type]).join('、') }}
-            </p>
-          </div>
-
-          <div v-if="!diffRows.length" class="diff-blank">
-            两份政策的条款内容未检测到差异。
-          </div>
-
-          <div v-else class="diff-board">
-            <div class="diff-board-head">
-              <span>旧版条款</span>
-              <span class="diff-board-mark">变更</span>
-              <span>新版条款</span>
+        <div class="workspace-body">
+          <template v-if="viewMode === 'reader'">
+            <div v-if="detailLoading" class="reader-loading">
+              <span class="skeleton-line"></span>
+              <span class="skeleton-line medium"></span>
+              <span class="skeleton-line"></span>
             </div>
 
-            <article
-              v-for="row in diffRows"
-              :key="row.key"
-              class="diff-row"
-              :class="`is-${row.kind}`"
-            >
-              <div class="diff-side is-old" :class="{ 'is-empty': !row.oldItem }">
-                <template v-if="row.oldItem">
-                  <span class="clause-label">
-                    {{ row.oldItem.clause_number ?? '未编号' }}
-                    <small v-if="row.oldItem.section_title">{{ row.oldItem.section_title }}</small>
-                  </span>
-                  <p>{{ row.oldItem.old_content ?? '（无旧版内容）' }}</p>
-                </template>
-                <span v-else class="empty-side">—</span>
-              </div>
+            <p v-else-if="detailError" class="reader-error">{{ detailError }}</p>
 
-              <div class="diff-marker">
-                <span :class="`is-${row.kind}`">{{ rowKindLabel(row) }}</span>
-                <small v-if="row.kind === 'changed'">{{ similarityLabel(row.newItem) }}</small>
-              </div>
+            <div v-else-if="!detail" class="workspace-empty">
+              选择左侧政策查看条款
+            </div>
 
-              <div class="diff-side is-new" :class="{ 'is-empty': !row.newItem }">
-                <template v-if="row.newItem">
-                  <span class="clause-label">
-                    {{ row.newItem.clause_number ?? '未编号' }}
-                    <small v-if="row.newItem.section_title">{{ row.newItem.section_title }}</small>
+            <article v-else class="reader">
+              <header class="reader-head">
+                <div class="reader-title-row">
+                  <span class="status-tag" :class="statusToneClass(detail.document.status)">
+                    {{ POLICY_STATUS_LABELS[detail.document.status] }}
                   </span>
-                  <p>{{ row.newItem.new_content ?? '（无新版内容）' }}</p>
-                </template>
-                <span v-else class="empty-side">—</span>
-              </div>
+                  <h2>{{ detail.document.title }}</h2>
+                </div>
+                <p class="reader-number">
+                  {{ detail.document.doc_number ?? '未标注文号' }}
+                  <a
+                    v-if="detail.document.source_url"
+                    :href="detail.document.source_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    原文 ↗
+                  </a>
+                </p>
+                <div class="reader-meta">
+                  <span>{{ SOURCE_PORTAL_LABELS[detail.document.source_portal] }}</span>
+                  <span v-if="detail.document.category">{{ detail.document.category }}</span>
+                  <span>发文 {{ formatDate(detail.document.issue_date) }}</span>
+                  <span>生效 {{ formatDate(detail.document.effective_date) }}</span>
+                  <span>适用 {{ detail.document.applicable_grades.join('、') || '未标注' }}</span>
+                </div>
+              </header>
+
+              <section v-if="detail.relations.length" class="reader-section">
+                <h3>版本关系</h3>
+                <article
+                  v-for="relation in detail.relations"
+                  :key="relation.id"
+                  class="relation-card"
+                >
+                  <div class="relation-line">
+                    <span>{{ relationPartner(relation, 'old') }}</span>
+                    <i aria-hidden="true">→</i>
+                    <span>{{ relationPartner(relation, 'new') }}</span>
+                    <em>{{ RELATION_TYPE_LABELS[relation.relation_type] }}</em>
+                  </div>
+                  <p v-if="relation.evidence_clause">{{ relation.evidence_clause }}</p>
+                  <button type="button" @click="compareFromRelation(relation)">对比</button>
+                </article>
+              </section>
+
+              <section class="reader-section">
+                <h3>条款 {{ detail.chunks.length }}</h3>
+                <article v-for="chunk in detail.chunks" :key="chunk.id" class="clause-row">
+                  <span>{{ chunk.clause_number ?? '—' }}</span>
+                  <div>
+                    <h4 v-if="chunk.section_title">{{ chunk.section_title }}</h4>
+                    <p>{{ chunk.content }}</p>
+                  </div>
+                </article>
+              </section>
+
+              <section v-if="detail.version_chain.length > 1" class="reader-section">
+                <h3>版本</h3>
+                <div class="version-list">
+                  <button
+                    v-for="item in detail.version_chain"
+                    :key="item.id"
+                    type="button"
+                    :class="{ active: item.id === detail.document.id }"
+                    @click="openDetail(item.id)"
+                  >
+                    <span class="status-tag" :class="statusToneClass(item.status)">
+                      {{ POLICY_STATUS_LABELS[item.status] }}
+                    </span>
+                    {{ item.title }}
+                  </button>
+                </div>
+              </section>
             </article>
-          </div>
+          </template>
+
+          <template v-else>
+            <div class="compare-bar">
+              <div class="compare-field">
+                <span>旧版</span>
+                <el-select
+                  v-model="compareOldId"
+                  filterable
+                  clearable
+                  placeholder="选择旧版"
+                  :loading="allLoading"
+                >
+                  <el-option
+                    v-for="policy in allPolicies"
+                    :key="policy.id"
+                    :label="policyLabel(policy)"
+                    :value="policy.id"
+                  />
+                </el-select>
+              </div>
+              <span class="compare-arrow" aria-hidden="true">→</span>
+              <div class="compare-field">
+                <span>新版</span>
+                <el-select
+                  v-model="compareNewId"
+                  filterable
+                  clearable
+                  placeholder="选择新版"
+                  :loading="allLoading"
+                >
+                  <el-option
+                    v-for="policy in allPolicies"
+                    :key="policy.id"
+                    :label="policyLabel(policy)"
+                    :value="policy.id"
+                  />
+                </el-select>
+              </div>
+              <el-button type="primary" :loading="compareLoading" @click="runCompare">
+                对比
+              </el-button>
+            </div>
+
+            <p v-if="compareError" class="compare-error">{{ compareError }}</p>
+
+            <div v-if="!comparison" class="workspace-empty">
+              选择新旧版本进行对比
+            </div>
+
+            <div v-else class="diff">
+              <div class="diff-summary">
+                <article>
+                  <span>旧版 · {{ comparison.old_clause_count }} 条</span>
+                  <strong>{{ comparison.old_document.title }}</strong>
+                  <small>{{ comparison.old_document.doc_number ?? '未标注文号' }}</small>
+                </article>
+                <article>
+                  <span>新版 · {{ comparison.new_clause_count }} 条</span>
+                  <strong>{{ comparison.new_document.title }}</strong>
+                  <small>{{ comparison.new_document.doc_number ?? '未标注文号' }}</small>
+                </article>
+              </div>
+
+              <div class="diff-stats">
+                <span class="is-changed">修改 {{ comparison.changed.length }}</span>
+                <span class="is-added">新增 {{ comparison.added.length }}</span>
+                <span class="is-removed">删除 {{ comparison.removed.length }}</span>
+                <span>未变 {{ comparison.unchanged_count }}</span>
+              </div>
+
+              <div v-if="comparison.relations.length" class="diff-relations">
+                {{ comparison.relations.map((item) => RELATION_TYPE_LABELS[item.relation_type]).join(' · ') }}
+              </div>
+
+              <div v-if="!diffRows.length" class="diff-blank">未检测到条款差异</div>
+
+              <div v-else class="diff-board">
+                <div class="diff-head">
+                  <span>旧版条款</span>
+                  <span>变更</span>
+                  <span>新版条款</span>
+                </div>
+
+                <article
+                  v-for="row in diffRows"
+                  :key="row.key"
+                  class="diff-row"
+                  :class="`is-${row.kind}`"
+                >
+                  <div class="diff-side is-old" :class="{ 'is-empty': !row.oldItem }">
+                    <template v-if="row.oldItem">
+                      <span class="clause-label">
+                        {{ row.oldItem.clause_number ?? '未编号' }}
+                      </span>
+                      <p>{{ row.oldItem.old_content ?? '—' }}</p>
+                    </template>
+                    <span v-else class="empty-side">—</span>
+                  </div>
+
+                  <div class="diff-marker">
+                    <span :class="`is-${row.kind}`">{{ rowKindLabel(row) }}</span>
+                    <small v-if="row.kind === 'changed'">{{ similarityLabel(row.newItem) }}</small>
+                  </div>
+
+                  <div class="diff-side is-new" :class="{ 'is-empty': !row.newItem }">
+                    <template v-if="row.newItem">
+                      <span class="clause-label">
+                        {{ row.newItem.clause_number ?? '未编号' }}
+                      </span>
+                      <p>{{ row.newItem.new_content ?? '—' }}</p>
+                    </template>
+                    <span v-else class="empty-side">—</span>
+                  </div>
+                </article>
+              </div>
+            </div>
+          </template>
         </div>
       </section>
     </div>
-
-    <el-dialog
-      v-model="detailVisible"
-      width="min(900px, 94vw)"
-      top="5vh"
-      class="policy-dialog"
-      destroy-on-close
-    >
-      <template #header>
-        <div class="dialog-heading">
-          <span class="folio">政策原文</span>
-          <h2>{{ detail?.document.title ?? '政策详情' }}</h2>
-          <p v-if="detail">
-            {{ detail.document.doc_number ?? '未标注文号' }} ·
-            {{ SOURCE_PORTAL_LABELS[detail.document.source_portal] }}
-          </p>
-        </div>
-      </template>
-
-      <div v-if="detailLoading" class="detail-loading">
-        <span class="skeleton-line"></span>
-        <span class="skeleton-line medium"></span>
-        <span class="skeleton-line"></span>
-      </div>
-
-      <p v-else-if="detailError" class="detail-error">{{ detailError }}</p>
-
-      <div v-else-if="detail" class="detail-body">
-        <div class="detail-meta">
-          <div>
-            <span>效力状态</span>
-            <strong class="status-tag" :class="statusToneClass(detail.document.status)">
-              {{ POLICY_STATUS_LABELS[detail.document.status] }}
-            </strong>
-          </div>
-          <div><span>发文日期</span><strong>{{ formatDate(detail.document.issue_date) }}</strong></div>
-          <div><span>生效日期</span><strong>{{ formatDate(detail.document.effective_date) }}</strong></div>
-          <div><span>分类</span><strong>{{ detail.document.category ?? '未标注' }}</strong></div>
-          <div><span>适用年级</span><strong>{{ detail.document.applicable_grades.join('、') || '未标注' }}</strong></div>
-          <div><span>适用类别</span><strong>{{ detail.document.applicable_student_types.join('、') || '未标注' }}</strong></div>
-        </div>
-
-        <a
-          v-if="detail.document.source_url"
-          class="detail-link"
-          :href="detail.document.source_url"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          查看官方原文 ↗
-        </a>
-
-        <section v-if="detail.relations.length" class="relation-section">
-          <div class="section-label"><span>废止与修订关系</span><i></i></div>
-          <article
-            v-for="relation in detail.relations"
-            :key="relation.id"
-            class="relation-card"
-          >
-            <div class="relation-track">
-              <div class="relation-node">
-                <span>旧版</span>
-                <strong>{{ relationPartner(relation, 'old') }}</strong>
-              </div>
-              <div class="relation-link">
-                <span>{{ RELATION_TYPE_LABELS[relation.relation_type] }}</span>
-                <i aria-hidden="true"></i>
-              </div>
-              <div class="relation-node is-new">
-                <span>新版</span>
-                <strong>{{ relationPartner(relation, 'new') }}</strong>
-              </div>
-            </div>
-            <p v-if="relation.evidence_clause" class="relation-evidence">
-              依据：{{ relation.evidence_clause }}
-            </p>
-            <button
-              type="button"
-              class="relation-compare"
-              @click="compareFromRelation(relation)"
-            >
-              一键对比新旧版本
-            </button>
-          </article>
-        </section>
-
-        <section class="clause-section">
-          <div class="section-label">
-            <span>完整条款 · {{ detail.chunks.length }} 条</span>
-            <i></i>
-          </div>
-          <article
-            v-for="chunk in detail.chunks"
-            :key="chunk.id"
-            class="clause-row"
-          >
-            <span class="clause-index">{{ chunk.clause_number ?? '未编号' }}</span>
-            <div>
-              <h4 v-if="chunk.section_title">{{ chunk.section_title }}</h4>
-              <p>{{ chunk.content }}</p>
-            </div>
-          </article>
-        </section>
-
-        <section v-if="detail.version_chain.length > 1" class="chain-section">
-          <div class="section-label"><span>版本链路</span><i></i></div>
-          <div class="chain-list">
-            <button
-              v-for="item in detail.version_chain"
-              :key="item.id"
-              type="button"
-              class="chain-item"
-              :class="{ active: item.id === detail.document.id }"
-              @click="openDetail(item.id)"
-            >
-              <span class="status-tag" :class="statusToneClass(item.status)">
-                {{ POLICY_STATUS_LABELS[item.status] }}
-              </span>
-              <strong>{{ item.title }}</strong>
-              <small>{{ item.doc_number ?? '未标注文号' }}</small>
-            </button>
-          </div>
-        </section>
-      </div>
-    </el-dialog>
   </section>
 </template>
 
 <style scoped>
-.version-toolbar {
+.version-page {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 18px;
-  padding: 12px 16px;
-  margin-bottom: 14px;
-  box-shadow: none;
+  flex-direction: column;
+  height: calc(100vh - var(--nav-height));
+  padding: 14px clamp(16px, 2.6vw, 34px) 22px;
 }
 
-.toolbar-filters {
+.toolbar {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
+  align-items: center;
+  padding: 0 0 12px;
+}
+
+.search-box {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  width: 210px;
+  height: 34px;
+  padding: 0 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.search-box svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-muted);
+}
+
+.search-box input {
+  width: 100%;
+  padding: 0;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 13px;
+}
+
+.search-box input::placeholder {
+  color: var(--ink-muted);
+}
+
+.status-pills {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: rgba(15, 23, 42, 0.045);
+  border-radius: 999px;
+}
+
+.status-pills button {
+  padding: 5px 11px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.status-pills button:hover {
+  color: var(--ink-soft);
+}
+
+.status-pills button.active {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  font-weight: 500;
 }
 
 .toolbar-select {
-  width: 130px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
-.toolbar-keyword {
-  width: 220px;
+.toolbar-select select {
+  height: 34px;
+  padding: 0 28px 0 11px;
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  outline: none;
+  font-size: 12px;
+  cursor: pointer;
+  appearance: none;
 }
 
-.toolbar-note {
+.toolbar-select svg {
+  position: absolute;
+  right: 10px;
+  width: 10px;
+  height: 10px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.reset-button {
+  padding: 5px 8px;
   color: var(--ink-faint);
-  font-size: 10px;
-  letter-spacing: 0.03em;
-  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.reset-button:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
+}
+
+.toolbar-count {
+  margin-left: auto;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.compare-entry {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 12px;
+  color: var(--indigo);
+  background: var(--indigo-soft);
+  border: 0;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.18s ease;
+}
+
+.compare-entry:hover {
+  background: #dfe7f0;
+}
+
+.compare-entry svg {
+  width: 14px;
+  height: 14px;
 }
 
 .catalog-layout {
   display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  gap: 14px;
-  align-items: start;
+  flex: 1;
+  grid-template-columns: minmax(300px, 0.78fr) minmax(0, 1.22fr);
+  gap: 12px;
+  min-height: 0;
 }
 
-.policy-catalog,
-.compare-workbench {
+.policy-panel,
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   overflow: hidden;
 }
 
-.catalog-loading {
+.panel-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  color: var(--ink-faint);
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+}
+
+.list-loading {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 24px 20px;
+  gap: 16px;
+  padding: 22px 16px;
 }
 
 .loading-row {
@@ -753,27 +867,28 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .loading-row .short {
-  width: 42%;
+  width: 40%;
 }
 
-.catalog-error {
-  padding: 26px 20px;
+.list-error {
+  padding: 24px 16px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .policy-list {
-  display: flex;
-  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .policy-row {
   display: flex;
+  gap: 10px;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  padding: 13px 16px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--line);
   transition: background-color 0.18s ease;
 }
@@ -783,7 +898,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .policy-row:hover {
-  background: rgba(25, 36, 31, 0.025);
+  background: var(--surface-muted);
 }
 
 .policy-main {
@@ -793,16 +908,15 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .policy-title-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
   gap: 7px;
+  align-items: baseline;
 }
 
 .policy-title {
   padding: 0;
   color: var(--ink);
-  font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   text-align: left;
   background: transparent;
   border: 0;
@@ -810,292 +924,439 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .policy-title:hover {
-  color: var(--cinnabar);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  color: var(--indigo);
 }
 
 .policy-number {
   margin: 3px 0 0;
   color: var(--ink-faint);
-  font-size: 9px;
-  letter-spacing: 0.03em;
+  font-size: 11px;
 }
 
 .policy-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  margin-top: 6px;
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-
-.policy-meta span {
-  position: relative;
-}
-
-.policy-meta span + span::before {
-  margin-right: 10px;
-  content: '·';
+  margin: 2px 0 0;
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
 .policy-actions {
   display: flex;
   flex: 0 0 auto;
-  flex-wrap: wrap;
-  gap: 4px;
-  justify-content: flex-end;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.policy-row:hover .policy-actions,
+.policy-row:focus-within .policy-actions {
+  opacity: 1;
 }
 
 .policy-actions button {
-  padding: 3px 7px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   color: var(--ink-faint);
   background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 8px;
+  border: 0;
+  border-radius: 6px;
+  font-size: 10px;
   cursor: pointer;
-  transition:
-    color 0.18s ease,
-    border-color 0.18s ease;
 }
 
 .policy-actions button:hover {
-  color: var(--cinnabar);
-  border-color: var(--cinnabar-soft);
+  color: var(--indigo);
+  background: var(--indigo-faint);
 }
 
-.policy-actions button.is-detail {
-  color: var(--ink-soft);
-  border-color: var(--line-strong);
-}
-
-.catalog-foot {
+.pager {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
+  gap: 2px;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 12px;
+  padding: 9px;
   border-top: 1px solid var(--line);
 }
 
-.catalog-foot button {
-  min-width: 26px;
-  padding: 4px 7px;
+.pager button {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
   color: var(--ink-faint);
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 2px;
-  font-size: 9px;
+  border: 0;
+  border-radius: 6px;
+  font-size: 11px;
   cursor: pointer;
 }
 
-.catalog-foot button:hover:not(:disabled) {
+.pager button:hover:not(:disabled) {
   color: var(--ink);
-  border-color: var(--line);
+  background: var(--surface-muted);
 }
 
-.catalog-foot button.active {
-  color: var(--surface-strong);
-  background: var(--ink);
+.pager button.active {
+  color: #fff;
+  background: var(--indigo);
 }
 
-.catalog-foot button:disabled {
+.pager button:disabled {
   cursor: not-allowed;
   opacity: 0.35;
 }
 
-.compare-controls {
+.workspace-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.workspace-tabs {
+  display: flex;
+  gap: 2px;
+}
+
+.workspace-tabs button {
+  padding: 4px 10px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.workspace-tabs button:hover {
+  color: var(--ink-soft);
+}
+
+.workspace-tabs button.active {
+  color: var(--indigo);
+  background: var(--indigo-soft);
+  font-weight: 500;
+}
+
+.workspace-note {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.workspace-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.reader-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 26px;
+}
+
+.reader-loading .medium {
+  width: 70%;
+}
+
+.reader-error {
+  padding: 26px;
+  margin: 0;
+  color: var(--cinnabar);
+  font-size: 12px;
+}
+
+.workspace-empty {
+  display: grid;
+  min-height: 320px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  text-align: center;
+  place-items: center;
+}
+
+.reader {
+  max-width: 780px;
+  padding: 22px 26px 34px;
+  margin: 0 auto;
+}
+
+.reader-head {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.reader-title-row {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.reader-title-row h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.reader-number {
+  margin: 4px 0 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+.reader-number a {
+  margin-left: 8px;
+  color: var(--indigo);
+}
+
+.reader-number a:hover {
+  text-decoration: underline;
+}
+
+.reader-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 9px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.reader-section {
+  margin-top: 22px;
+}
+
+.reader-section h3 {
+  margin: 0 0 9px;
+  color: var(--ink-faint);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.relation-card {
+  padding: 11px 12px;
+  margin-bottom: 8px;
+  background: var(--surface-muted);
+  border-radius: 10px;
+}
+
+.relation-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.relation-line i {
+  color: var(--ink-muted);
+  font-style: normal;
+}
+
+.relation-line em {
+  padding: 1px 6px;
+  color: var(--indigo);
+  background: var(--indigo-soft);
+  border-radius: 4px;
+  font-size: 10px;
+  font-style: normal;
+}
+
+.relation-card p {
+  margin: 6px 0 0;
+  color: var(--ink-faint);
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.relation-card button {
+  padding: 2px 0;
+  margin-top: 6px;
+  color: var(--indigo);
+  background: transparent;
+  border: 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.clause-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.clause-row > span {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.clause-row h4 {
+  margin: 0 0 3px;
+  color: var(--ink-faint);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.clause-row p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
+.version-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.version-list button {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  padding: 6px 9px;
+  overflow: hidden;
+  color: var(--ink-soft);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.version-list button.active {
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.24);
+}
+
+.compare-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: flex-end;
-  gap: 9px;
   padding: 14px 16px;
   border-bottom: 1px solid var(--line);
 }
 
 .compare-field {
   display: flex;
-  flex: 1 1 180px;
+  flex: 1 1 190px;
   flex-direction: column;
-  gap: 5px;
-  min-width: 150px;
+  gap: 4px;
+  min-width: 160px;
 }
 
-.compare-label {
+.compare-field > span {
   color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  font-size: 11px;
 }
 
 .compare-arrow {
-  padding-bottom: 8px;
-  color: var(--cinnabar);
-  font-family: Georgia, serif;
-  font-size: 17px;
+  padding-bottom: 7px;
+  color: var(--ink-muted);
+  font-size: 13px;
 }
 
 .compare-error {
-  padding: 9px 16px;
+  padding: 8px 16px;
   margin: 0;
   color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.04);
-  border-bottom: 1px solid rgba(159, 49, 40, 0.14);
-  font-size: 10px;
+  background: var(--cinnabar-faint);
+  font-size: 12px;
 }
 
-.compare-empty {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 260px;
-  padding: 30px;
+.diff {
+  max-width: 860px;
+  padding: 16px 18px 28px;
+  margin: 0 auto;
 }
 
-.compare-glyph {
-  display: grid;
-  flex: 0 0 auto;
-  width: 52px;
-  height: 52px;
-  color: var(--cinnabar);
-  border: 1px solid rgba(159, 49, 40, 0.28);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 21px;
-  place-items: center;
-}
-
-.compare-empty strong {
-  display: block;
-  font-family: var(--font-display);
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.compare-empty p {
-  margin: 5px 0 0;
-  color: var(--ink-faint);
-  font-size: 10px;
-  line-height: 1.8;
-}
-
-.compare-result {
-  padding-bottom: 6px;
-}
-
-.compare-summary {
+.diff-summary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  padding: 14px 16px 10px;
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
 }
 
-.summary-card {
-  padding: 12px 13px;
-  background: rgba(25, 36, 31, 0.025);
-  border: 1px solid var(--line);
-  border-top: 2px solid var(--line-strong);
+.diff-summary article {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.summary-card.is-new {
-  border-top-color: var(--cinnabar);
+.diff-summary span {
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
-.summary-kicker {
-  display: block;
-  margin-bottom: 5px;
+.diff-summary strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.diff-summary small {
   color: var(--ink-faint);
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  font-size: 10px;
 }
 
-.summary-card h3 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.summary-card p {
-  margin: 3px 0 5px;
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-
-.summary-card > span:last-child {
-  color: var(--ink-soft);
-  font-size: 9px;
-}
-
-.compare-stats {
+.diff-stats {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 0 16px 12px;
+  padding: 10px 0;
 }
 
-.compare-stats span {
-  padding: 3px 8px;
+.diff-stats span {
+  padding: 2px 8px;
   color: var(--ink-faint);
-  background: rgba(25, 36, 31, 0.04);
+  background: var(--surface-muted);
   border-radius: 999px;
-  font-size: 9px;
+  font-size: 10px;
 }
 
-.compare-stats .is-changed {
-  color: #8a5a1c;
-  background: rgba(170, 134, 82, 0.12);
+.diff-stats .is-changed {
+  color: var(--indigo);
+  background: var(--indigo-soft);
 }
 
-.compare-stats .is-added {
-  color: var(--moss);
-  background: rgba(81, 107, 89, 0.1);
+.diff-stats .is-added {
+  color: var(--indigo);
+  background: var(--indigo-faint);
 }
 
-.compare-stats .is-removed {
+.diff-stats .is-removed {
   color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.07);
+  background: var(--cinnabar-faint);
 }
 
-.relation-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 9px 12px;
-  margin: 0 16px 12px;
-  color: var(--ink-soft);
-  background: rgba(170, 134, 82, 0.07);
-  border-left: 2px solid var(--gold);
-  font-size: 9px;
-  line-height: 1.7;
-}
-
-.relation-note span {
-  display: grid;
-  flex: 0 0 auto;
-  width: 19px;
-  height: 19px;
-  color: var(--surface-strong);
-  background: var(--gold);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 9px;
-  place-items: center;
-}
-
-.relation-note p {
-  margin: 0;
+.diff-relations {
+  padding: 2px 0 8px;
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
 .diff-blank {
-  padding: 30px 16px;
-  color: var(--ink-faint);
-  font-size: 10px;
+  padding: 30px 0;
+  color: var(--ink-muted);
+  font-size: 12px;
   text-align: center;
 }
 
@@ -1103,420 +1364,190 @@ function similarityLabel(item?: ClauseDiffItem): string {
   border-top: 1px solid var(--line);
 }
 
-.diff-board-head {
+.diff-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 58px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
   gap: 8px;
-  padding: 8px 16px;
-  color: var(--ink-faint);
-  background: rgba(25, 36, 31, 0.03);
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  padding: 7px 0;
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
-.diff-board-head span:last-child {
-  text-align: right;
-}
-
-.diff-board-mark {
+.diff-head span:nth-child(2) {
   text-align: center;
+}
+
+.diff-head span:last-child {
+  text-align: right;
 }
 
 .diff-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 58px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
   gap: 8px;
-  padding: 10px 16px;
+  padding: 8px 0;
   border-top: 1px solid var(--line);
 }
 
 .diff-side {
   min-width: 0;
   padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--line);
+  border-radius: 8px;
 }
 
 .diff-row.is-removed .diff-side.is-old {
-  background: rgba(159, 49, 40, 0.045);
-  border-left-color: var(--cinnabar);
+  background: var(--cinnabar-faint);
 }
 
 .diff-row.is-added .diff-side.is-new {
-  background: rgba(81, 107, 89, 0.055);
-  border-left-color: var(--moss);
+  background: var(--indigo-faint);
 }
 
 .diff-row.is-changed .diff-side {
-  background: rgba(170, 134, 82, 0.055);
-  border-left-color: var(--gold);
+  background: var(--surface-muted);
 }
 
 .diff-side.is-empty {
   display: grid;
-  min-height: 48px;
+  min-height: 42px;
   background: transparent;
-  border-style: dashed;
+  border: 1px dashed var(--line-strong);
   place-items: center;
 }
 
 .empty-side {
-  color: var(--ink-faint);
-  font-family: Georgia, serif;
-  font-size: 13px;
+  color: var(--ink-muted);
+  font-size: 11px;
 }
 
 .clause-label {
   display: block;
-  margin-bottom: 5px;
-  color: var(--ink-faint);
-  font-family: var(--font-display);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-}
-
-.clause-label small {
-  margin-left: 5px;
-  color: var(--ink-faint);
-  font-family: var(--font-sans);
-  font-size: 8px;
+  margin-bottom: 4px;
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
 .diff-side p {
-  max-height: 240px;
-  padding-right: 2px;
+  max-height: 230px;
   margin: 0;
   overflow: auto;
   color: var(--ink-soft);
-  font-size: 10px;
-  line-height: 1.75;
+  font-size: 11px;
+  line-height: 1.7;
   overflow-wrap: anywhere;
 }
 
 .diff-marker {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   align-items: center;
-  gap: 3px;
-  padding-top: 8px;
+  justify-content: flex-start;
+  padding-top: 7px;
 }
 
 .diff-marker span {
-  padding: 2px 5px;
+  padding: 1px 6px;
   border-radius: 999px;
-  font-size: 8px;
-  font-weight: 600;
+  font-size: 10px;
 }
 
-.diff-marker span.is-changed {
-  color: #8a5a1c;
-  background: rgba(170, 134, 82, 0.14);
+.diff-marker .is-changed {
+  color: var(--indigo);
+  background: var(--indigo-soft);
 }
 
-.diff-marker span.is-added {
-  color: var(--moss);
-  background: rgba(81, 107, 89, 0.12);
+.diff-marker .is-added {
+  color: var(--indigo);
+  background: var(--indigo-faint);
 }
 
-.diff-marker span.is-removed {
+.diff-marker .is-removed {
   color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.09);
+  background: var(--cinnabar-faint);
 }
 
 .diff-marker small {
-  color: var(--ink-faint);
-  font-size: 8px;
-}
-
-.dialog-heading {
-  padding-right: 20px;
-}
-
-.dialog-heading .folio {
-  margin-bottom: 5px;
+  color: var(--ink-muted);
   font-size: 9px;
-}
-
-.dialog-heading h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.dialog-heading p {
-  margin: 4px 0 0;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-
-.detail-loading {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 20px 0;
-}
-
-.detail-loading .medium {
-  width: 72%;
-}
-
-.detail-error {
-  color: var(--cinnabar);
-  font-size: 11px;
-}
-
-.detail-meta {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
-  padding: 12px;
-  background: rgba(25, 36, 31, 0.025);
-  border: 1px solid var(--line);
-}
-
-.detail-meta > div {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.detail-meta span {
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-
-.detail-meta strong {
-  color: var(--ink-soft);
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.detail-link {
-  display: inline-block;
-  margin-top: 10px;
-  color: var(--cinnabar);
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.detail-link:hover {
-  text-decoration: underline;
-}
-
-.section-label {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 22px 0 10px;
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-}
-
-.section-label i {
-  flex: 1;
-  height: 1px;
-  background: var(--line);
-}
-
-.relation-card {
-  padding: 12px;
-  margin-bottom: 9px;
-  background: rgba(251, 248, 241, 0.7);
-  border: 1px solid var(--line);
-}
-
-.relation-track {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 74px minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-}
-
-.relation-node {
-  min-width: 0;
-  padding: 8px 9px;
-  background: rgba(25, 36, 31, 0.025);
-  border-left: 2px solid var(--line-strong);
-}
-
-.relation-node.is-new {
-  border-left-color: var(--cinnabar);
-}
-
-.relation-node span {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--ink-faint);
-  font-size: 8px;
-}
-
-.relation-node strong {
-  font-family: var(--font-display);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.relation-link {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  color: var(--cinnabar);
-  font-size: 8px;
-  letter-spacing: 0.08em;
-}
-
-.relation-link i {
-  width: 100%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--cinnabar-soft), transparent);
-}
-
-.relation-evidence {
-  padding-top: 8px;
-  margin: 9px 0 0;
-  color: var(--ink-faint);
-  border-top: 1px dashed var(--line);
-  font-size: 9px;
-  line-height: 1.7;
-}
-
-.relation-compare {
-  padding: 5px 9px;
-  margin-top: 9px;
-  color: var(--surface-strong);
-  background: var(--cinnabar);
-  border: 0;
-  border-radius: 2px;
-  font-size: 9px;
-  cursor: pointer;
-}
-
-.relation-compare:hover {
-  background: var(--cinnabar-deep);
-}
-
-.clause-row {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  gap: 10px;
-  padding: 10px 2px;
-  border-bottom: 1px solid var(--line);
-}
-
-.clause-index {
-  color: var(--cinnabar);
-  font-family: var(--font-display);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-}
-
-.clause-row h4 {
-  margin: 0 0 3px;
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 600;
-}
-
-.clause-row p {
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.8;
-  white-space: pre-wrap;
-}
-
-.chain-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.chain-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 150px;
-  padding: 8px 10px;
-  text-align: left;
-  background: rgba(25, 36, 31, 0.025);
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  cursor: pointer;
-}
-
-.chain-item.active {
-  border-color: rgba(159, 49, 40, 0.35);
-  background: rgba(159, 49, 40, 0.04);
-}
-
-.chain-item .status-tag {
-  align-self: flex-start;
-  margin-bottom: 2px;
-  font-size: 8px;
-}
-
-.chain-item strong {
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.chain-item small {
-  color: var(--ink-faint);
-  font-size: 8px;
-}
-
-:deep(.policy-dialog) {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-}
-
-:deep(.policy-dialog .el-dialog__header) {
-  padding: 18px 20px 12px;
-  margin-right: 0;
-  border-bottom: 1px solid var(--line);
-}
-
-:deep(.policy-dialog .el-dialog__body) {
-  max-height: 72vh;
-  padding: 16px 20px 22px;
-  overflow: auto;
 }
 
 @media (max-width: 1100px) {
+  .version-page {
+    height: auto;
+    min-height: calc(100vh - var(--nav-height));
+  }
+
   .catalog-layout {
-    grid-template-columns: 1fr;
+    display: block;
+  }
+
+  .policy-panel {
+    max-height: 52vh;
+  }
+
+  .workspace {
+    margin-top: 12px;
   }
 }
 
 @media (max-width: 760px) {
-  .toolbar-filters {
-    width: 100%;
+  .version-page {
+    padding: 10px 12px 24px;
   }
 
-  .toolbar-select,
-  .toolbar-keyword {
-    flex: 1 1 130px;
+  .toolbar {
+    gap: 6px;
+  }
+
+  .search-box {
+    flex: 1 1 150px;
     width: auto;
   }
 
-  .policy-row {
-    align-items: flex-start;
-    flex-direction: column;
+  .status-pills {
+    order: 2;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .status-pills button {
+    flex: 0 0 auto;
+  }
+
+  .toolbar-select {
+    flex: 1 1 110px;
+  }
+
+  .toolbar-select select {
+    width: 100%;
+  }
+
+  .toolbar-count {
+    display: none;
+  }
+
+  .compare-entry {
+    margin-left: auto;
+  }
+
+  .policy-panel {
+    max-height: 46vh;
   }
 
   .policy-actions {
-    justify-content: flex-start;
+    opacity: 1;
   }
 
-  .compare-controls {
+  .reader {
+    padding: 16px 14px 26px;
+  }
+
+  .reader-title-row h2 {
+    font-size: 17px;
+  }
+
+  .compare-bar {
     align-items: stretch;
     flex-direction: column;
   }
@@ -1525,17 +1556,17 @@ function similarityLabel(item?: ClauseDiffItem): string {
     display: none;
   }
 
-  .compare-summary,
-  .detail-meta {
-    grid-template-columns: 1fr;
+  .diff {
+    padding: 12px 14px 22px;
   }
 
-  .diff-board-head,
+  .diff-summary,
+  .diff-head,
   .diff-row {
     grid-template-columns: 1fr;
   }
 
-  .diff-board-head {
+  .diff-head {
     display: none;
   }
 
@@ -1545,21 +1576,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
     padding-top: 0;
   }
 
-  .relation-track {
-    grid-template-columns: 1fr;
-  }
-
-  .relation-link {
-    flex-direction: row;
-  }
-
-  .relation-link i {
-    display: none;
-  }
-
   .clause-row {
-    grid-template-columns: 1fr;
-    gap: 4px;
+    grid-template-columns: 42px minmax(0, 1fr);
+    gap: 8px;
   }
 }
 </style>

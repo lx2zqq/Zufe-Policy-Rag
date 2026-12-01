@@ -23,8 +23,8 @@ interface TypeOption {
 
 const typeOptions: TypeOption[] = [
   { value: '', label: '全部' },
-  { value: 'notice', label: '通知公告' },
-  { value: 'guide', label: '办事指南' },
+  { value: 'notice', label: '通知' },
+  { value: 'guide', label: '指南' },
   { value: 'calendar', label: '校历' },
 ]
 
@@ -94,7 +94,7 @@ async function loadNotices(): Promise<void> {
     })
     expandedIds.value = []
   } catch (error) {
-    loadError.value = errorMessage(error, '通知列表加载失败')
+    loadError.value = errorMessage(error, '通知加载失败')
   } finally {
     loading.value = false
   }
@@ -137,6 +137,11 @@ function resetFilters(): void {
   void loadNotices()
 }
 
+function handleSourceChange(event: Event): void {
+  filters.source = (event.target as HTMLSelectElement).value as NoticeSourcePortal | ''
+  applyFilters()
+}
+
 function goToPage(page: number): void {
   if (page < 1 || page > result.value.pages || page === result.value.page) {
     return
@@ -164,7 +169,7 @@ function isLongContent(notice: NoticeListItem): boolean {
 function contentText(notice: NoticeListItem): string {
   const content = notice.content?.trim() ?? ''
   if (!content) {
-    return '正文摘要暂未采集。'
+    return '正文暂未采集'
   }
   return isExpanded(notice.id) ? content : truncate(content, 240)
 }
@@ -184,25 +189,13 @@ function typeClass(type: NoticeType): string {
 </script>
 
 <template>
-  <section class="page notice-page">
-    <header class="page-head">
-      <div>
-        <span class="folio">04 / 时效通知</span>
-        <h1>新近动态，标明来处。</h1>
-        <p class="page-subtitle">
-          通知、办事指南与校历快照单独成库，保留发布时间和抓取时间。
-        </p>
-      </div>
-      <span class="phase-chip">Phase 5 · 快照筛选</span>
-    </header>
-
-    <section class="notice-toolbar surface">
-      <div class="type-tabs" role="group" aria-label="通知类型">
+  <section class="page-shell notice-page">
+    <div class="filter-bar">
+      <div class="type-pills" role="group" aria-label="通知类型">
         <button
           v-for="option in typeOptions"
           :key="option.value"
           type="button"
-          class="type-tab"
           :class="{ active: filters.type === option.value }"
           @click="setType(option.value)"
         >
@@ -210,146 +203,130 @@ function typeClass(type: NoticeType): string {
         </button>
       </div>
 
-      <div class="notice-filters">
-        <el-select
-          v-model="filters.source"
-          class="source-select"
-          placeholder="全部来源"
-          @change="applyFilters"
-        >
-          <el-option
-            v-for="option in sourceOptions"
-            :key="option.value"
-            :label="option.label"
-            :value="option.value"
-          />
-        </el-select>
-
-        <el-input
+      <label class="search-box">
+        <svg viewBox="0 0 18 18" aria-hidden="true">
+          <circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+          <path d="m11.6 11.6 3 3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
+        </svg>
+        <input
           v-model="filters.keyword"
-          class="keyword-input"
-          clearable
-          placeholder="标题或正文关键词"
+          type="search"
+          placeholder="搜索通知"
           @keydown.enter="applyFilters"
         />
+      </label>
 
-        <label class="active-switch">
-          <input
-            v-model="filters.onlyActive"
-            type="checkbox"
-            @change="applyFilters"
-          />
-          <span aria-hidden="true"></span>
-          仅看未过期
-        </label>
+      <label class="toolbar-select">
+        <select :value="filters.source" aria-label="来源" @change="handleSourceChange">
+          <option v-for="option in sourceOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+      </label>
 
-        <el-button type="primary" @click="applyFilters">检索</el-button>
-        <el-button @click="resetFilters">重置</el-button>
-      </div>
-    </section>
+      <label class="active-toggle">
+        <input v-model="filters.onlyActive" type="checkbox" @change="applyFilters" />
+        <span aria-hidden="true"></span>
+        未过期
+      </label>
+
+      <button type="button" class="reset-button" @click="resetFilters">重置</button>
+      <span class="filter-count">{{ result.total }} 条</span>
+    </div>
 
     <div class="notice-layout">
-      <section class="notice-stream surface">
-        <div class="panel-heading">
-          <div class="stream-title">
-            <h2>通知与指南</h2>
-            <span class="panel-kicker">共 {{ result.total }} 条</span>
-          </div>
-          <span class="panel-kicker">按发布时间排序</span>
+      <section class="notice-panel surface">
+        <div class="list-head">
+          <span>通知</span>
+          <span>{{ result.page }} / {{ result.pages || 1 }}</span>
         </div>
 
-        <div class="stream-body">
-          <div v-if="loading" class="stream-loading">
-            <div v-for="index in 4" :key="index" class="loading-card">
-              <span class="skeleton-line short"></span>
-              <span class="skeleton-line"></span>
-              <span class="skeleton-line medium"></span>
-            </div>
+        <div v-if="loading" class="list-loading">
+          <div v-for="index in 4" :key="index" class="loading-card">
+            <span class="skeleton-line short"></span>
+            <span class="skeleton-line"></span>
+            <span class="skeleton-line medium"></span>
           </div>
+        </div>
 
-          <p v-else-if="loadError" class="stream-error">{{ loadError }}</p>
+        <p v-else-if="loadError" class="list-error">{{ loadError }}</p>
 
-          <div v-else-if="!result.items.length" class="empty">
-            <div>
-              <span class="empty-glyph">时</span>
-              <strong>没有匹配的通知快照</strong>
-              <p>可关闭“仅看未过期”或调整关键词后重试。</p>
-            </div>
+        <div v-else-if="!result.items.length" class="empty">
+          <div>
+            <strong>没有匹配的通知</strong>
+            <p>调整筛选条件后重试</p>
           </div>
+        </div>
 
-          <div v-else class="timeline">
-            <article
-              v-for="notice in result.items"
-              :key="notice.id"
-              class="timeline-row"
-              :class="{ 'is-expired': notice.is_expired }"
-            >
-              <div class="timeline-axis">
-                <span class="timeline-dot"></span>
-                <i></i>
-              </div>
-
-              <div class="timeline-card">
-                <header class="timeline-meta">
-                  <span class="notice-type" :class="typeClass(notice.notice_type)">
-                    {{ NOTICE_TYPE_LABELS[notice.notice_type] }}
-                  </span>
-                  <span
-                    class="status-tag"
-                    :class="notice.is_expired ? 'is-expired' : 'is-active'"
-                  >
-                    {{ notice.is_expired ? '已过期' : '时效内' }}
-                  </span>
-                  <span class="publish-date">
-                    发布 {{ formatDate(notice.publish_date) }}
-                  </span>
-                </header>
-
-                <h3>{{ notice.title }}</h3>
-
-                <p class="notice-meta">
-                  {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] }} ·
-                  抓取于 {{ formatDateTime(notice.fetched_at) }}
-                </p>
-
-                <p class="notice-content">{{ contentText(notice) }}</p>
-
-                <button
-                  v-if="isLongContent(notice)"
-                  type="button"
-                  class="expand-button"
-                  @click="toggleExpanded(notice.id)"
+        <div v-else class="notice-list">
+          <article
+            v-for="notice in result.items"
+            :key="notice.id"
+            class="notice-item"
+            :class="{ 'is-expired': notice.is_expired }"
+          >
+            <div class="notice-main">
+              <div class="notice-meta">
+                <span class="type-badge" :class="typeClass(notice.notice_type)">
+                  {{ NOTICE_TYPE_LABELS[notice.notice_type] }}
+                </span>
+                <span
+                  v-if="notice.is_expired"
+                  class="status-tag is-expired"
                 >
-                  {{ isExpanded(notice.id) ? '收起正文' : '展开正文' }}
-                </button>
-
-                <div v-if="notice.attachment_links.length" class="attachment-list">
-                  <span class="attachment-label">附件</span>
-                  <a
-                    v-for="(link, index) in notice.attachment_links"
-                    :key="link"
-                    :href="link"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {{ index + 1 }}. {{ attachmentName(link) }}
-                  </a>
-                </div>
-
-                <footer class="timeline-foot">
-                  <a :href="notice.source_url" target="_blank" rel="noopener noreferrer">
-                    查看官方原文 ↗
-                  </a>
-                  <span class="snapshot-mark">快照 #{{ notice.id }}</span>
-                </footer>
+                  已过期
+                </span>
+                <span class="notice-date">{{ formatDate(notice.publish_date) }}</span>
               </div>
-            </article>
-          </div>
+
+              <h3>{{ notice.title }}</h3>
+              <p class="notice-sub">
+                {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] }} · 抓取
+                {{ formatDateTime(notice.fetched_at) }}
+              </p>
+              <p class="notice-content" :class="{ expanded: isExpanded(notice.id) }">
+                {{ contentText(notice) }}
+              </p>
+
+              <button
+                v-if="isLongContent(notice)"
+                type="button"
+                class="expand-button"
+                @click="toggleExpanded(notice.id)"
+              >
+                {{ isExpanded(notice.id) ? '收起' : '展开' }}
+              </button>
+
+              <div v-if="notice.attachment_links.length" class="attachment-list">
+                <a
+                  v-for="(link, index) in notice.attachment_links"
+                  :key="link"
+                  :href="link"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  附件 {{ index + 1 }} · {{ attachmentName(link) }}
+                </a>
+              </div>
+            </div>
+
+            <a
+              class="notice-link"
+              :href="notice.source_url"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              原文 ↗
+            </a>
+          </article>
         </div>
 
-        <footer v-if="result.pages > 1" class="stream-foot">
+        <footer v-if="result.pages > 1" class="pager">
           <button type="button" :disabled="result.page <= 1" @click="goToPage(result.page - 1)">
-            上一页
+            ‹
           </button>
           <button
             v-for="page in pageNumbers"
@@ -365,19 +342,15 @@ function typeClass(type: NoticeType): string {
             :disabled="result.page >= result.pages"
             @click="goToPage(result.page + 1)"
           >
-            下一页
+            ›
           </button>
         </footer>
       </section>
 
-      <aside class="calendar surface">
+      <aside class="calendar-panel surface">
         <div class="calendar-head">
-          <div>
-            <span class="calendar-kicker">校历快照</span>
-            <h2>2026–2027</h2>
-            <p>学年</p>
-          </div>
-          <span class="calendar-seal" aria-hidden="true">历</span>
+          <span>校历</span>
+          <strong>2026–2027</strong>
         </div>
 
         <div class="calendar-body">
@@ -386,26 +359,22 @@ function typeClass(type: NoticeType): string {
             <span class="skeleton-line medium"></span>
           </div>
 
-          <p v-else-if="!calendarNotices.length" class="calendar-empty">
-            未采集到校历快照。
-          </p>
+          <p v-else-if="!calendarNotices.length" class="calendar-empty">暂无校历</p>
 
-          <article
-            v-for="notice in calendarNotices"
-            :key="notice.id"
-            class="calendar-item"
-          >
-            <h3>
-              <a :href="notice.source_url" target="_blank" rel="noopener noreferrer">
-                {{ notice.title }}
-              </a>
-            </h3>
-            <p class="calendar-meta">
-              发布 {{ formatDate(notice.publish_date) }} · 抓取
-              {{ formatDateTime(notice.fetched_at) }}
+          <article v-for="notice in calendarNotices" :key="notice.id" class="calendar-item">
+            <a
+              :href="notice.source_url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="calendar-title"
+            >
+              {{ notice.title }}
+            </a>
+            <p class="calendar-sub">
+              {{ formatDate(notice.publish_date) }} · 抓取 {{ formatDateTime(notice.fetched_at) }}
             </p>
             <p v-if="notice.content" class="calendar-excerpt">
-              {{ truncate(notice.content, 150) }}
+              {{ truncate(notice.content, 120) }}
             </p>
             <div v-if="notice.attachment_links.length" class="calendar-attachments">
               <a
@@ -415,15 +384,10 @@ function typeClass(type: NoticeType): string {
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                校历附件 {{ index + 1 }} ↗
+                附件 {{ index + 1 }} ↗
               </a>
             </div>
           </article>
-        </div>
-
-        <div class="calendar-foot">
-          <span class="status-tag is-notice">时效标签</span>
-          <p>过期通知将自动标记，避免被误用为长期政策。</p>
         </div>
       </aside>
     </div>
@@ -431,132 +395,205 @@ function typeClass(type: NoticeType): string {
 </template>
 
 <style scoped>
-.notice-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 18px;
-  padding: 11px 16px;
-  margin-bottom: 14px;
-  box-shadow: none;
+.notice-page {
+  padding-top: 18px;
 }
 
-.type-tabs {
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.type-pills {
   display: flex;
   gap: 2px;
   padding: 3px;
-  background: rgba(25, 36, 31, 0.045);
+  background: rgba(15, 23, 42, 0.045);
   border-radius: 999px;
 }
 
-.type-tab {
-  padding: 4px 12px;
+.type-pills button {
+  padding: 5px 11px;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
   transition:
     color 0.18s ease,
-    background-color 0.18s ease;
+    background-color 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
-.type-tab:hover {
+.type-pills button:hover {
   color: var(--ink-soft);
 }
 
-.type-tab.active {
-  color: var(--surface-strong);
-  background: var(--ink);
+.type-pills button.active {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  font-weight: 500;
 }
 
-.notice-filters {
+.search-box {
   display: flex;
-  flex-wrap: wrap;
+  gap: 7px;
   align-items: center;
-  gap: 8px;
+  width: 200px;
+  height: 34px;
+  padding: 0 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
 
-.source-select {
-  width: 118px;
+.search-box svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-muted);
 }
 
-.keyword-input {
-  width: 190px;
+.search-box input {
+  width: 100%;
+  padding: 0;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 13px;
 }
 
-.active-switch {
+.search-box input::placeholder {
+  color: var(--ink-muted);
+}
+
+.toolbar-select {
+  position: relative;
   display: inline-flex;
   align-items: center;
+}
+
+.toolbar-select select {
+  height: 34px;
+  padding: 0 28px 0 11px;
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  outline: none;
+  font-size: 12px;
+  cursor: pointer;
+  appearance: none;
+}
+
+.toolbar-select svg {
+  position: absolute;
+  right: 10px;
+  width: 10px;
+  height: 10px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.active-toggle {
+  display: inline-flex;
   gap: 6px;
+  align-items: center;
   color: var(--ink-faint);
-  font-size: 9px;
+  font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.active-switch input {
+.active-toggle input {
   position: absolute;
   opacity: 0;
   pointer-events: none;
 }
 
-.active-switch span {
+.active-toggle span {
   position: relative;
-  width: 26px;
-  height: 14px;
-  background: rgba(25, 36, 31, 0.12);
+  width: 28px;
+  height: 16px;
+  background: rgba(15, 23, 42, 0.12);
   border-radius: 999px;
   transition: background-color 0.18s ease;
 }
 
-.active-switch span::after {
+.active-toggle span::after {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
   content: '';
-  background: var(--surface-strong);
+  background: #fff;
   border-radius: 50%;
   transition: transform 0.18s ease;
 }
 
-.active-switch input:checked + span {
-  background: var(--cinnabar);
+.active-toggle input:checked + span {
+  background: var(--indigo);
 }
 
-.active-switch input:checked + span::after {
+.active-toggle input:checked + span::after {
   transform: translateX(12px);
+}
+
+.reset-button {
+  padding: 5px 8px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.reset-button:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
+}
+
+.filter-count {
+  margin-left: auto;
+  color: var(--ink-muted);
+  font-size: 11px;
 }
 
 .notice-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(280px, 0.75fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 0.42fr);
+  gap: 12px;
   align-items: start;
 }
 
-.notice-stream {
+.notice-panel,
+.calendar-panel {
   overflow: hidden;
 }
 
-.stream-title {
+.list-head {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  color: var(--ink-faint);
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
 }
 
-.stream-body {
-  padding: 16px 16px 8px;
-}
-
-.stream-loading {
+.list-loading {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 16px;
 }
 
 .loading-card {
@@ -564,331 +601,229 @@ function typeClass(type: NoticeType): string {
   flex-direction: column;
   gap: 9px;
   padding: 14px;
-  border: 1px solid var(--line);
+  background: var(--surface-muted);
+  border-radius: 10px;
 }
 
 .loading-card .short {
-  width: 24%;
+  width: 22%;
 }
 
 .loading-card .medium {
   width: 68%;
 }
 
-.stream-error {
-  padding: 22px 6px;
+.list-error {
+  padding: 24px 16px;
   margin: 0;
   color: var(--cinnabar);
-  font-size: 11px;
+  font-size: 12px;
 }
 
-.empty {
-  min-height: 260px;
-}
-
-.empty-glyph {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  margin: 0 auto 13px;
-  color: var(--surface-strong);
-  background: var(--cinnabar);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 18px;
-  place-items: center;
-}
-
-.timeline {
+.notice-list {
   display: flex;
   flex-direction: column;
 }
 
-.timeline-row {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  gap: 10px;
-}
-
-.timeline-axis {
+.notice-item {
   display: flex;
-  flex-direction: column;
-  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 16px;
+  border-bottom: 1px solid var(--line);
 }
 
-.timeline-dot {
-  flex: 0 0 auto;
-  width: 7px;
-  height: 7px;
-  margin-top: 16px;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: 50%;
+.notice-item:last-child {
+  border-bottom: 0;
 }
 
-.timeline-row:first-child .timeline-dot {
-  background: var(--cinnabar);
-  border-color: var(--cinnabar);
+.notice-item.is-expired {
+  background: rgba(15, 23, 42, 0.015);
 }
 
-.timeline-row.is-expired .timeline-dot {
-  background: var(--ink-faint);
-  border-color: var(--ink-faint);
+.notice-main {
+  min-width: 0;
 }
 
-.timeline-axis i {
-  width: 1px;
-  height: calc(100% - 7px);
-  background: var(--line);
-}
-
-.timeline-card {
-  padding: 12px 14px;
-  margin-bottom: 12px;
-  background: rgba(255, 253, 248, 0.52);
-  border: 1px solid var(--line);
-}
-
-.timeline-row.is-expired .timeline-card {
-  background: rgba(25, 36, 31, 0.02);
-}
-
-.timeline-meta {
+.notice-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 6px;
-  margin-bottom: 6px;
+  align-items: center;
 }
 
-.notice-type {
+.type-badge {
   padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-
-.notice-type.is-notice {
-  color: var(--cinnabar);
-  border-color: rgba(159, 49, 40, 0.24);
-}
-
-.notice-type.is-guide {
-  color: var(--moss);
-  border-color: rgba(81, 107, 89, 0.28);
-}
-
-.notice-type.is-calendar {
-  color: #9b631f;
-  border-color: rgba(170, 134, 82, 0.32);
-}
-
-.timeline-meta .status-tag {
-  padding: 1px 6px;
-  font-size: 8px;
-}
-
-.publish-date {
-  margin-left: auto;
   color: var(--ink-faint);
-  font-family: Georgia, serif;
-  font-size: 8px;
+  background: var(--surface-muted);
+  border-radius: 4px;
+  font-size: 10px;
 }
 
-.timeline-card h3 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 15px;
+.type-badge.is-notice {
+  color: var(--indigo);
+  background: var(--indigo-soft);
+}
+
+.type-badge.is-guide {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+}
+
+.type-badge.is-calendar {
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+}
+
+.notice-meta .status-tag {
+  font-size: 10px;
+}
+
+.notice-date {
+  color: var(--ink-muted);
+  font-size: 10px;
+}
+
+.notice-item h3 {
+  margin: 6px 0 0;
+  color: var(--ink);
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.5;
 }
 
-.notice-meta {
+.notice-sub {
   margin: 3px 0 0;
-  color: var(--ink-faint);
-  font-size: 8px;
-  letter-spacing: 0.03em;
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
 .notice-content {
+  display: -webkit-box;
   margin: 8px 0 0;
+  overflow: hidden;
   color: var(--ink-soft);
-  font-size: 10px;
-  line-height: 1.8;
+  font-size: 12px;
+  line-height: 1.75;
   white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.notice-content.expanded {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
 }
 
 .expand-button {
-  padding: 0;
+  padding: 2px 0;
   margin-top: 5px;
-  color: var(--cinnabar);
+  color: var(--indigo);
   background: transparent;
   border: 0;
-  font-size: 9px;
+  font-size: 11px;
   cursor: pointer;
-}
-
-.expand-button:hover {
-  text-decoration: underline;
 }
 
 .attachment-list {
   display: flex;
   flex-wrap: wrap;
   gap: 5px 10px;
-  padding-top: 8px;
-  margin-top: 9px;
-  border-top: 1px dashed var(--line);
-}
-
-.attachment-label {
-  color: var(--ink-faint);
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  margin-top: 8px;
 }
 
 .attachment-list a {
-  color: var(--moss);
-  font-size: 9px;
+  color: var(--indigo);
+  font-size: 11px;
 }
 
 .attachment-list a:hover {
   text-decoration: underline;
 }
 
-.timeline-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-top: 8px;
-  margin-top: 9px;
-  border-top: 1px solid var(--line);
+.notice-link {
+  flex: 0 0 auto;
+  color: var(--indigo);
+  font-size: 11px;
 }
 
-.timeline-foot a {
-  color: var(--cinnabar);
-  font-size: 9px;
-  font-weight: 600;
-}
-
-.timeline-foot a:hover {
+.notice-link:hover {
   text-decoration: underline;
 }
 
-.snapshot-mark {
-  color: var(--ink-faint);
-  font-family: Georgia, serif;
-  font-size: 8px;
-}
-
-.stream-foot {
+.pager {
   display: flex;
   flex-wrap: wrap;
+  gap: 2px;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 11px;
+  padding: 9px;
   border-top: 1px solid var(--line);
 }
 
-.stream-foot button {
-  min-width: 26px;
-  padding: 4px 7px;
+.pager button {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
   color: var(--ink-faint);
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 2px;
-  font-size: 9px;
+  border: 0;
+  border-radius: 6px;
+  font-size: 11px;
   cursor: pointer;
 }
 
-.stream-foot button:hover:not(:disabled) {
+.pager button:hover:not(:disabled) {
   color: var(--ink);
-  border-color: var(--line);
+  background: var(--surface-muted);
 }
 
-.stream-foot button.active {
-  color: var(--surface-strong);
-  background: var(--ink);
+.pager button.active {
+  color: #fff;
+  background: var(--indigo);
 }
 
-.stream-foot button:disabled {
+.pager button:disabled {
   cursor: not-allowed;
   opacity: 0.35;
 }
 
-.calendar {
+.calendar-panel {
   display: flex;
   flex-direction: column;
-  padding: 20px 18px;
-  color: #eee6d7;
-  background:
-    radial-gradient(circle at 88% 10%, rgba(201, 101, 85, 0.18), transparent 35%),
-    #1c2822;
-  border-color: rgba(255, 255, 255, 0.06);
 }
 
 .calendar-head {
   display: flex;
-  align-items: flex-start;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid rgba(238, 230, 215, 0.13);
+  padding: 16px;
+  border-bottom: 1px solid var(--line);
 }
 
-.calendar-kicker {
-  display: block;
-  margin-bottom: 7px;
-  color: rgba(238, 230, 215, 0.4);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.15em;
+.calendar-head span {
+  color: var(--ink-faint);
+  font-size: 11px;
 }
 
-.calendar-head h2 {
-  margin: 0;
-  font-family: Georgia, var(--font-display);
-  font-size: clamp(30px, 3.2vw, 40px);
-  font-weight: 400;
-  letter-spacing: -0.04em;
+.calendar-head strong {
+  color: var(--indigo);
+  font-size: 24px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
   line-height: 1;
 }
 
-.calendar-head p {
-  margin: 4px 0 0;
-  color: rgba(238, 230, 215, 0.38);
-  font-size: 9px;
-  letter-spacing: 0.16em;
-}
-
-.calendar-seal {
-  display: grid;
-  width: 35px;
-  height: 35px;
-  color: #f3e9d9;
-  border: 1px solid rgba(238, 230, 215, 0.24);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 14px;
-  place-items: center;
-}
-
 .calendar-body {
-  flex: 1;
-  padding-top: 4px;
+  padding: 0 16px 12px;
 }
 
 .calendar-loading {
   display: flex;
   flex-direction: column;
   gap: 9px;
-  padding: 18px 0;
-  opacity: 0.3;
+  padding: 16px 0;
 }
 
 .calendar-loading .medium {
@@ -898,138 +833,96 @@ function typeClass(type: NoticeType): string {
 .calendar-empty {
   padding: 18px 0;
   margin: 0;
-  color: rgba(238, 230, 215, 0.4);
-  font-size: 9px;
+  color: var(--ink-muted);
+  font-size: 12px;
 }
 
 .calendar-item {
-  padding: 14px 0;
-  border-bottom: 1px solid rgba(238, 230, 215, 0.09);
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .calendar-item:last-child {
   border-bottom: 0;
 }
 
-.calendar-item h3 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 14px;
+.calendar-title {
+  color: var(--ink-soft);
+  font-size: 12px;
   font-weight: 500;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 
-.calendar-item h3 a:hover {
-  color: #f3c9bd;
+.calendar-title:hover {
+  color: var(--indigo);
 }
 
-.calendar-meta {
-  margin: 4px 0 0;
-  color: rgba(238, 230, 215, 0.34);
-  font-size: 8px;
+.calendar-sub {
+  margin: 3px 0 0;
+  color: var(--ink-muted);
+  font-size: 10px;
 }
 
 .calendar-excerpt {
-  margin: 7px 0 0;
-  color: rgba(238, 230, 215, 0.6);
-  font-size: 9px;
-  line-height: 1.8;
+  margin: 5px 0 0;
+  color: var(--ink-faint);
+  font-size: 11px;
+  line-height: 1.65;
 }
 
 .calendar-attachments {
   display: flex;
   flex-wrap: wrap;
   gap: 5px 9px;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 
 .calendar-attachments a {
-  color: #e9b8a9;
-  font-size: 9px;
+  color: var(--indigo);
+  font-size: 10px;
 }
 
 .calendar-attachments a:hover {
   text-decoration: underline;
 }
 
-.calendar-foot {
-  padding-top: 15px;
-  margin-top: auto;
-  border-top: 1px solid rgba(238, 230, 215, 0.1);
-}
-
-.calendar-foot .status-tag {
-  font-size: 8px;
-}
-
-.calendar-foot p {
-  margin: 9px 0 0;
-  color: rgba(238, 230, 215, 0.38);
-  font-size: 9px;
-  line-height: 1.8;
-}
-
-@media (max-width: 1020px) {
-  .notice-layout {
-    grid-template-columns: minmax(0, 1fr) 270px;
-  }
-}
-
-@media (max-width: 840px) {
+@media (max-width: 960px) {
   .notice-layout {
     grid-template-columns: 1fr;
   }
-
-  .calendar {
-    min-height: 340px;
-  }
 }
 
-@media (max-width: 620px) {
-  .notice-toolbar {
-    align-items: flex-start;
-    flex-direction: column;
+@media (max-width: 700px) {
+  .filter-bar {
+    gap: 6px;
   }
 
-  .type-tabs {
+  .type-pills {
     max-width: 100%;
     overflow-x: auto;
   }
 
-  .type-tab {
+  .type-pills button {
     flex: 0 0 auto;
   }
 
-  .notice-filters {
-    width: 100%;
-  }
-
-  .source-select,
-  .keyword-input {
-    flex: 1 1 130px;
+  .search-box {
+    flex: 1 1 140px;
     width: auto;
   }
 
-  .stream-body {
-    padding: 12px 10px 6px;
+  .filter-count {
+    display: none;
   }
 
-  .timeline-row {
-    grid-template-columns: 15px minmax(0, 1fr);
-    gap: 6px;
+  .notice-item {
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px;
   }
 
-  .timeline-meta {
-    align-items: flex-start;
-  }
-
-  .publish-date {
-    width: 100%;
-    margin-left: 0;
-  }
-
-  .calendar {
-    padding: 17px 15px;
+  .notice-link {
+    align-self: flex-start;
   }
 }
 </style>

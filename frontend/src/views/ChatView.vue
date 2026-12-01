@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 
 import type { QaMode, QaSessionSummary } from '@/api/qa'
 import AgentTracePanel from '@/components/AgentTracePanel.vue'
+import ChatComposer from '@/components/ChatComposer.vue'
 import FeedbackDialog from '@/components/FeedbackDialog.vue'
 import RichAnswer from '@/components/RichAnswer.vue'
 import SessionSidebar from '@/components/SessionSidebar.vue'
@@ -18,20 +19,8 @@ import {
   formatTokenCount,
 } from '@/utils/display'
 
-interface ModeOption {
-  value: QaMode
-  short: string
-}
-
 const auth = useAuthStore()
 const chat = useChatStore()
-
-const modeOptions: ModeOption[] = [
-  { value: 'G3', short: 'Agent' },
-  { value: 'G2', short: 'RAG' },
-  { value: 'G1', short: '向量' },
-  { value: 'G0', short: '模型' },
-]
 
 const baseGrades = ['2023', '2024', '2025', '2026']
 const gradeOptions = computed(() => {
@@ -48,26 +37,18 @@ const examplePrompts = [
   '勤工助学管理办法 2020 版还能用吗？',
   '本科生缓考怎么申请，需要什么材料？',
   '2026-2027学年校历有哪些安排？',
-  '奖学金申请需要满足哪些条件？',
 ]
-
-const modeHints: Record<QaMode, string> = {
-  G3: 'Agent 多步编排 · 工具调用与回退',
-  G2: '版本感知混合检索 · 固定流水线',
-  G1: '纯向量召回 · 无版本过滤',
-  G0: '纯模型基线 · 不使用检索证据',
-}
 
 const clarificationSlotLabels: Record<string, string> = {
   grade: '年级',
   student_type: '学生类别',
-  topic: '政策事项',
+  topic: '事项',
 }
 
 const draft = ref('')
 const threadRef = ref<HTMLElement | null>(null)
 const sessionDrawer = ref(false)
-const sourceDrawer = ref(false)
+const sourcePanelOpen = ref(false)
 const selectedAssistantId = ref<string | null>(null)
 const activeCitationIndex = ref<number | null>(null)
 const feedbackVisible = ref(false)
@@ -97,19 +78,13 @@ const sourceCitations = computed(() =>
 
 const activeSessionTitle = computed(() => {
   if (!chat.currentSessionId) {
-    return '新会话'
+    return '新对话'
   }
   return (
     chat.sessions.find((session) => session.id === chat.currentSessionId)?.title ??
     '历史会话'
   )
 })
-
-const assistantCount = computed(
-  () => chat.messages.filter((message) => message.role === 'assistant').length,
-)
-
-const currentModeHint = computed(() => modeHints[chat.mode])
 
 watch(
   () => lastAssistantId.value,
@@ -118,6 +93,21 @@ watch(
     activeCitationIndex.value = null
   },
   { immediate: true },
+)
+
+watch(
+  () => sourceCitations.value.length,
+  (count) => {
+    if (!count) {
+      sourcePanelOpen.value = false
+      activeCitationIndex.value = null
+      return
+    }
+    // 窄屏不自动覆盖阅读区，用户点击 [n] 或“原文依据”时再展开。
+    if (window.matchMedia('(min-width: 1101px)').matches) {
+      sourcePanelOpen.value = true
+    }
+  },
 )
 
 watch(
@@ -131,8 +121,19 @@ watch(
     ]
   },
   () => {
-    // 流式过程中持续贴底，避免新增证据与 Token 被固定高度的输入框遮住。
-    scrollToBottom(true)
+    const last = chat.messages[chat.messages.length - 1]
+    if (last?.status === 'streaming') {
+      scrollToBottom(true)
+    }
+  },
+)
+
+watch(
+  () => chat.messages[chat.messages.length - 1]?.status,
+  (status, previous) => {
+    if (status === 'complete' && previous === 'streaming' && stickToBottom.value) {
+      scrollToLatestAnswer()
+    }
   },
 )
 
@@ -157,6 +158,14 @@ function scrollToBottom(force = false): void {
   })
 }
 
+function scrollToLatestAnswer(behavior: ScrollBehavior = 'smooth'): void {
+  void nextTick(() => {
+    const rows = threadRef.value?.querySelectorAll<HTMLElement>('.assistant-row')
+    const last = rows?.[rows.length - 1]
+    last?.scrollIntoView({ behavior, block: 'start' })
+  })
+}
+
 function handleThreadScroll(): void {
   const element = threadRef.value
   if (!element) {
@@ -166,16 +175,20 @@ function handleThreadScroll(): void {
     element.scrollHeight - element.scrollTop - element.clientHeight < 140
 }
 
-function handleComposerKeydown(event: Event | KeyboardEvent): void {
-  const keyboardEvent = event as KeyboardEvent
-  if (
-    keyboardEvent.key === 'Enter' &&
-    !keyboardEvent.shiftKey &&
-    !keyboardEvent.isComposing
-  ) {
-    keyboardEvent.preventDefault()
-    void sendQuestion()
-  }
+function updateDraft(value: string): void {
+  draft.value = value
+}
+
+function updateGrade(value: string): void {
+  chat.grade = value
+}
+
+function updateStudentType(value: string): void {
+  chat.studentType = value
+}
+
+function updateMode(value: QaMode): void {
+  chat.setMode(value)
 }
 
 async function sendQuestion(): Promise<void> {
@@ -189,7 +202,6 @@ async function sendQuestion(): Promise<void> {
   draft.value = ''
   stickToBottom.value = true
   await chat.send(question)
-  scrollToBottom(true)
 }
 
 function useExample(prompt: string): void {
@@ -198,14 +210,6 @@ function useExample(prompt: string): void {
   }
   stickToBottom.value = true
   void chat.send(prompt)
-}
-
-function handlePrimaryAction(): void {
-  if (chat.streaming) {
-    chat.stop()
-    return
-  }
-  void sendQuestion()
 }
 
 function selectMessage(message: ChatMessage): void {
@@ -218,13 +222,17 @@ function selectMessage(message: ChatMessage): void {
 function handleCite(message: ChatMessage, index: number): void {
   selectMessage(message)
   activeCitationIndex.value = index
-  if (window.matchMedia('(max-width: 1320px)').matches) {
-    sourceDrawer.value = true
-  }
+  sourcePanelOpen.value = true
 }
 
 function selectCitationFromPanel(index: number): void {
   activeCitationIndex.value = index
+}
+
+function openSourcePanel(): void {
+  if (sourceCitations.value.length) {
+    sourcePanelOpen.value = true
+  }
 }
 
 function clarificationResolved(message: ChatMessage): boolean {
@@ -237,7 +245,7 @@ function clarificationResolved(message: ChatMessage): boolean {
 
 function clarificationLabel(message: ChatMessage): string {
   const slot = message.clarification?.missing_slot ?? message.clarificationSlot
-  return slot ? clarificationSlotLabels[slot] ?? slot : '关键信息'
+  return slot ? clarificationSlotLabels[slot] ?? slot : '信息'
 }
 
 async function chooseClarification(message: ChatMessage, option: string): Promise<void> {
@@ -247,7 +255,6 @@ async function chooseClarification(message: ChatMessage, option: string): Promis
   delete clarifyInputs[message.localId]
   stickToBottom.value = true
   await chat.answerClarification(message, option)
-  scrollToBottom(true)
 }
 
 function submitClarificationInput(message: ChatMessage): void {
@@ -263,6 +270,7 @@ async function createSession(): Promise<void> {
   sessionDrawer.value = false
   selectedAssistantId.value = null
   activeCitationIndex.value = null
+  sourcePanelOpen.value = false
   await nextTick()
 }
 
@@ -270,13 +278,13 @@ async function openSession(sessionId: number): Promise<void> {
   sessionDrawer.value = false
   await chat.openSession(sessionId)
   stickToBottom.value = true
-  scrollToBottom(true)
+  scrollToLatestAnswer('auto')
 }
 
 async function removeSession(session: QaSessionSummary): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `删除会话「${session.title}」及其全部问答记录？该操作不可撤销。`,
+      `删除会话「${session.title}」及其全部问答记录？`,
       '删除会话',
       {
         confirmButtonText: '删除',
@@ -327,117 +335,90 @@ function handleFeedbackSubmitted(): void {
     feedbackTarget.value.feedback = 'unhelpful'
   }
 }
+
+function tokenTitle(message: ChatMessage): string {
+  return `Token ↑ ${formatTokenCount(message.promptTokens)} · ↓ ${formatTokenCount(message.completionTokens)}`
+}
 </script>
 
 <template>
-  <section class="page chat-page">
-    <header class="page-head chat-head">
-      <div>
-        <span class="folio">01 / 智能问答</span>
-        <h1>把问题，落在条款上。</h1>
-        <p class="page-subtitle">
-          检索公开政策与时效通知，逐条给出可回溯的原文依据与 Agent 执行轨迹。
-        </p>
+  <section class="chat-page">
+    <header class="chat-topbar">
+      <div class="topbar-left">
+        <button
+          class="icon-button"
+          type="button"
+          title="历史会话"
+          aria-label="历史会话"
+          @click="sessionDrawer = true"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path
+              d="M10 5.2V10l3.1 1.9M3.2 10a6.8 6.8 0 1 0 1.6-4.4"
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-width="1.4"
+            />
+            <path d="M3 3.2v3.3h3.3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
+          </svg>
+        </button>
+        <button
+          class="icon-button"
+          type="button"
+          title="新对话"
+          aria-label="新对话"
+          @click="createSession"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 4.5v11M4.5 10h11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
+          </svg>
+        </button>
+        <span v-if="chat.messages.length" class="topbar-session">{{ activeSessionTitle }}</span>
       </div>
-      <span class="phase-chip">Phase 5 · 全链路联调</span>
+
+      <div class="topbar-right">
+        <span v-if="chat.streaming" class="topbar-live">
+          <i aria-hidden="true"></i>
+          生成中
+        </span>
+      </div>
     </header>
 
-    <div class="control-bar surface">
-      <div class="control-group">
-        <span class="control-label">年级</span>
-        <el-select v-model="chat.grade" size="small" class="slot-select" placeholder="未指定">
-          <el-option label="未指定" value="" />
-          <el-option
-            v-for="grade in gradeOptions"
-            :key="grade"
-            :label="`${grade}级`"
-            :value="grade"
-          />
-        </el-select>
-      </div>
+    <div class="chat-layout">
+      <main class="chat-main">
+        <div
+          ref="threadRef"
+          class="chat-scroll"
+          :class="{ 'is-empty': !chat.messages.length }"
+          @scroll="handleThreadScroll"
+        >
+          <div v-if="!chat.messages.length" class="empty-state">
+            <h1>有什么浙财政策想查？</h1>
 
-      <div class="control-group">
-        <span class="control-label">学生类别</span>
-        <el-select v-model="chat.studentType" size="small" class="slot-select">
-          <el-option
-            v-for="studentType in studentTypes"
-            :key="studentType"
-            :label="studentType"
-            :value="studentType"
-          />
-        </el-select>
-      </div>
+            <ChatComposer
+              class="empty-composer"
+              :model-value="draft"
+              :grade="chat.grade"
+              :student-type="chat.studentType"
+              :mode="chat.mode"
+              :streaming="chat.streaming"
+              :grades="gradeOptions"
+              :student-types="studentTypes"
+              large
+              @update:model-value="updateDraft"
+              @update:grade="updateGrade"
+              @update:student-type="updateStudentType"
+              @update:mode="updateMode"
+              @send="sendQuestion"
+              @stop="chat.stop"
+            />
 
-      <div class="control-group is-mode">
-        <span class="control-label">问答模式</span>
-        <div class="mode-switch" role="group" aria-label="问答模式">
-          <button
-            v-for="item in modeOptions"
-            :key="item.value"
-            type="button"
-            class="mode-button"
-            :class="{ active: chat.mode === item.value }"
-            :disabled="chat.streaming"
-            @click="chat.setMode(item.value)"
-          >
-            <span>{{ item.value }}</span>
-            <small>{{ item.short }}</small>
-          </button>
-        </div>
-      </div>
-
-      <span class="mode-hint">{{ currentModeHint }}</span>
-
-      <div class="mobile-tools">
-        <button type="button" @click="sessionDrawer = true">会话</button>
-        <button type="button" @click="sourceDrawer = true">证据</button>
-      </div>
-    </div>
-
-    <div class="chat-frame">
-      <aside class="history surface">
-        <SessionSidebar
-          :sessions="chat.sessions"
-          :active-id="chat.currentSessionId"
-          :loading="chat.sessionsLoading"
-          :error="chat.sessionsError"
-          @create="createSession"
-          @select="openSession"
-          @remove="removeSession"
-        />
-      </aside>
-
-      <section class="conversation surface">
-        <div class="conversation-top">
-          <div class="conversation-title">
-            <strong>{{ activeSessionTitle }}</strong>
-            <small>
-              {{ assistantCount }} 轮问答
-              <template v-if="chat.streaming"> · 正在生成</template>
-            </small>
-          </div>
-          <div class="conversation-meta">
-            <span class="status-tag is-active">{{ chat.mode }}</span>
-            <span class="panel-kicker">
-              {{ chat.grade ? `${chat.grade}级` : '年级未指定' }} · {{ chat.studentType }}
-            </span>
-          </div>
-        </div>
-
-        <div ref="threadRef" class="thread" @scroll="handleThreadScroll">
-          <div v-if="!chat.messages.length" class="empty-chat">
-            <div class="ask-seal" aria-hidden="true">问</div>
-            <h2>从一个具体问题开始</h2>
-            <p>
-              系统会先解析版本与槽位，再检索政策条款和时效通知。每条结论都能回到原文。
-            </p>
-
-            <div class="prompt-list" aria-label="示例问题">
+            <div class="example-list">
               <button
                 v-for="prompt in examplePrompts"
                 :key="prompt"
                 type="button"
-                class="prompt-chip"
                 :disabled="chat.streaming"
                 @click="useExample(prompt)"
               >
@@ -446,9 +427,7 @@ function handleFeedbackSubmitted(): void {
             </div>
           </div>
 
-          <template v-else>
-            <div class="thread-date"><span>本轮会话</span></div>
-
+          <div v-else class="conversation">
             <div
               v-for="message in chat.messages"
               :key="message.localId"
@@ -456,47 +435,27 @@ function handleFeedbackSubmitted(): void {
               :class="`is-${message.role}`"
             >
               <template v-if="message.role === 'user'">
-                <div class="user-question">
-                  <span class="turn-seal">问</span>
-                  <p>{{ message.content }}</p>
-                </div>
+                <p class="user-text">{{ message.content }}</p>
               </template>
 
               <template v-else>
-                <article class="answer-card" @click="selectMessage(message)">
-                  <header class="answer-head">
-                    <span class="turn-seal is-answer">答</span>
-                    <span class="answer-mode">{{ message.mode ?? chat.mode }}</span>
-                    <span v-if="message.status === 'streaming'" class="live-indicator">
-                      <i aria-hidden="true"></i>
-                      生成中
-                    </span>
-                    <span v-else-if="message.status === 'aborted'" class="answer-state">
-                      已停止
-                    </span>
-                    <span
-                      v-else-if="message.status === 'error'"
-                      class="answer-state is-error"
-                    >
-                      生成失败
-                    </span>
-                    <span v-else-if="message.isAbstained" class="answer-state is-abstain">
-                      已拒答
-                    </span>
-                  </header>
+                <div
+                  class="assistant-row"
+                  @click="selectMessage(message)"
+                >
+                  <span class="assistant-mark" aria-hidden="true">浙</span>
+                  <div class="assistant-main">
+                    <AgentTracePanel
+                      v-if="
+                        message.traceSteps.length ||
+                        message.status === 'streaming' ||
+                        message.fallbackReason
+                      "
+                      :steps="message.traceSteps"
+                      :fallback-reason="message.fallbackReason"
+                      :live="message.status === 'streaming'"
+                    />
 
-                  <AgentTracePanel
-                    v-if="
-                      message.traceSteps.length ||
-                      message.status === 'streaming' ||
-                      message.fallbackReason
-                    "
-                    :steps="message.traceSteps"
-                    :fallback-reason="message.fallbackReason"
-                    :live="message.status === 'streaming'"
-                  />
-
-                  <div class="answer-body">
                     <RichAnswer
                       v-if="message.content"
                       :content="message.content"
@@ -506,10 +465,10 @@ function handleFeedbackSubmitted(): void {
 
                     <div
                       v-if="message.status === 'streaming' && !message.content"
-                      class="streaming-state"
+                      class="streaming-line"
                     >
                       <i aria-hidden="true"></i>
-                      正在检索证据并组织回答…
+                      正在检索…
                     </div>
                     <span
                       v-if="message.status === 'streaming' && message.content"
@@ -518,7 +477,7 @@ function handleFeedbackSubmitted(): void {
                     ></span>
 
                     <p v-if="message.status === 'aborted'" class="stream-note">
-                      已停止生成，保留当前内容。可继续提问或新建会话。
+                      已停止生成。
                     </p>
                     <p
                       v-if="message.status === 'error' && message.error"
@@ -531,9 +490,9 @@ function handleFeedbackSubmitted(): void {
                       v-if="message.clarification && !clarificationResolved(message)"
                       class="clarify-box"
                     >
-                      <p class="clarify-label">
-                        需要补充{{ clarificationLabel(message) }}后继续
-                      </p>
+                      <span class="clarify-label">
+                        补充{{ clarificationLabel(message) }}
+                      </span>
                       <div
                         v-if="message.clarification.options.length"
                         class="clarify-options"
@@ -567,8 +526,8 @@ function handleFeedbackSubmitted(): void {
                       </div>
                     </div>
 
-                    <details v-if="message.warnings.length" class="warning-box">
-                      <summary>系统提示 {{ message.warnings.length }} 条</summary>
+                    <details v-if="message.warnings.length" class="warning-note">
+                      <summary>提示 {{ message.warnings.length }}</summary>
                       <ul>
                         <li v-for="(warning, warningIndex) in message.warnings" :key="warningIndex">
                           {{ warning }}
@@ -577,32 +536,33 @@ function handleFeedbackSubmitted(): void {
                     </details>
 
                     <footer v-if="message.status === 'complete'" class="answer-foot">
-                      <div class="foot-meta">
-                        <span class="mode-chip">{{ message.mode ?? chat.mode }}</span>
-                        <span>{{ formatLatency(message.latencyMs) }}</span>
-                        <span>
-                          ↑ {{ formatTokenCount(message.promptTokens) }} ·
-                          ↓ {{ formatTokenCount(message.completionTokens) }}
+                      <div class="answer-meta">
+                        <span :title="tokenTitle(message)">
+                          {{ formatLatency(message.latencyMs) }}
                         </span>
-                        <span v-if="message.hasVersionConflict" class="status-tag is-pending">
+                        <span v-if="message.hasVersionConflict" class="meta-warn">
                           版本冲突
                         </span>
-                        <span v-if="message.isAbstained" class="status-tag is-repealed">
-                          已拒答
-                        </span>
-                        <span v-if="message.degraded" class="status-tag is-expired">
-                          降级模式
-                        </span>
+                        <span v-if="message.isAbstained" class="meta-muted">已拒答</span>
+                        <span v-if="message.degraded" class="meta-muted">降级</span>
                       </div>
 
-                      <div v-if="message.recordId" class="foot-actions">
+                      <div class="answer-actions">
+                        <button
+                          v-if="message.citations.length"
+                          type="button"
+                          class="text-action"
+                          @click.stop="openSourcePanel"
+                        >
+                          原文依据 {{ message.citations.length }}
+                        </button>
                         <span v-if="message.feedback" class="feedback-done">
-                          已反馈 · {{ RATING_LABELS[message.feedback] }}
+                          {{ RATING_LABELS[message.feedback] }}
                         </span>
-                        <template v-else>
+                        <template v-else-if="message.recordId">
                           <button
                             type="button"
-                            class="feedback-button"
+                            class="text-action"
                             :disabled="helpfulSubmittingId === message.localId"
                             @click.stop="submitHelpful(message)"
                           >
@@ -610,7 +570,7 @@ function handleFeedbackSubmitted(): void {
                           </button>
                           <button
                             type="button"
-                            class="feedback-button"
+                            class="text-action"
                             @click.stop="openFeedback(message)"
                           >
                             无用
@@ -619,59 +579,59 @@ function handleFeedbackSubmitted(): void {
                       </div>
                     </footer>
                   </div>
-                </article>
+                </div>
               </template>
             </div>
-          </template>
 
-          <p v-if="chat.sessionLoading" class="thread-status">正在载入历史记录…</p>
-          <p v-if="chat.sessionError" class="thread-status is-error">
-            {{ chat.sessionError }}
-          </p>
-        </div>
-
-        <div class="composer">
-          <div class="composer-box">
-            <el-input
-              v-model="draft"
-              type="textarea"
-              :rows="2"
-              resize="none"
-              maxlength="2000"
-              :placeholder="
-                chat.streaming
-                  ? '正在生成回答，可点击“停止”中断'
-                  : '输入政策问题，Enter 发送，Shift + Enter 换行'
-              "
-              @keydown="handleComposerKeydown"
-            />
-            <button
-              class="send-button"
-              :class="{ 'is-stop': chat.streaming }"
-              type="button"
-              :disabled="!chat.streaming && !draft.trim()"
-              :aria-label="chat.streaming ? '停止生成' : '发送问题'"
-              @click="handlePrimaryAction"
-            >
-              <span>{{ chat.streaming ? '停止' : '发送' }}</span>
-              <i aria-hidden="true">{{ chat.streaming ? '■' : '↗' }}</i>
-            </button>
+            <p v-if="chat.sessionLoading" class="thread-status">载入中…</p>
+            <p v-if="chat.sessionError" class="thread-status is-error">
+              {{ chat.sessionError }}
+            </p>
+            <div class="scroll-tail" aria-hidden="true"></div>
           </div>
-          <p>回答仅呈现公开制度原文，不替代学校有关部门的正式解释。</p>
         </div>
-      </section>
 
-      <aside class="sources surface">
-        <div class="panel-heading">
-          <h3>原文溯源</h3>
-          <span
-            class="status-tag"
-            :class="sourceCitations.length ? 'is-active' : ''"
-          >
-            {{ sourceCitations.length ? `${sourceCitations.length} 条证据` : '待命中' }}
-          </span>
+        <div v-if="chat.messages.length" class="composer-dock">
+          <div class="composer-wrap">
+            <ChatComposer
+              :model-value="draft"
+              :grade="chat.grade"
+              :student-type="chat.studentType"
+              :mode="chat.mode"
+              :streaming="chat.streaming"
+              :grades="gradeOptions"
+              :student-types="studentTypes"
+              @update:model-value="updateDraft"
+              @update:grade="updateGrade"
+              @update:student-type="updateStudentType"
+              @update:mode="updateMode"
+              @send="sendQuestion"
+              @stop="chat.stop"
+            />
+          </div>
         </div>
-        <div class="source-body">
+      </main>
+
+      <aside
+        class="source-panel"
+        :class="{ open: sourcePanelOpen && sourceCitations.length > 0 }"
+        aria-label="原文依据"
+      >
+        <header class="source-panel-head">
+          <span>原文依据 · {{ sourceCitations.length }}</span>
+          <button
+            type="button"
+            class="close-button"
+            title="收起"
+            aria-label="收起原文依据"
+            @click="sourcePanelOpen = false"
+          >
+            <svg viewBox="0 0 12 12" aria-hidden="true">
+              <path d="m3 3 6 6M9 3 3 9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.2" />
+            </svg>
+          </button>
+        </header>
+        <div class="source-panel-body">
           <SourcePanel
             :citations="sourceCitations"
             :active-index="activeCitationIndex"
@@ -684,7 +644,7 @@ function handleFeedbackSubmitted(): void {
     <el-drawer
       v-model="sessionDrawer"
       direction="ltr"
-      size="300px"
+      size="320px"
       :with-header="false"
       class="chat-drawer"
     >
@@ -696,23 +656,8 @@ function handleFeedbackSubmitted(): void {
         @create="createSession"
         @select="openSession"
         @remove="removeSession"
+        @close="sessionDrawer = false"
       />
-    </el-drawer>
-
-    <el-drawer
-      v-model="sourceDrawer"
-      direction="rtl"
-      size="360px"
-      title="原文溯源"
-      class="chat-drawer"
-    >
-      <div class="drawer-scroll">
-        <SourcePanel
-          :citations="sourceCitations"
-          :active-index="activeCitationIndex"
-          @select="selectCitationFromPanel"
-        />
-      </div>
     </el-drawer>
 
     <FeedbackDialog
@@ -727,259 +672,148 @@ function handleFeedbackSubmitted(): void {
 .chat-page {
   display: flex;
   flex-direction: column;
+  height: calc(100vh - var(--nav-height));
+  overflow: hidden;
+  background: var(--surface);
 }
 
-.chat-head {
-  margin-bottom: 20px;
-}
-
-.control-bar {
+.chat-topbar {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
   align-items: center;
-  gap: 14px 22px;
-  padding: 11px 16px;
-  margin-bottom: 12px;
-  box-shadow: none;
+  justify-content: space-between;
+  height: 48px;
+  padding: 0 14px 0 10px;
 }
 
-.control-group {
+.topbar-left,
+.topbar-right {
   display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.control-label {
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  white-space: nowrap;
-}
-
-.slot-select {
-  width: 116px;
-}
-
-.mode-switch {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  background: rgba(25, 36, 31, 0.045);
-  border-radius: 999px;
-}
-
-.mode-button {
-  display: flex;
-  align-items: baseline;
   gap: 4px;
-  padding: 4px 9px;
+  align-items: center;
+  min-width: 0;
+}
+
+.icon-button {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  padding: 0;
   color: var(--ink-faint);
   background: transparent;
   border: 0;
-  border-radius: 999px;
+  border-radius: 9px;
   cursor: pointer;
+  place-items: center;
   transition:
     color 0.18s ease,
     background-color 0.18s ease;
 }
 
-.mode-button span {
-  font-family: Georgia, serif;
-  font-size: 10px;
-  font-weight: 700;
+.icon-button:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
 }
 
-.mode-button small {
-  font-size: 8px;
-  letter-spacing: 0.03em;
+.icon-button svg {
+  width: 17px;
+  height: 17px;
 }
 
-.mode-button:hover:not(:disabled) {
-  color: var(--ink-soft);
-}
-
-.mode-button.active {
-  color: var(--surface-strong);
-  background: var(--ink);
-}
-
-.mode-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.mode-hint {
+.topbar-session {
+  max-width: 280px;
+  margin-left: 6px;
+  overflow: hidden;
   color: var(--ink-faint);
-  font-size: 9px;
-  letter-spacing: 0.02em;
-}
-
-.mobile-tools {
-  display: none;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.mobile-tools button {
-  padding: 5px 9px;
-  color: var(--ink-soft);
-  background: var(--surface-strong);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.chat-frame {
-  display: grid;
-  grid-template-columns: 228px minmax(0, 1fr) 306px;
-  gap: 12px;
-  min-height: 560px;
-  height: clamp(560px, calc(100vh - 322px), 900px);
-}
-
-.history,
-.conversation,
-.sources {
-  min-height: 0;
-  overflow: hidden;
-}
-
-.history {
-  background: rgba(245, 240, 230, 0.72);
-}
-
-.conversation {
-  display: flex;
-  flex-direction: column;
-  background: rgba(255, 253, 248, 0.92);
-}
-
-.conversation-top {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  min-height: 52px;
-  padding: 9px 18px;
-  border-bottom: 1px solid var(--line);
-}
-
-.conversation-title {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.35;
-}
-
-.conversation-title strong {
-  overflow: hidden;
-  font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.conversation-title small {
-  color: var(--ink-faint);
-  font-size: 9px;
-}
-
-.conversation-meta {
-  display: flex;
-  flex: 0 0 auto;
+.topbar-live {
+  display: inline-flex;
+  gap: 6px;
   align-items: center;
-  gap: 9px;
-}
-
-.thread {
-  position: relative;
-  flex: 1;
-  padding: 18px clamp(16px, 2.6vw, 34px) 24px;
-  overflow: auto;
-  background:
-    radial-gradient(circle at 50% 30%, rgba(170, 134, 82, 0.05), transparent 32%),
-    repeating-linear-gradient(
-      0deg,
-      transparent 0,
-      transparent 35px,
-      rgba(25, 36, 31, 0.02) 36px
-    );
-}
-
-.thread-date {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 18px;
   color: var(--ink-faint);
-  font-size: 9px;
-  letter-spacing: 0.12em;
+  font-size: 11px;
 }
 
-.thread-date::before,
-.thread-date::after {
+.topbar-live i {
+  width: 5px;
+  height: 5px;
+  background: var(--indigo);
+  border-radius: 50%;
+  animation: live-pulse 1s ease-in-out infinite;
+}
+
+.chat-layout {
+  display: flex;
   flex: 1;
-  height: 1px;
-  content: '';
-  background: var(--line);
+  min-height: 0;
 }
 
-.empty-chat {
-  max-width: 540px;
-  margin: clamp(38px, 7vh, 78px) auto 0;
+.chat-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-scroll {
+  flex: 1;
+  padding: 6px clamp(16px, 3vw, 32px) 34px;
+  overflow-y: auto;
+}
+
+.chat-scroll.is-empty {
+  display: flex;
+  padding-bottom: 8vh;
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 760px;
+  margin: auto;
+  padding: 0 4px;
+}
+
+.empty-state h1 {
+  margin: 0 0 22px;
+  color: var(--ink);
+  font-size: clamp(24px, 2.3vw, 30px);
+  font-weight: 500;
+  letter-spacing: -0.025em;
   text-align: center;
 }
 
-.ask-seal {
-  display: grid;
-  width: 62px;
-  height: 62px;
-  margin: 0 auto 20px;
-  color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.035);
-  border: 1px solid rgba(159, 49, 40, 0.25);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 28px;
-  place-items: center;
-  box-shadow: inset 0 0 0 5px rgba(159, 49, 40, 0.025);
+.empty-composer {
+  width: 100%;
 }
 
-.empty-chat h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(23px, 2.3vw, 29px);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.empty-chat > p {
-  max-width: 440px;
-  margin: 11px auto 0;
-  color: var(--ink-faint);
-  font-size: 12px;
-  line-height: 1.9;
-}
-
-.prompt-list {
+.example-list {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
   gap: 8px;
-  margin-top: 26px;
+  justify-content: center;
+  width: 100%;
+  margin-top: 16px;
 }
 
-.prompt-chip {
-  padding: 7px 11px;
-  color: var(--ink-soft);
-  background: rgba(251, 248, 241, 0.72);
+.example-list button {
+  max-width: 100%;
+  padding: 6px 12px;
+  overflow: hidden;
+  color: var(--ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   transition:
     color 0.18s ease,
@@ -987,19 +821,26 @@ function handleFeedbackSubmitted(): void {
     background-color 0.18s ease;
 }
 
-.prompt-chip:hover:not(:disabled) {
-  color: var(--cinnabar);
-  background: var(--surface-strong);
-  border-color: rgba(159, 49, 40, 0.35);
+.example-list button:hover:not(:disabled) {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.22);
 }
 
-.prompt-chip:disabled {
+.example-list button:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }
 
-.turn {
-  margin-bottom: 18px;
+.conversation {
+  width: 100%;
+  max-width: 760px;
+  padding: 18px 0 4px;
+  margin: 0 auto;
+}
+
+.turn + .turn {
+  margin-top: 28px;
 }
 
 .turn.is-user {
@@ -1007,118 +848,56 @@ function handleFeedbackSubmitted(): void {
   justify-content: flex-end;
 }
 
-.user-question {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  max-width: 78%;
-  padding: 10px 13px;
-  background: rgba(25, 36, 31, 0.045);
-  border: 1px solid var(--line);
-  border-radius: 2px;
-}
-
-.user-question p {
+.user-text {
+  max-width: 85%;
+  padding: 9px 14px;
   margin: 0;
   color: var(--ink);
-  font-size: 13px;
-  line-height: 1.75;
+  background: #f1f3f5;
+  border-radius: 18px 18px 4px 18px;
+  font-size: 15px;
+  line-height: 1.7;
   white-space: pre-wrap;
 }
 
-.turn-seal {
+.assistant-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.assistant-mark {
   display: grid;
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
-  color: var(--surface-strong);
-  background: var(--ink);
-  border-radius: 50%;
-  font-family: var(--font-display);
+  width: 23px;
+  height: 23px;
+  margin-top: 3px;
+  color: #fff;
+  background: var(--indigo);
+  border-radius: 7px;
   font-size: 10px;
+  font-weight: 600;
   place-items: center;
 }
 
-.turn-seal.is-answer {
-  background: var(--cinnabar);
+.assistant-main {
+  flex: 1;
+  min-width: 0;
 }
 
-.answer-card {
-  padding: 13px 15px 12px;
-  background: rgba(255, 253, 248, 0.84);
-  border: 1px solid var(--line);
-  border-left: 2px solid rgba(159, 49, 40, 0.24);
-  border-radius: 2px;
-  cursor: default;
-}
-
-.answer-head {
+.streaming-line {
   display: flex;
-  align-items: center;
   gap: 8px;
-  margin-bottom: 10px;
-}
-
-.answer-mode {
-  color: var(--ink-faint);
-  font-family: Georgia, serif;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-}
-
-.live-indicator {
-  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  color: var(--cinnabar);
-  font-size: 9px;
-  font-weight: 600;
-}
-
-.live-indicator i {
-  width: 5px;
-  height: 5px;
-  background: currentColor;
-  border-radius: 50%;
-  animation: live-pulse 1s ease-in-out infinite;
-}
-
-.answer-state {
-  padding: 1px 6px;
+  padding: 4px 0;
   color: var(--ink-faint);
-  background: rgba(25, 36, 31, 0.05);
-  border-radius: 999px;
-  font-size: 8px;
+  font-size: 13px;
 }
 
-.answer-state.is-error {
-  color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.08);
-}
-
-.answer-state.is-abstain {
-  color: #9b631f;
-  background: rgba(170, 134, 82, 0.12);
-}
-
-.answer-body {
-  padding-left: 30px;
-}
-
-.streaming-state {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-  color: var(--ink-faint);
-  font-size: 11px;
-}
-
-.streaming-state i {
+.streaming-line i {
   width: 6px;
   height: 6px;
-  background: var(--cinnabar-soft);
+  background: var(--indigo);
   border-radius: 50%;
   animation: live-pulse 1s ease-in-out infinite;
 }
@@ -1129,39 +908,39 @@ function handleFeedbackSubmitted(): void {
   height: 14px;
   margin-left: 2px;
   vertical-align: -2px;
-  background: var(--cinnabar);
+  background: var(--indigo);
   animation: cursor-blink 0.9s steps(2, start) infinite;
 }
 
 .stream-note {
   padding: 7px 10px;
-  margin: 10px 0 0;
+  margin: 12px 0 0;
   color: var(--ink-faint);
-  background: rgba(25, 36, 31, 0.035);
-  border-left: 2px solid var(--line-strong);
-  font-size: 10px;
-  line-height: 1.7;
+  background: var(--surface-muted);
+  border-radius: 8px;
+  font-size: 12px;
 }
 
 .stream-note.is-error {
   color: var(--cinnabar);
-  background: rgba(159, 49, 40, 0.04);
-  border-left-color: var(--cinnabar);
+  background: var(--cinnabar-faint);
 }
 
 .clarify-box {
-  padding: 11px 12px;
-  margin-top: 12px;
-  background: rgba(170, 134, 82, 0.07);
-  border: 1px solid rgba(170, 134, 82, 0.24);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  margin-top: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
 
 .clarify-label {
-  margin: 0 0 8px;
-  color: #8a5a1c;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  color: var(--ink-faint);
+  font-size: 12px;
 }
 
 .clarify-options {
@@ -1171,12 +950,12 @@ function handleFeedbackSubmitted(): void {
 }
 
 .clarify-options button {
-  padding: 5px 10px;
-  color: var(--ink);
-  background: var(--surface-strong);
-  border: 1px solid rgba(170, 134, 82, 0.38);
+  padding: 4px 10px;
+  color: var(--ink-soft);
+  background: var(--surface-muted);
+  border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
   transition:
     color 0.18s ease,
@@ -1184,8 +963,8 @@ function handleFeedbackSubmitted(): void {
 }
 
 .clarify-options button:hover:not(:disabled) {
-  color: var(--surface-strong);
-  background: #9b631f;
+  color: var(--indigo);
+  background: var(--indigo-soft);
 }
 
 .clarify-options button:disabled {
@@ -1195,23 +974,24 @@ function handleFeedbackSubmitted(): void {
 
 .clarify-input {
   display: flex;
-  gap: 7px;
+  flex: 1;
+  gap: 6px;
   align-items: center;
+  min-width: 220px;
 }
 
-.warning-box {
-  margin-top: 11px;
+.warning-note {
+  margin-top: 12px;
   color: var(--ink-faint);
-  font-size: 9px;
+  font-size: 11px;
 }
 
-.warning-box summary {
+.warning-note summary {
   cursor: pointer;
-  letter-spacing: 0.04em;
 }
 
-.warning-box ul {
-  padding-left: 16px;
+.warning-note ul {
+  padding-left: 17px;
   margin: 6px 0 0;
   line-height: 1.7;
 }
@@ -1219,77 +999,72 @@ function handleFeedbackSubmitted(): void {
 .answer-foot {
   display: flex;
   flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
-  padding-top: 10px;
-  margin-top: 12px;
-  border-top: 1px solid var(--line);
+  padding-top: 9px;
+  margin-top: 10px;
 }
 
-.foot-meta {
+.answer-meta,
+.answer-actions {
   display: flex;
   flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
-  gap: 9px;
-  color: var(--ink-faint);
-  font-size: 9px;
 }
 
-.foot-meta .status-tag {
-  padding: 1px 6px;
-  font-size: 8px;
+.answer-meta {
+  color: var(--ink-muted);
+  font-size: 11px;
 }
 
-.mode-chip {
-  padding: 1px 6px;
-  color: var(--ink-soft);
-  background: rgba(25, 36, 31, 0.06);
-  border-radius: 2px;
-  font-family: Georgia, serif;
-  font-size: 8px;
-  font-weight: 700;
+.meta-warn {
+  color: var(--cinnabar);
 }
 
-.foot-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.meta-muted {
+  color: var(--ink-muted);
 }
 
-.feedback-button {
-  padding: 3px 8px;
+.answer-actions {
+  gap: 2px;
+}
+
+.text-action {
+  padding: 3px 6px;
   color: var(--ink-faint);
   background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 9px;
+  border: 0;
+  border-radius: 6px;
+  font-size: 11px;
   cursor: pointer;
   transition:
     color 0.18s ease,
-    border-color 0.18s ease;
+    background-color 0.18s ease;
 }
 
-.feedback-button:hover:not(:disabled) {
-  color: var(--cinnabar);
-  border-color: var(--cinnabar-soft);
+.text-action:hover:not(:disabled) {
+  color: var(--indigo);
+  background: var(--indigo-faint);
 }
 
-.feedback-button:disabled {
+.text-action:disabled {
   cursor: wait;
   opacity: 0.5;
 }
 
 .feedback-done {
-  color: var(--moss);
-  font-size: 9px;
+  padding: 3px 4px;
+  color: var(--ink-muted);
+  font-size: 11px;
 }
 
 .thread-status {
-  padding: 8px 0;
+  padding: 10px 0;
   margin: 0;
   color: var(--ink-faint);
-  font-size: 10px;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -1297,92 +1072,83 @@ function handleFeedbackSubmitted(): void {
   color: var(--cinnabar);
 }
 
-.composer {
+.scroll-tail {
+  height: 12px;
+}
+
+.composer-dock {
   flex: 0 0 auto;
-  padding: 12px 18px 14px;
-  border-top: 1px solid var(--line);
-  background: rgba(251, 248, 241, 0.86);
+  padding: 8px clamp(16px, 3vw, 32px) 18px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, var(--surface) 32%);
 }
 
-.composer-box {
-  position: relative;
+.composer-wrap {
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.source-panel {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
-}
-
-.composer :deep(.el-textarea__inner) {
-  min-height: 58px !important;
-  padding: 11px 86px 11px 13px;
-  background: var(--surface-strong);
-  box-shadow: 0 0 0 1px var(--line) inset;
-  font-size: 12px;
-}
-
-.send-button {
-  position: absolute;
-  right: 9px;
-  bottom: 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 9px;
-  color: var(--surface-strong);
-  background: var(--cinnabar);
-  border: 0;
-  border-radius: 2px;
-  font-size: 10px;
-  cursor: pointer;
-  transition:
-    background-color 0.18s ease,
-    opacity 0.18s ease;
-}
-
-.send-button:hover:not(:disabled) {
-  background: var(--cinnabar-deep);
-}
-
-.send-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.35;
-}
-
-.send-button.is-stop {
-  background: var(--ink);
-}
-
-.send-button i {
-  font-size: 11px;
-  font-style: normal;
-}
-
-.composer > p {
-  margin: 6px 0 0;
-  color: var(--ink-faint);
-  font-size: 9px;
-  text-align: center;
-}
-
-.sources {
-  display: flex;
+  flex: 0 0 0;
   flex-direction: column;
-  background: rgba(245, 240, 230, 0.72);
+  width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border-left: 1px solid transparent;
+  opacity: 0;
+  transition:
+    flex-basis 0.25s ease,
+    width 0.25s ease,
+    opacity 0.2s ease;
 }
 
-.sources .panel-heading {
+.source-panel.open {
+  flex-basis: 360px;
+  width: 360px;
+  border-left-color: var(--line);
+  opacity: 1;
+}
+
+.source-panel-head {
+  display: flex;
   flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 14px 11px 16px;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
 }
 
-.source-body {
+.close-button {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  place-items: center;
+}
+
+.close-button:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
+}
+
+.close-button svg {
+  width: 10px;
+  height: 10px;
+}
+
+.source-panel-body {
   flex: 1;
-  padding: 14px 13px;
-  overflow: auto;
-}
-
-.drawer-scroll {
-  height: 100%;
-  padding: 14px;
-  overflow: auto;
+  padding: 12px;
+  overflow-y: auto;
 }
 
 @keyframes live-pulse {
@@ -1404,87 +1170,98 @@ function handleFeedbackSubmitted(): void {
   }
 }
 
-@media (max-width: 1320px) {
-  .chat-frame {
-    grid-template-columns: 220px minmax(0, 1fr);
+@media (max-width: 1100px) {
+  .source-panel {
+    position: fixed;
+    top: var(--nav-height);
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    flex-basis: auto;
+    width: min(360px, 92vw);
+    border-left: 1px solid var(--line);
+    box-shadow: var(--shadow-pop);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(100%);
+    transition:
+      transform 0.25s ease,
+      opacity 0.2s ease;
   }
 
-  .sources {
-    display: none;
-  }
-
-  .mobile-tools {
-    display: flex;
+  .source-panel.open {
+    width: min(360px, 92vw);
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(0);
   }
 }
 
-@media (max-width: 900px) {
-  .chat-frame {
-    grid-template-columns: 1fr;
-    height: auto;
-    min-height: 600px;
+@media (max-width: 760px) {
+  .chat-topbar {
+    height: 44px;
+    padding: 0 8px;
   }
 
-  .history {
-    display: none;
+  .topbar-session {
+    max-width: 150px;
+  }
+
+  .chat-scroll {
+    padding: 4px 14px 28px;
+  }
+
+  .empty-state h1 {
+    margin-bottom: 18px;
+    font-size: 23px;
+  }
+
+  .example-list {
+    gap: 6px;
+    justify-content: flex-start;
+  }
+
+  .example-list button {
+    max-width: 100%;
+    padding: 6px 10px;
+    font-size: 11px;
   }
 
   .conversation {
-    min-height: 620px;
+    padding-top: 12px;
   }
 
-  .control-bar {
-    gap: 10px 16px;
+  .turn + .turn {
+    margin-top: 24px;
   }
 
-  .mode-hint {
-    width: 100%;
-    order: 5;
-  }
-}
-
-@media (max-width: 620px) {
-  .control-group {
-    flex: 1 1 140px;
+  .user-text {
+    max-width: 92%;
+    font-size: 14px;
   }
 
-  .slot-select {
-    width: 100%;
+  .assistant-row {
+    gap: 9px;
   }
 
-  .control-group.is-mode {
-    flex-basis: 100%;
+  .assistant-mark {
+    width: 21px;
+    height: 21px;
+    border-radius: 6px;
+    font-size: 9px;
   }
 
-  .mode-switch {
-    flex: 1;
+  .composer-dock {
+    padding: 6px 12px 12px;
   }
 
-  .mode-button {
-    flex: 1;
-    justify-content: center;
-  }
-
-  .conversation-top {
+  .answer-foot {
     align-items: flex-start;
     flex-direction: column;
-    gap: 5px;
   }
 
-  .thread {
-    padding: 15px 12px 20px;
-  }
-
-  .user-question {
-    max-width: 92%;
-  }
-
-  .answer-body {
-    padding-left: 0;
-  }
-
-  .composer {
-    padding: 10px 12px 12px;
+  .clarify-input {
+    min-width: 100%;
   }
 }
 </style>
@@ -1503,8 +1280,9 @@ function handleFeedbackSubmitted(): void {
 }
 
 .chat-drawer .el-drawer__title {
-  font-family: var(--font-display);
-  font-size: 17px;
   color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
 }
 </style>

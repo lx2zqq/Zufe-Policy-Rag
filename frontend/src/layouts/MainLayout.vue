@@ -1,44 +1,48 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
+import { RouterLink, RouterView, useRouter } from 'vue-router'
 
 import { fetchHealth } from '@/api/health'
+import type { HealthResponse } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 
 interface NavItem {
   path: string
   title: string
-  mark: string
-  index: string
   adminOnly?: boolean
 }
 
 type HealthViewState = 'checking' | 'ok' | 'degraded' | 'offline'
 
-const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
 const navItems: NavItem[] = [
-  { path: '/chat', title: '智能问答', mark: '问', index: '01' },
-  { path: '/versions', title: '政策版本', mark: '版', index: '02' },
-  { path: '/processes', title: '办事流程', mark: '流', index: '03' },
-  { path: '/notices', title: '时效通知', mark: '时', index: '04' },
-  { path: '/admin', title: '管理后台', mark: '管', index: '05', adminOnly: true },
+  { path: '/chat', title: '问答' },
+  { path: '/versions', title: '政策库' },
+  { path: '/processes', title: '办事清单' },
+  { path: '/notices', title: '通知' },
+  { path: '/admin', title: '管理', adminOnly: true },
 ]
 
 const visibleNav = computed(() => navItems.filter((item) => !item.adminOnly || auth.isAdmin))
-const routeTitle = computed(() => String(route.meta.title ?? '工作台'))
 const userInitial = computed(() => auth.user?.username.slice(0, 1).toUpperCase() ?? '访')
-const roleLabel = computed(() => (auth.isAdmin ? '管理员' : '学生'))
+const userMeta = computed(() => {
+  const parts = [auth.isAdmin ? '管理员' : '学生']
+  if (auth.user?.grade) {
+    parts.push(`${auth.user.grade}级`)
+  }
+  return parts.join(' · ')
+})
 
+const health = ref<HealthResponse | null>(null)
 const healthState = ref<HealthViewState>('checking')
-const healthCopy = computed(() => {
+const healthTitle = computed(() => {
   const labels: Record<HealthViewState, string> = {
-    checking: '检测服务',
+    checking: '正在检测服务',
     ok: '服务正常',
-    degraded: '数据库异常',
+    degraded: '服务降级',
     offline: '连接中断',
   }
   return labels[healthState.value]
@@ -49,18 +53,18 @@ let healthTimer: number | undefined
 async function refreshHealth(): Promise<void> {
   try {
     const result = await fetchHealth()
+    health.value = result
     healthState.value = result.status === 'ok' ? 'ok' : 'degraded'
   } catch {
+    health.value = null
     healthState.value = 'offline'
   }
 }
 
-function handleUserCommand(command: string | number | object): void {
-  if (command === 'logout') {
-    auth.logout()
-    ElMessage.success('已退出登录')
-    void router.push({ name: 'login' })
-  }
+function handleLogout(): void {
+  auth.logout()
+  ElMessage.success('已退出登录')
+  void router.push({ name: 'login' })
 }
 
 onMounted(() => {
@@ -76,479 +80,366 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell">
-    <aside class="rail">
-      <RouterLink class="brand" to="/chat" aria-label="返回智能问答">
-        <span class="brand-seal" aria-hidden="true">浙</span>
-        <span class="brand-copy">
-          <strong>浙财政策</strong>
-          <small>学生政策知识库</small>
-        </span>
-      </RouterLink>
-
-      <nav class="nav" aria-label="主导航">
-        <RouterLink
-          v-for="item in visibleNav"
-          :key="item.path"
-          :to="item.path"
-          class="nav-link"
-        >
-          <span class="nav-mark" aria-hidden="true">{{ item.mark }}</span>
-          <span class="nav-title">{{ item.title }}</span>
-          <span class="nav-index" aria-hidden="true">{{ item.index }}</span>
+  <div class="app-shell">
+    <header class="top-nav">
+      <div class="nav-left">
+        <RouterLink class="brand" to="/chat" aria-label="返回问答">
+          <span class="brand-mark" aria-hidden="true">浙</span>
+          <span class="brand-text">浙财政策</span>
         </RouterLink>
+      </div>
+
+      <nav class="nav-center" aria-label="主导航">
+        <div class="nav-capsule">
+          <RouterLink
+            v-for="item in visibleNav"
+            :key="item.path"
+            :to="item.path"
+            class="nav-pill"
+            active-class="is-active"
+          >
+            {{ item.title }}
+          </RouterLink>
+        </div>
       </nav>
 
-      <div class="rail-foot">
-        <span class="rail-rule" aria-hidden="true"></span>
-        <p>只呈现公开制度原文，不替代学校有关部门的正式解释。</p>
-      </div>
-    </aside>
+      <div class="nav-right">
+        <el-tooltip placement="bottom" :show-after="150">
+          <template #content>
+            <div class="health-tooltip">
+              <strong>{{ healthTitle }}</strong>
+              <template v-if="health">
+                <span>{{ health.service }} · v{{ health.version }}</span>
+                <span>数据库：{{ health.database.detail }}</span>
+                <span>向量：{{ health.pgvector.detail }}</span>
+                <span>BM25：{{ health.bm25.detail }}</span>
+              </template>
+              <span v-else>无法读取服务状态，请检查后端连接。</span>
+            </div>
+          </template>
+          <button
+            type="button"
+            class="health-indicator"
+            :class="`is-${healthState}`"
+            :aria-label="healthTitle"
+          ></button>
+        </el-tooltip>
 
-    <div class="workspace">
-      <header class="topbar">
-        <div class="crumb">
-          <span>校务知识库</span>
-          <i aria-hidden="true">/</i>
-          <strong>{{ routeTitle }}</strong>
-        </div>
-
-        <div class="topbar-actions">
-          <span class="health-pill" :class="`is-${healthState}`">
-            <i class="health-dot" aria-hidden="true"></i>
-            {{ healthCopy }}
-          </span>
-
-          <el-dropdown trigger="click" @command="handleUserCommand">
-            <button class="user-trigger" type="button">
-              <span class="user-avatar">{{ userInitial }}</span>
-              <span class="user-meta">
+        <el-dropdown trigger="click" placement="bottom-end" popper-class="user-dropdown">
+          <button class="user-avatar" type="button" aria-label="账户菜单">
+            {{ userInitial }}
+          </button>
+          <template #dropdown>
+            <div class="user-menu">
+              <div class="user-summary">
                 <strong>{{ auth.user?.username ?? '未登录' }}</strong>
-                <small>{{ roleLabel }}</small>
-              </span>
-              <span class="user-caret" aria-hidden="true">⌄</span>
-            </button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
-      </header>
+                <span>{{ userMeta }}</span>
+              </div>
+              <button type="button" class="logout-button" @click="handleLogout">
+                退出登录
+              </button>
+            </div>
+          </template>
+        </el-dropdown>
+      </div>
+    </header>
 
-      <main class="content">
-        <RouterView />
-      </main>
-    </div>
+    <main class="app-main">
+      <RouterView />
+    </main>
   </div>
 </template>
 
 <style scoped>
-.shell {
-  display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
+.app-shell {
   min-height: 100vh;
+  background: var(--bg);
 }
 
-.rail {
+.top-nav {
   position: sticky;
   top: 0;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  padding: 28px 20px 22px;
-  overflow: hidden;
-  color: #e8e1d3;
-  background:
-    radial-gradient(circle at 20% 12%, rgba(201, 101, 85, 0.16), transparent 32%),
-    repeating-linear-gradient(
-      135deg,
-      transparent 0,
-      transparent 17px,
-      rgba(255, 255, 255, 0.018) 18px
-    ),
-    #18241f;
+  z-index: 50;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  height: var(--nav-height);
+  padding: 0 clamp(12px, 2.4vw, 28px);
+  background: rgba(250, 249, 246, 0.86);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(16px);
 }
 
-.rail::after {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 1px;
-  height: 100%;
-  content: '';
-  background: linear-gradient(transparent, rgba(201, 101, 85, 0.6), transparent);
+.nav-left {
+  justify-self: start;
+  min-width: 0;
+}
+
+.nav-center {
+  justify-self: center;
+}
+
+.nav-right {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-self: end;
 }
 
 .brand {
-  display: flex;
+  display: inline-flex;
+  gap: 9px;
   align-items: center;
-  gap: 12px;
-  padding: 4px 6px;
+  min-width: 0;
 }
 
-.brand-seal {
+.brand-mark {
   display: grid;
   flex: 0 0 auto;
-  width: 43px;
-  height: 43px;
-  color: #fff7ea;
-  background: var(--cinnabar);
-  border: 1px solid rgba(255, 247, 234, 0.55);
-  box-shadow: inset 0 0 0 3px var(--cinnabar);
-  border-radius: 2px;
-  font-family: var(--font-display);
-  font-size: 22px;
-  place-items: center;
-}
-
-.brand-copy {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.3;
-}
-
-.brand-copy strong {
-  font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-}
-
-.brand-copy small {
-  margin-top: 2px;
-  color: rgba(232, 225, 211, 0.48);
-  font-size: 10px;
-  letter-spacing: 0.13em;
-}
-
-.nav {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-top: 54px;
-}
-
-.nav-link {
-  display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) auto;
-  gap: 11px;
-  align-items: center;
-  padding: 10px 8px 10px 10px;
-  color: rgba(232, 225, 211, 0.6);
-  border-left: 2px solid transparent;
-  transition:
-    color 0.22s ease,
-    border-color 0.22s ease,
-    background-color 0.22s ease;
-}
-
-.nav-link:hover {
-  color: #f8f2e6;
-  background: rgba(255, 255, 255, 0.035);
-}
-
-.nav-link.router-link-active {
-  color: #fff9ed;
-  background: rgba(255, 255, 255, 0.055);
-  border-left-color: var(--cinnabar-soft);
-}
-
-.nav-mark {
-  display: grid;
-  width: 27px;
-  height: 27px;
-  color: rgba(232, 225, 211, 0.54);
-  border: 1px solid rgba(232, 225, 211, 0.18);
-  border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 12px;
-  place-items: center;
-  transition:
-    color 0.22s ease,
-    border-color 0.22s ease;
-}
-
-.nav-link.router-link-active .nav-mark {
-  color: #fff7ea;
-  background: var(--cinnabar);
-  border-color: var(--cinnabar);
-}
-
-.nav-title {
+  width: 28px;
+  height: 28px;
+  color: #fff;
+  background: var(--indigo);
+  border-radius: 8px;
   font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-}
-
-.nav-index {
-  color: rgba(232, 225, 211, 0.25);
-  font-family: Georgia, serif;
-  font-size: 10px;
-}
-
-.rail-foot {
-  margin-top: auto;
-  padding: 0 8px;
-}
-
-.rail-rule {
-  display: block;
-  width: 32px;
-  height: 1px;
-  margin-bottom: 14px;
-  background: rgba(232, 225, 211, 0.25);
-}
-
-.rail-foot p {
-  margin: 0;
-  color: rgba(232, 225, 211, 0.36);
-  font-size: 10px;
-  line-height: 1.8;
-}
-
-.workspace {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.topbar {
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 68px;
-  padding: 0 clamp(20px, 3.2vw, 48px);
-  background: rgba(240, 234, 223, 0.86);
-  border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(14px);
-}
-
-.crumb {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  color: var(--ink-faint);
-  font-size: 12px;
-}
-
-.crumb i {
-  color: var(--line-strong);
-  font-style: normal;
-}
-
-.crumb strong {
-  overflow: hidden;
-  color: var(--ink-soft);
   font-weight: 600;
+  place-items: center;
+}
+
+.brand-text {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.topbar-actions {
+.nav-capsule {
   display: flex;
+  gap: 2px;
   align-items: center;
-  gap: 20px;
-}
-
-.health-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  color: var(--ink-faint);
-  border: 1px solid var(--line);
+  padding: 3px;
+  background: rgba(15, 23, 42, 0.045);
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  background: rgba(251, 248, 241, 0.56);
 }
 
-.health-dot {
-  width: 6px;
-  height: 6px;
-  background: currentColor;
-  border-radius: 50%;
+.nav-pill {
+  padding: 6px 16px;
+  color: var(--ink-faint);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
-.health-pill.is-ok {
-  color: var(--moss);
+.nav-pill:hover {
+  color: var(--ink-soft);
 }
 
-.health-pill.is-degraded {
-  color: #9b631f;
-}
-
-.health-pill.is-offline {
-  color: var(--cinnabar);
-}
-
-.health-pill.is-checking .health-dot {
-  animation: health-pulse 1.2s ease-in-out infinite;
-}
-
-.user-trigger {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 4px;
+.nav-pill.is-active {
   color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  font-weight: 600;
+}
+
+.health-indicator {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   background: transparent;
   border: 0;
-  cursor: pointer;
-  border-radius: 999px;
+  border-radius: 50%;
+  cursor: help;
+  place-items: center;
+}
+
+.health-indicator::before {
+  width: 8px;
+  height: 8px;
+  content: '';
+  background: var(--ink-muted);
+  border-radius: 50%;
+  transition:
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.health-indicator.is-ok::before {
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(47, 125, 91, 0.1);
+}
+
+.health-indicator.is-degraded::before {
+  background: #b45309;
+  box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.1);
+}
+
+.health-indicator.is-offline::before {
+  background: var(--cinnabar);
+  box-shadow: 0 0 0 3px rgba(184, 59, 42, 0.1);
+}
+
+.health-indicator.is-checking::before {
+  animation: health-pulse 1.2s ease-in-out infinite;
 }
 
 .user-avatar {
   display: grid;
-  width: 33px;
-  height: 33px;
-  color: var(--surface);
-  background: var(--ink);
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: #fff;
+  background: var(--indigo);
+  border: 0;
   border-radius: 50%;
-  font-family: var(--font-display);
-  font-size: 14px;
-  place-items: center;
-}
-
-.user-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.25;
-}
-
-.user-meta strong {
-  max-width: 120px;
-  overflow: hidden;
   font-size: 12px;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  cursor: pointer;
+  place-items: center;
+  transition: box-shadow 0.18s ease;
 }
 
-.user-meta small {
-  color: var(--ink-faint);
-  font-size: 10px;
+.user-avatar:hover {
+  box-shadow: 0 0 0 3px var(--indigo-soft);
 }
 
-.user-caret {
-  margin-left: 2px;
-  color: var(--ink-faint);
-  font-size: 14px;
-}
-
-.content {
-  flex: 1;
-  padding: clamp(24px, 3.5vw, 48px);
+.app-main {
+  min-height: calc(100vh - var(--nav-height));
 }
 
 @keyframes health-pulse {
   0%,
   100% {
-    opacity: 0.35;
+    opacity: 0.3;
   }
   50% {
     opacity: 1;
   }
 }
 
-@media (max-width: 900px) {
-  .shell {
-    grid-template-columns: 1fr;
+@media (max-width: 760px) {
+  .top-nav {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 0 10px;
   }
 
-  .rail {
-    position: relative;
-    height: auto;
-    padding: 16px 18px 10px;
+  .brand-text {
+    display: none;
   }
 
-  .rail::after {
-    top: auto;
-    bottom: 0;
-    width: 100%;
-    height: 1px;
+  .nav-center {
+    justify-self: center;
+    min-width: 0;
   }
 
-  .brand-seal {
-    width: 36px;
-    height: 36px;
-    font-size: 18px;
+  .nav-capsule {
+    justify-content: center;
+    max-width: 100%;
+    overflow: hidden;
   }
 
-  .brand-copy strong {
-    font-size: 16px;
+  .nav-pill {
+    padding: 6px 9px;
+    font-size: 12px;
   }
 
-  .nav {
-    flex-direction: row;
+  .nav-right {
     gap: 4px;
-    padding-bottom: 10px;
-    margin-top: 14px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .nav::-webkit-scrollbar {
-    display: none;
-  }
-
-  .nav-link {
-    grid-template-columns: auto auto;
-    flex: 0 0 auto;
-    gap: 7px;
-    padding: 8px 12px;
-    border-bottom: 2px solid transparent;
-    border-left: 0;
-  }
-
-  .nav-link.router-link-active {
-    border-bottom-color: var(--cinnabar-soft);
-    border-left-color: transparent;
-  }
-
-  .nav-mark,
-  .nav-index {
-    display: none;
-  }
-
-  .rail-foot {
-    display: none;
-  }
-
-  .topbar {
-    min-height: 58px;
   }
 }
 
-@media (max-width: 640px) {
-  .crumb > span,
-  .crumb > i {
-    display: none;
+@media (max-width: 400px) {
+  .nav-pill {
+    padding: 6px 7px;
+    font-size: 11.5px;
   }
 
-  .user-meta {
-    display: none;
+  .health-indicator {
+    width: 20px;
   }
+}
+</style>
 
-  .topbar-actions {
-    gap: 10px;
-  }
+<style>
+.health-tooltip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 300px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.65;
+}
 
-  .health-pill {
-    padding: 5px 8px;
-  }
+.health-tooltip strong {
+  margin-bottom: 2px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
 
-  .content {
-    padding: 20px 16px 32px;
-  }
+.user-dropdown {
+  padding: 0 !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--shadow-pop) !important;
+}
+
+.user-menu {
+  min-width: 190px;
+  padding: 6px;
+  overflow: hidden;
+  background: var(--surface);
+  border-radius: 12px;
+}
+
+.user-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 9px 11px 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.user-summary strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.user-summary span {
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+.logout-button {
+  width: 100%;
+  padding: 8px 11px;
+  color: var(--ink-soft);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.logout-button:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
 }
 </style>
