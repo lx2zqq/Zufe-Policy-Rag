@@ -31,6 +31,9 @@ data/*
 !data/.gitkeep
 eval/dataset/*
 !eval/dataset/.gitkeep
+!eval/dataset/*.jsonl
+# 评测运行产物（预测、报告、人工复核表）
+eval/results/
 
 # IDE / 系统文件
 .idea/

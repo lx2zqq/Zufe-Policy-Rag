@@ -24,10 +24,12 @@ from app.services.agent.tools import ToolContext, build_default_registry
 from app.services.grounding.citation_verifier import (
     append_answer_limitations,
     build_all_citations,
+    build_unverified_citations,
     verify_citations,
 )
 from app.services.ingestion.chunker import estimate_token_count
 from app.services.llm.client import CallMetadata
+from app.services.qa.ablation import AblationConfig, resolve_mode
 from app.services.qa.prompts import (
     build_g0_messages,
     build_g1_messages,
@@ -140,6 +142,28 @@ class QAResult:
     clarification: dict[str, Any] | None = None
 
 
+@dataclass(slots=True)
+class EvalQAResult:
+    """离线评测结果：不落库，保留完整证据与引用，供指标模块使用。"""
+
+    question: str
+    requested_mode: str
+    execution_mode: str
+    answer: str
+    citations: list[dict[str, Any]]
+    retrieved: list[dict[str, Any]]
+    evidence: list[Evidence]
+    trace: dict[str, Any]
+    latency_ms: int
+    prompt_tokens: int
+    completion_tokens: int
+    has_version_conflict: bool = False
+    is_abstained: bool = False
+    degraded: bool = False
+    warnings: list[str] = field(default_factory=list)
+    clarification: dict[str, Any] | None = None
+
+
 class QAService:
     """统一编排槽位、版本过滤、检索、Agent、生成与引用校验。"""
 
@@ -175,6 +199,7 @@ class QAService:
         student_type: str | None = None,
         user_id: int | None = None,
         clarification_asked: bool = False,
+        ablation: str | AblationConfig | None = None,
     ) -> QAResult:
         started = time.perf_counter()
         question = question.strip()
@@ -203,13 +228,52 @@ class QAService:
             prior_context=prior_context,
             hooks=None,
             stream_tokens=False,
+            ablation=ablation,
         )
         return await self._persist(
             db,
             qa_session=qa_session,
             question=question,
+            mode=str(outcome.trace.get("execution_mode", mode)),
+            slots=slots,
+            outcome=outcome,
+            started=started,
+        )
+
+    async def evaluate(
+        self,
+        db: AsyncSession,
+        *,
+        question: str,
+        mode: str,
+        grade: str | None = None,
+        student_type: str | None = None,
+        clarification_asked: bool = False,
+        ablation: str | AblationConfig | None = None,
+    ) -> EvalQAResult:
+        """内部评测入口：单轮执行且不写入 qa_sessions/qa_records。"""
+
+        started = time.perf_counter()
+        normalized_question = question.strip()
+        slots = extract_slots(
+            normalized_question,
+            grade_hint=grade,
+            student_type_hint=student_type,
+        )
+        outcome = await self._execute(
+            db,
+            question=normalized_question,
             mode=mode,
             slots=slots,
+            clarification_asked=clarification_asked,
+            prior_context=[],
+            hooks=None,
+            stream_tokens=False,
+            ablation=ablation,
+        )
+        return _build_eval_result(
+            question=normalized_question,
+            mode=mode,
             outcome=outcome,
             started=started,
         )
@@ -225,6 +289,7 @@ class QAService:
         student_type: str | None = None,
         user_id: int | None = None,
         clarification_asked: bool = False,
+        ablation: str | AblationConfig | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """以队列桥接流水线回调，实时产出标准 SSE 事件。"""
 
@@ -268,12 +333,13 @@ class QAService:
                     prior_context=prior_context,
                     hooks=hooks,
                     stream_tokens=True,
+                    ablation=ablation,
                 )
                 result = await self._persist(
                     db,
                     qa_session=qa_session,
                     question=normalized_question,
-                    mode=mode,
+                    mode=str(outcome.trace.get("execution_mode", mode)),
                     slots=slots,
                     outcome=outcome,
                     started=started,
@@ -326,29 +392,37 @@ class QAService:
         prior_context: list[dict[str, str]],
         hooks: PipelineHooks | None,
         stream_tokens: bool,
+        ablation: str | AblationConfig | None = None,
     ) -> PipelineOutcome:
-        if mode == "G0":
+        try:
+            resolved = resolve_mode(mode, ablation)
+        except ValueError as exc:
+            raise AppError(422, "INVALID_MODE", str(exc)) from exc
+
+        execution_mode = resolved.execution_mode
+        if execution_mode == "G0":
             outcome = await self._execute_g0(
                 question,
                 hooks=hooks,
                 stream_tokens=stream_tokens,
             )
-        elif mode == "G1":
+        elif execution_mode == "G1":
             outcome = await self._execute_g1(
                 db,
                 question,
                 hooks=hooks,
                 stream_tokens=stream_tokens,
             )
-        elif mode == "G2":
+        elif execution_mode == "G2":
             outcome = await self._execute_g2(
                 db,
                 question,
                 slots,
                 hooks=hooks,
                 stream_tokens=stream_tokens,
+                ablation=resolved.ablation,
             )
-        elif mode == "G3":
+        else:
             outcome = await self._execute_g3(
                 db,
                 question=question,
@@ -357,10 +431,11 @@ class QAService:
                 prior_context=prior_context,
                 hooks=hooks,
                 stream_tokens=stream_tokens,
+                ablation=resolved.ablation,
             )
-        else:
-            raise AppError(422, "INVALID_MODE", "不支持的问答模式")
-        outcome.trace["requested_mode"] = mode
+        outcome.trace["requested_mode"] = resolved.requested_mode
+        outcome.trace["execution_mode"] = execution_mode
+        outcome.trace["ablation"] = resolved.ablation.to_trace()
         outcome.trace["fallback_to_g2"] = outcome.fallback_to_g2
         return outcome
 
@@ -527,14 +602,20 @@ class QAService:
         *,
         hooks: PipelineHooks | None,
         stream_tokens: bool,
+        ablation: AblationConfig | None = None,
     ) -> PipelineOutcome:
+        config = ablation or AblationConfig()
         trace: dict[str, Any] = {
             "mode": "G2",
             "model_calls": [],
             "warnings": [],
         }
         stage_started = time.perf_counter()
-        retriever = self._build_retriever(db)
+        retriever = self._build_retriever(
+            db,
+            include_notices=not config.disable_notices,
+            apply_version_filter=not config.disable_version_filter,
+        )
         await _emit_trace(
             hooks,
             stage="prepare",
@@ -618,6 +699,7 @@ class QAService:
                     warnings,
                     hooks=hooks,
                     stream_tokens=stream_tokens,
+                    verify_citations_enabled=not config.disable_citation_verify,
                 )
             )
             if generation.interrupted:
@@ -675,7 +757,9 @@ class QAService:
         prior_context: list[dict[str, str]],
         hooks: PipelineHooks | None,
         stream_tokens: bool,
+        ablation: AblationConfig | None = None,
     ) -> PipelineOutcome:
+        config = ablation or AblationConfig()
         trace: dict[str, Any] = {
             "mode": "G3",
             "model_calls": [],
@@ -708,7 +792,11 @@ class QAService:
             initial_version = VersionContext()
             logger.exception("G3 预解析版本失败")
 
-        retriever = self._build_retriever(db)
+        retriever = self._build_retriever(
+            db,
+            include_notices=not config.disable_notices,
+            apply_version_filter=not config.disable_version_filter,
+        )
         tool_context = ToolContext(
             db=db,
             retriever=retriever,
@@ -775,6 +863,7 @@ class QAService:
                 slots,
                 hooks=hooks,
                 stream_tokens=stream_tokens,
+                ablation=config,
             )
             g2_outcome.trace["agent"] = agent_result.trace
             g2_outcome.trace["fallback_to_g2"] = True
@@ -835,6 +924,7 @@ class QAService:
                     warnings,
                     hooks=hooks,
                     stream_tokens=stream_tokens,
+                    verify_citations_enabled=not config.disable_citation_verify,
                 )
             )
             if generation.interrupted:
@@ -893,7 +983,22 @@ class QAService:
         *,
         hooks: PipelineHooks | None,
         stream_tokens: bool,
+        verify_citations_enabled: bool = True,
     ) -> tuple[str, list[dict[str, Any]], list[str], dict[str, Any], bool]:
+        if not verify_citations_enabled:
+            citations = build_unverified_citations(raw_answer, evidence)
+            return (
+                raw_answer.strip(),
+                citations,
+                list(base_warnings),
+                {
+                    "mode": "disabled_by_ablation",
+                    "has_valid_citation": bool(citations),
+                    "referenced_indices": [item["index"] for item in citations],
+                },
+                _looks_like_abstention(raw_answer),
+            )
+
         verification = verify_citations(raw_answer, evidence)
         warnings = list(
             dict.fromkeys(
@@ -993,13 +1098,21 @@ class QAService:
             logger.warning("G1 向量检索失败：%s", exc)
             return RetrievalBundle(trace={"mode": "G1_vector_only", "error": str(exc)})
 
-    def _build_retriever(self, db: AsyncSession) -> Any:
+    def _build_retriever(
+        self,
+        db: AsyncSession,
+        *,
+        include_notices: bool = True,
+        apply_version_filter: bool = True,
+    ) -> Any:
         return self.retriever_factory(
             db,
             embedding_client=self.embedding,
             reranker=self.reranker,
             deepseek=self.deepseek,
             bm25=self.bm25,
+            include_notices=include_notices,
+            apply_version_filter=apply_version_filter,
         )
 
     async def _resolve_session(
@@ -1232,6 +1345,79 @@ async def _emit_text_chunks(
         return
     for start in range(0, len(text), chunk_size):
         await hooks.token(text[start : start + chunk_size])
+
+
+def _build_eval_result(
+    *,
+    question: str,
+    mode: str,
+    outcome: PipelineOutcome,
+    started: float,
+) -> EvalQAResult:
+    prompt_tokens = sum(call.prompt_tokens for call in outcome.calls)
+    completion_tokens = sum(call.completion_tokens for call in outcome.calls)
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    warnings = list(dict.fromkeys(warning for warning in outcome.warnings if warning))
+    trace = dict(outcome.trace)
+    trace["warnings"] = warnings
+    trace["degraded"] = outcome.degraded
+    trace["latency_ms"] = latency_ms
+    trace["prompt_tokens"] = prompt_tokens
+    trace["completion_tokens"] = completion_tokens
+    trace["citation_count"] = len(outcome.citations)
+    trace["model_calls"] = [call.model_dump() for call in outcome.calls]
+    trace["fallback_to_g2"] = outcome.fallback_to_g2
+
+    evidence_by_index = {item.index: item for item in outcome.evidence}
+    citations: list[dict[str, Any]] = []
+    for citation in outcome.citations:
+        enriched = dict(citation)
+        evidence = evidence_by_index.get(int(citation.get("index", 0)))
+        if evidence is not None:
+            enriched.update(
+                {
+                    "doc_id": evidence.doc_id,
+                    "notice_id": evidence.notice_id,
+                    "source_type": evidence.source_type,
+                    "clause_number": evidence.clause_number,
+                    "status": evidence.status,
+                    "is_expired": evidence.is_expired,
+                    "source_portal": evidence.source_portal,
+                }
+            )
+        citations.append(enriched)
+
+    return EvalQAResult(
+        question=question,
+        requested_mode=str(trace.get("requested_mode", mode)),
+        execution_mode=str(trace.get("execution_mode", mode)),
+        answer=outcome.answer,
+        citations=citations,
+        retrieved=[
+            {
+                "rank": rank,
+                "doc_id": item.doc_id,
+                "notice_id": item.notice_id,
+                "source_type": item.source_type,
+                "doc_title": item.doc_title,
+                "doc_number": item.doc_number,
+                "clause_number": item.clause_number,
+                "status": item.status,
+                "is_expired": item.is_expired,
+            }
+            for rank, item in enumerate(outcome.evidence, start=1)
+        ],
+        evidence=outcome.evidence,
+        trace=trace,
+        latency_ms=latency_ms,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        has_version_conflict=outcome.has_version_conflict,
+        is_abstained=outcome.is_abstained,
+        degraded=outcome.degraded,
+        warnings=warnings,
+        clarification=outcome.clarification,
+    )
 
 
 def _done_payload(result: QAResult) -> dict[str, Any]:

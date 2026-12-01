@@ -90,6 +90,21 @@ def build_all_citations(evidence: list[Evidence]) -> list[dict[str, Any]]:
     return [item.to_citation() for item in evidence]
 
 
+def build_unverified_citations(
+    answer: str,
+    evidence: list[Evidence],
+) -> list[dict[str, Any]]:
+    """A3 消融：只收集有效编号对应引用，不改写回答、不生成校验警告。"""
+
+    evidence_by_index = {item.index: item for item in evidence}
+    referenced: list[int] = []
+    for match in CITATION_RE.finditer(answer):
+        index = int(match.group(1))
+        if index in evidence_by_index and index not in referenced:
+            referenced.append(index)
+    return [evidence_by_index[index].to_citation() for index in referenced]
+
+
 def append_answer_limitations(
     answer: str,
     *,

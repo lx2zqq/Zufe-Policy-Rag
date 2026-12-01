@@ -14,10 +14,61 @@ services:
       # 仅在数据卷首次初始化时执行，确保 vector 扩展可用
       - ./scripts/initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-zufe_policy}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-zufe_policy}",
+        ]
       interval: 5s
       timeout: 5s
       retries: 10
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+    container_name: zufe-policy-rag-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # 容器内数据库主机名为 db，覆盖 .env 中面向本机开发的 localhost。
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-zufe_policy}
+    volumes:
+      - ./.env:/app/.env:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=5)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: zufe-policy-rag-frontend
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
       start_period: 10s
 
 volumes:

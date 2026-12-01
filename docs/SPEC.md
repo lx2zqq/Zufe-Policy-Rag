@@ -185,7 +185,7 @@ zufe-policy-rag/
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `POST` | `/qa/ask` | 同步问答接口（支持 `mode: G0/G1/G2/G3`，供前端普通请求与 `eval/` 脚本调用） |
+| `POST` | `/qa/ask` | 同步问答接口（支持 `mode: G0/G1/G2/G3` 与可选 `ablation: A1/A2/A3`，供前端普通请求与 `eval/` 脚本调用） |
 | `POST` | `/qa/stream` | **SSE 流式问答接口**，依次推送 `trace`（步骤进度）、`citations`（证据列表）、`token`（正文增量）、`done`（汇总统计）事件 |
 | `GET` | `/qa/sessions` | 获取当前用户的历史会话列表 |
 | `GET` | `/qa/sessions/{session_id}` | 获取单个会话的完整问答记录、引用与 Trace |
@@ -240,6 +240,8 @@ zufe-policy-rag/
 | `A1` | 消融 1 | `G2` 去掉通知检索通道 |
 | `A2` | 消融 2 | `G2` 去掉版本 Pre-filtering |
 | `A3` | 消融 3 | `G3` 去掉后置引用校验 |
+
+> 消融执行约定：`A1/A2` 复用 `G2` 流水线，`A3` 复用 `G3` Agent；`POST /qa/ask` 可选传入 `ablation`，数据库 `qa_records.mode` 仍落基础模式 `G2/G3`，Trace 中记录 `requested_mode=A1/A2/A3` 与 `ablation` 开关。`eval/run_eval.py` 通过服务内部 `QAService.evaluate()` 单轮评测入口调用，不写入会话历史。
 
 ### 10.3 评测指标与统计检验
 

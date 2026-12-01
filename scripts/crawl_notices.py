@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
+from bs4 import BeautifulSoup
+
 from _crawl_common import (
     PROJECT_ROOT,
     CrawlError,
@@ -26,8 +28,6 @@ from _crawl_common import (
     save_raw_file,
     setup_script_logging,
 )
-from bs4 import BeautifulSoup
-
 from app.services.ingestion.parser import parse_document
 
 MANIFEST_PATH = PROJECT_ROOT / "data" / "manifests" / "notices_manifest.json"

@@ -66,12 +66,16 @@ class HybridRetriever:
         reranker: Any,
         deepseek: Any,
         bm25: Any = bm25_index,
+        include_notices: bool = True,
+        apply_version_filter: bool = True,
     ) -> None:
         self.session = session
         self.embedding_client = embedding_client
         self.reranker = reranker
         self.deepseek = deepseek
         self.bm25 = bm25
+        self.include_notices = include_notices
+        self.apply_version_filter = apply_version_filter
 
     async def retrieve(
         self,
@@ -85,7 +89,8 @@ class HybridRetriever:
             "fusion_top_k": FUSION_TOP_K,
             "policy_budget": POLICY_TOKEN_BUDGET,
             "notice_budget": NOTICE_TOKEN_BUDGET,
-            "include_notices": True,
+            "include_notices": self.include_notices,
+            "version_filter_applied": self.apply_version_filter,
         }
         query_embedding = await self._embed_query(question, trace)
 
@@ -94,11 +99,19 @@ class HybridRetriever:
             query_embedding,
             version_context,
         )
-        notice_candidates, notice_trace = await self._retrieve_notices(
-            question,
-            query_embedding,
-            slots=slots,
-        )
+        if self.include_notices:
+            notice_candidates, notice_trace = await self._retrieve_notices(
+                question,
+                query_embedding,
+                slots=slots,
+            )
+        else:
+            notice_candidates = []
+            notice_trace = {
+                "status": "disabled_by_ablation",
+                "include_expired": False,
+                "intent": slots.intent,
+            }
         trace["policy"] = policy_trace
         trace["notices"] = notice_trace
         trace["rerank_fallback"] = bool(
@@ -139,6 +152,7 @@ class HybridRetriever:
             "bm25_top_k": BM25_TOP_K,
             "fusion_top_k": FUSION_TOP_K,
             "policy_budget": POLICY_TOKEN_BUDGET,
+            "version_filter_applied": self.apply_version_filter,
         }
         query_embedding = await self._embed_query(question, trace)
         candidates, policy_trace = await self._retrieve_policy(
@@ -171,6 +185,9 @@ class HybridRetriever:
             "channel": "notices_only",
             "include_expired": include_expired,
         }
+        if not self.include_notices:
+            trace["status"] = "disabled_by_ablation"
+            return RetrievalBundle(trace=trace)
         query_embedding = await self._embed_query(question, trace)
         candidates, notice_trace = await self._retrieve_notices(
             question,
@@ -259,23 +276,26 @@ class HybridRetriever:
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         trace: dict[str, Any] = {
             "valid_doc_ids": version_context.valid_doc_ids,
+            "version_filter_applied": self.apply_version_filter,
             "vector_status": "skipped",
             "bm25_status": "skipped",
         }
-        valid_ids = version_context.valid_doc_ids
-        if not valid_ids:
+        valid_ids: set[int] | None = (
+            set(version_context.valid_doc_ids) if self.apply_version_filter else None
+        )
+        if valid_ids is not None and not valid_ids:
             trace["reason"] = "no_valid_documents"
             return [], trace
 
         vector_task = self._vector_policy_candidates(
             query_embedding,
-            valid_doc_ids=set(valid_ids),
+            valid_doc_ids=valid_ids,
             limit=VECTOR_TOP_K,
         )
         bm25_task = asyncio.to_thread(
             self.bm25.search_policy,
             question,
-            valid_doc_ids=set(valid_ids),
+            valid_doc_ids=valid_ids,
             top_k=BM25_TOP_K,
         )
         vector_result, bm25_result = await _gather_scored_calls(

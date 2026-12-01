@@ -2,7 +2,36 @@
 
 基于检索增强生成（RAG）的学生政策问答系统。项目采用规格驱动开发（SDD），以 [`docs/SPEC.md`](docs/SPEC.md) 为单一事实来源，面向政策知识库与时效通知双通道场景，提供版本感知检索、原文引用溯源与 Agent 多步问答能力。
 
-> 当前进度：**Phase 5 已完成**。Phase 1–4 的后端能力已全部接入 Vue 3 前端：G0–G3 流式问答、Agent 轨迹面板、可点击引用徽标与原文溯源、会话回放、政策条款级 Diff、流程清单、通知快照与管理后台；SSE 消费器、开发代理与浏览器端到端联调已通过。
+> 当前进度：**Phase 6 已完成**。在 Phase 1–5 的双通道检索、G0–G3 问答、Agent 与 Vue 3 全量交互基础上，交付 G0–G3 + A1/A2/A3 消融评测管线、54 题真实种子评测集、McNemar/Bootstrap 统计输出、人工复核 kappa 工具与 Docker Compose 全栈一键部署。
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    U[学生 / 管理员] --> FE[Vue 3 SPA<br/>Chat / 政策 Diff / 流程 / 通知 / 管理台]
+    FE -->|REST + SSE| API[FastAPI /api/v1]
+    API --> QA[QAService<br/>G0–G3 + A1/A2/A3]
+    QA --> VR[版本解析与 Pre-filtering]
+    QA --> RET[BM25 + pgvector 混合召回<br/>RRF → Rerank → MMR]
+    QA --> AG[G3 Planner–Executor<br/>6 个正交工具 / 4 步上限]
+    QA --> GR[后置引用校验<br/>Citation Grounding]
+    QA --> LLM[DeepSeek / 智谱 Embedding<br/>bge-reranker-v2-m3]
+    RET --> DB[(PostgreSQL 16 + pgvector)]
+    API --> DB
+    CRAWL[白名单采集脚本] --> DB
+    EVAL[eval/run_eval.py<br/>G0–G3 + 消融] --> QA
+    EVAL --> REPORT[summary_table.md<br/>stats_tests.json<br/>human_review_sample.csv]
+    NGINX[Nginx / Docker Compose] --> FE
+    NGINX -->|/api/ 反代，SSE 不缓冲| API
+```
+
+### 核心工程亮点
+
+- **双通道知识库**：正式政策条款 + 时效通知/办事指南/校历快照，回答中区分来源类型与抓取时间。
+- **版本感知检索**：先解析适用年级、学生类别与版本意图，再做 Pre-filtering、混合召回、RRF、重排与 MMR；废止链进入提示词。
+- **可溯源引用**：回答中的 `[n]` 可点击定位原文条款；后置校验拦截越界编号、缺失引用与过期信息。
+- **自研 Agent**：Planner 严格 JSON、Pydantic Schema 校验、6 个工具、单次追问、失败自动回退 G2。
+- **工程化交付**：SSE 逐字输出、降级容错、断点续跑评测、消融开关、纯标准库统计检验、Docker 全栈编排。
 
 ## 技术栈
 
@@ -13,7 +42,8 @@
 | 数据库 | PostgreSQL 16 + pgvector |
 | 文档解析 | BeautifulSoup + lxml / pypdf / python-docx |
 | 前端 | Vue 3 + TypeScript + Vite + Pinia + Vue Router + Element Plus |
-| 容器 | Docker Compose（当前编排 PostgreSQL/pgvector） |
+| 容器 | Docker Compose（PostgreSQL/pgvector + Backend + Nginx Frontend） |
+| 评测 | Python 标准库 + jieba/rank-bm25（服务内），无 numpy/scipy 依赖 |
 
 ## 目录结构
 
@@ -39,10 +69,13 @@ zufe-policy-rag/
 │   │   ├── cli.py                # 管理员初始化、ingest 与 embed 命令
 │   │   └── main.py               # FastAPI 入口
 │   ├── alembic/                  # 初始迁移与异步迁移环境
-│   ├── tests/                    # Phase 1–4 离线回归与 API 测试
+│   ├── tests/                    # Phase 1–6 离线回归、API 与评测测试
 │   │   └── fixtures/ingestion/   # 本地 HTML/TXT 政策与错误页夹具
+│   ├── Dockerfile                # Backend 镜像（迁移 + Uvicorn + 健康检查）
 │   └── pyproject.toml
 ├── frontend/
+│   ├── Dockerfile                # Node 20 构建 + Nginx Alpine 托管
+│   ├── nginx.conf                # SPA History 回退与 SSE 反代
 │   ├── src/
 │   │   ├── api/                  # axios 封装、SSE 消费器、严格 TS 类型与全部 24 个端点
 │   │   ├── components/           # Trace 面板、引用卡片、富文本回答、会话栏与管理子页
@@ -59,9 +92,15 @@ zufe-policy-rag/
 │   ├── crawl_notices.py          # 通知、办事指南与校历快照采集
 │   ├── ingest_corpus.py          # 核验清单批量入库脚本
 │   └── _crawl_common.py          # 请求限速、白名单、断点与清单工具
-├── eval/dataset/                 # 评测集目录（后续阶段）
+├── eval/
+│   ├── dataset/                  # dev_seed.jsonl / test_seed.jsonl（54 题）
+│   ├── metrics.py                # Recall/MRR/引用/时效/Agent + McNemar/Bootstrap/kappa
+│   ├── validate_dataset.py       # JSONL Schema、题型分布与数据库一致性质检
+│   ├── run_eval.py               # 一键评测、断点续跑、dry-run 与报告产物
+│   └── calc_kappa.py             # 人工复核 Cohen's kappa 报告
 ├── data/                         # 原始文件、核验清单与日志（不提交 Git）
-├── docker-compose.yml
+├── docker-compose.yml            # db + backend + frontend 全栈编排
+├── ruff.toml                     # 仓库根统一 Ruff 规则
 ├── .env.example
 └── README.md
 ```
@@ -189,6 +228,46 @@ npm run dev
 访问 <http://localhost:5173>。开发服务器会将 `/api` 代理到 `http://127.0.0.1:8000`。
 
 如需前后端分离部署，可复制 `frontend/.env.example` 为 `frontend/.env`，填写完整的 `VITE_API_BASE_URL`（例如 `https://api.example.edu.cn/api/v1`）。
+
+## Docker Compose 全栈一键启动
+
+前置条件：安装 Docker Desktop，根目录已存在按 `.env.example` 填好的 `.env`。
+
+```bash
+# 校验编排语法
+docker compose config
+
+# 构建并启动 db + backend + frontend
+docker compose up --build -d
+
+# 查看健康状态
+docker compose ps
+```
+
+访问入口：
+
+| 服务 | 地址 | 说明 |
+| :--- | :--- | :--- |
+| 前端 | <http://localhost:8080> | Nginx 托管 Vue 静态产物，History 路由回退 `index.html` |
+| 后端 API | <http://localhost:8000/docs> | FastAPI OpenAPI 文档 |
+| 健康检查 | <http://localhost:8000/api/v1/health> | 数据库、pgvector、BM25 状态 |
+| PostgreSQL | `localhost:5432` | `pgvector/pgvector:pg16` |
+
+编排要点：
+
+- `backend` 容器启动时先执行 `alembic upgrade head`，再启动 Uvicorn；`DATABASE_URL` 自动指向容器内 `db:5432`。
+- `frontend/nginx.conf` 将 `/api/` 反代至 `http://backend:8000/api/`，并显式设置 `proxy_buffering off; proxy_cache off; proxy_http_version 1.1; proxy_set_header Connection ""; proxy_read_timeout 300s;`，保证 SSE 在容器部署下仍逐字输出。
+- `backend` 依赖 `db` 健康，`frontend` 依赖 `backend /api/v1/health` 健康；三个服务均配置健康检查。
+- 首次启动空数据卷后，仍需按 Phase 2–3 执行采集、入库、向量化与管理员初始化。
+
+常用运维命令：
+
+```bash
+docker compose logs -f backend
+docker compose restart backend
+docker compose down            # 保留 pgdata 数据卷
+docker compose down -v         # 连同数据卷一起删除（谨慎）
+```
 
 ## Phase 2：采集、解析与入库
 
@@ -482,6 +561,152 @@ npm run dev
 11. 管理员打开“管理后台”，确认九项健康指标、BM25 同步状态与刷新时间；各 Tab 可加载文档、版本关系、通知与反馈列表。
 12. 窄屏或手机尺寸下确认问答页出现“会话/证据”抽屉入口，核心页面无横向溢出。
 
+## Phase 6：G0–G3、消融实验与评测交付
+
+### 1. 评测数据集
+
+`eval/dataset/` 提供两套可直接端到端运行的 JSONL 种子集：
+
+| 文件 | 题量 | 用途 |
+| :--- | ---: | :--- |
+| `dev_seed.jsonl` | 24 | 调试与提示词迭代 |
+| `test_seed.jsonl` | 30 | 固定测试与论文主表 |
+
+两集合计 54 题，六类题型各 9 题：事实题、条件题、流程题、版本冲突题、时效通知题、不可回答题。题目均基于当前数据库真实政策、2020/2025 勤工助学废止链、通知/指南/校历快照构建。
+
+每题必填字段：
+
+```json
+{
+  "id": "test_001",
+  "question": "文华奖学金的评选名额和奖励金额分别是多少？",
+  "category": "事实题",
+  "user_slots": {"grade": null, "student_type": "本科生"},
+  "gold_answer": "文华奖学金评选名额10人，奖励金额为1万元/人。",
+  "gold_doc_ids": [2],
+  "gold_clauses": ["第九条"],
+  "expected_source_type": "正式政策",
+  "is_answerable": true
+}
+```
+
+可选扩展字段：`gold_notice_ids`、`gold_keywords`（`|` 分隔同义备选，全部组命中记正确）、`tags`、`forbidden_doc_ids`、`expected_tools`、`expected_tool_args`。
+
+质检命令：
+
+```bash
+# 激活后端虚拟环境后执行，自动读取 .env 的 DATABASE_URL
+python eval/validate_dataset.py
+
+# 纯离线只查 Schema / 唯一性 / 题型分布
+python eval/validate_dataset.py --skip-db
+```
+
+校验内容：JSONL 可解析、必填字段类型、ID 唯一、题型均衡、可回答/不可回答逻辑、`gold_doc_ids`/`gold_notice_ids`/`gold_clauses` 与 PostgreSQL 实际数据一致。数据库不可用时自动降级为 Schema 质检并给出警告。
+
+### 2. 消融开关与 API
+
+三组消融严格对应 SPEC 10.2：
+
+| 编号 | 基础流水线 | 关闭能力 | Trace 标记 |
+| :--- | :--- | :--- | :--- |
+| `A1` | `G2` | 通知检索通道 | `ablation.disable_notices=true` |
+| `A2` | `G2` | 版本 Pre-filtering | `ablation.disable_version_filter=true` |
+| `A3` | `G3` | 后置引用校验 | `ablation.disable_citation_verify=true` |
+
+`POST /api/v1/qa/ask` 新增可选字段 `ablation`，原有 `mode`、响应结构与 24 个端点默认行为不变：
+
+```bash
+curl -s -X POST http://localhost:8000/api/v1/qa/ask \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <access_token>" \
+  -d '{"question":"2025版勤工助学管理办法规定临时岗位提前几天申报？","ablation":"A1"}'
+```
+
+数据库落库仍使用基础模式 `G2/G3`，评测 Trace 记录 `requested_mode=A1/A2/A3`。
+
+### 3. 一键评测
+
+真实评测（调用数据库 + DeepSeek/智谱/BGE）：
+
+```bash
+# 先激活后端虚拟环境，确保 .env 中模型密钥可用
+python eval/run_eval.py \
+  --dataset eval/dataset/test_seed.jsonl \
+  --modes G0,G1,G2,G3,A1,A2,A3 \
+  --out eval/results/main \
+  --resume
+```
+
+建议先用小样本控制成本：
+
+```bash
+python eval/run_eval.py \
+  --dataset eval/dataset/test_seed.jsonl \
+  --modes G0,G1,G2,G3,A1,A2,A3 \
+  --limit 6 \
+  --out eval/results/smoke \
+  --resume
+```
+
+离线管线冒烟（不联网、不查库，产物明确标注 DRY-RUN 模拟数据）：
+
+```bash
+python eval/run_eval.py \
+  --dataset eval/dataset/test_seed.jsonl \
+  --modes G0,G1,G2,G3,A1,A2,A3 \
+  --limit 6 \
+  --dry-run \
+  --out eval/results/smoke_dry_run
+```
+
+常用参数：
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--limit N` | 每个模式只跑前 N 题（题型已交错排列，6 题覆盖 6 类） |
+| `--resume` | 按 `(id, mode)` 跳过已完成题目，自动修复断网产生的半行 JSONL |
+| `--judge rule/llm/none` | 规则评分、LLM-as-a-Judge 或仅规则报告 |
+| `--bootstrap-samples` | Bootstrap 重采样次数，默认 1000 |
+| `--review-ratio` | 人工复核抽样比例，默认 40% |
+| `--sleep` | 真实调用每题间隔秒数，避免限流 |
+
+每次运行产出：
+
+1. `summary_table.md`：G0–G3 + A1/A2/A3 指标总表、分类正确率与 McNemar 显著性表；
+2. `stats_tests.json`：完整指标、McNemar 检验与 Recall/MRR Bootstrap 95% 置信区间；
+3. `human_review_sample.csv`：按模式与题型分层抽取 40% 样本，供人工回填 `human_label`；
+4. `predictions.jsonl`：逐题预测缓存，用于断点续跑与复现。
+
+指标覆盖 SPEC 10.3：
+
+- 检索：`Recall@3/5/10`、`MRR@3/5/10`、证据覆盖率、多证据覆盖率；
+- 回答与引用：完全/部分/错误（规则 + 可选 LLM Judge）、引用准确率、引用覆盖率；
+- 版本与时效：旧版误用率、版本冲突处理正确率、旧版状态正确率、当年通知命中率、来源类型准确率、过期信息误用率、拒答/误答/误拒答率；
+- Agent 与效率：工具选择/参数准确率（数据集提供 gold 时）、冗余调用率、平均/P95 时延、平均 Token；
+- 显著性：配对 McNemar 精确检验、Bootstrap 95% CI。
+
+### 4. 人工复核与 Cohen's kappa
+
+1. 打开 `human_review_sample.csv`，在 `human_label` 列填写 `correct` / `partial` / `wrong`（也兼容 `1/0`、`正确/错误`）；
+2. 需要时在 `reviewer_notes` 写复核说明；
+3. 计算一致性：
+
+```bash
+python eval/calc_kappa.py eval/results/main/human_review_sample.csv
+```
+
+输出观察一致率、期望一致率、Cohen's kappa、混淆矩阵与 Landis–Koch 解释，并生成 `kappa_report.json`。
+
+### 5. 评测集扩充 SOP
+
+1. 从数据库检索并阅读目标政策/通知原文，确认条款真实存在；
+2. 在 `dev_seed.jsonl` / `test_seed.jsonl` 追加一行 JSON，必填字段与上例一致；
+3. 版本冲突题填写 `forbidden_doc_ids`，通知题填写 `gold_notice_ids`，条件题尽量提供 `gold_keywords`；
+4. 运行 `python eval/validate_dataset.py`，确保 0 错误；
+5. 先 `--limit` 小样本回归，再全量运行；
+6. 扩充至 200–240 题时保持六类题型与版本/通知题各 30–40 题的比例。
+
 ## 数据库 Schema
 
 Phase 1 已按 SPEC 第 5 节建立 9 张表：
@@ -498,7 +723,7 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 
 `policy_chunks.embedding` 与 `notice_snapshots.embedding` 使用 `VECTOR(1024)`，并建立 HNSW 余弦距离索引；其他业务索引、唯一约束与外键均由 Alembic 初始迁移创建。
 
-## API（Phase 1–5）
+## API（Phase 1–6）
 
 所有接口统一前缀 `/api/v1`，错误响应格式为：
 
@@ -516,8 +741,8 @@ Phase 1 已按 SPEC 第 5 节建立 9 张表：
 | `POST` | `/auth/register` | 学生注册并返回 JWT |
 | `POST` | `/auth/login` | 学生或管理员登录并返回 JWT |
 | `GET` | `/auth/me` | 读取当前登录用户信息 |
-| `POST` | `/qa/ask` | G0–G3 同步问答，返回答案、引用、版本冲突、拒答标记、耗时、Token 与 Trace |
-| `POST` | `/qa/stream` | G0–G3 SSE 流式问答 |
+| `POST` | `/qa/ask` | G0–G3 同步问答（可选 `ablation: A1/A2/A3`），返回答案、引用、版本冲突、拒答标记、耗时、Token 与 Trace |
+| `POST` | `/qa/stream` | G0–G3 SSE 流式问答（同样支持可选 `ablation`） |
 | `GET` | `/qa/sessions` | 当前用户历史会话列表 |
 | `GET` | `/qa/sessions/{session_id}` | 会话详情与全部问答记录 |
 | `DELETE` | `/qa/sessions/{session_id}` | 删除会话及其记录 |
@@ -549,15 +774,20 @@ Authorization: Bearer <access_token>
 
 在仓库根目录执行。
 
-后端（PowerShell）：
+后端与评测（PowerShell）：
 
 ```powershell
 .\backend\.venv\Scripts\Activate.ps1
-ruff check backend
+ruff check backend scripts eval
 pytest backend/tests
+python eval/validate_dataset.py
+python eval/run_eval.py `
+  --dataset eval/dataset/test_seed.jsonl `
+  --modes G0,G1,G2,G3,A1,A2,A3 `
+  --limit 6 --dry-run --out eval/results/smoke_dry_run
 ```
 
-macOS / Linux 将第一行替换为 `source backend/.venv/bin/activate`。
+macOS / Linux 将激活命令替换为 `source backend/.venv/bin/activate`，续行符改为 `\`。
 
 前端：
 
@@ -567,6 +797,15 @@ npm run type-check
 npm run build
 ```
 
+容器编排：
+
+```bash
+docker compose config
+docker compose build
+docker compose up --build -d
+docker compose ps
+```
+
 ## 分阶段边界
 
 - **Phase 1**：骨架、数据库迁移、健康检查、基础认证、前端导航与占位页。
@@ -574,7 +813,7 @@ npm run build
 - **Phase 3**：外部模型封装、版本感知混合检索、重排、引用校验与 G0–G2 链路。
 - **Phase 4**：Planner–Executor Agent、6 个工具、SSE 流式接口、完整学生端/管理端 REST API。
 - **Phase 5**：流式问答、Trace 面板、原文高亮、版本 Diff、流程与通知页面、管理后台联调（已完成）。
-- **Phase 6**：评测集与评测管线、全栈 Docker Compose、README 与实验材料整理。
+- **Phase 6**：54 题种子评测集、G0–G3 + A1/A2/A3 评测管线、McNemar/Bootstrap/kappa、全栈 Docker Compose 与交付文档（已完成）。
 
 ## 安全与使用边界
 

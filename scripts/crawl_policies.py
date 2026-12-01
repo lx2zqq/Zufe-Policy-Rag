@@ -30,7 +30,6 @@ from _crawl_common import (
     save_raw_file,
     setup_script_logging,
 )
-
 from app.services.ingestion.manifest_io import write_manifest_csv
 from app.services.ingestion.metadata_extractor import extract_metadata
 from app.services.ingestion.parser import parse_document

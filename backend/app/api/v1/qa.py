@@ -70,6 +70,7 @@ async def ask(
         student_type=payload.student_type or current_user.student_type,
         user_id=current_user.id,
         clarification_asked=payload.clarification_asked,
+        ablation=payload.ablation,
     )
     return _to_ask_response(payload, result)
 
@@ -108,6 +109,7 @@ async def stream(
                 student_type=payload.student_type or current_user.student_type,
                 user_id=current_user.id,
                 clarification_asked=payload.clarification_asked,
+                ablation=payload.ablation,
             ):
                 data = json.dumps(event.data, ensure_ascii=False, separators=(",", ":"))
                 yield f"event: {event.event}\ndata: {data}\n\n"
