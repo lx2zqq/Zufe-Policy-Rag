@@ -223,6 +223,9 @@ async function submitUpload(): Promise<void> {
         ? `，已自动向量化 ${embeddedChunks} 条条款`
         : '，未自动向量化，请点击“重建索引”'
     ElMessage.success(`${action}${vectorNote}`)
+    // 上传成功后清空文件选择，避免重复提交同一文件；列表回到第 1 页展示新文档。
+    clearSelectedFile()
+    listResult.value.page = 1
     emit('changed')
     await loadPolicies()
   } catch (error) {
@@ -249,6 +252,9 @@ function resetUploadForm(): void {
 }
 
 async function removePolicy(policy: PolicyListItem): Promise<void> {
+  if (deletingId.value !== null) {
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `删除《${policy.title}》后，其全部条款、版本关系与检索索引将一并清理，且不可恢复。`,
@@ -266,6 +272,9 @@ async function removePolicy(policy: PolicyListItem): Promise<void> {
   try {
     await deletePolicy(policy.id)
     ElMessage.success('政策已删除')
+    if (uploadResult.value?.document.id === policy.id) {
+      uploadResult.value = null
+    }
     if (listResult.value.items.length === 1 && listResult.value.page > 1) {
       listResult.value.page -= 1
     }
@@ -676,6 +685,7 @@ async function saveEdit(): Promise<void> {
               type="danger"
               plain
               :loading="deletingId === policy.id"
+              :disabled="deletingId !== null"
               @click="removePolicy(policy)"
             >
               删除
@@ -1105,7 +1115,7 @@ async function saveEdit(): Promise<void> {
   display: block;
   margin-top: 3px;
   color: var(--ink-faint);
-  font-size: 7px;
+  font-size: 12px;
 }
 
 .list-toolbar {

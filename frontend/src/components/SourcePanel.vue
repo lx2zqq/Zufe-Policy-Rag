@@ -6,6 +6,7 @@ import type { Citation } from '@/api/qa'
 import {
   citationSourceClass,
   formatDateTime,
+  safeExternalUrl,
   statusLabel,
   statusToneClass,
 } from '@/utils/display'
@@ -128,9 +129,9 @@ onBeforeUnmount(() => {
       <p class="source-excerpt">{{ citation.excerpt }}</p>
 
       <a
-        v-if="citation.source_url"
+        v-if="safeExternalUrl(citation.source_url)"
         class="source-link"
-        :href="citation.source_url"
+        :href="safeExternalUrl(citation.source_url) ?? undefined"
         target="_blank"
         rel="noopener noreferrer"
         @click.stop

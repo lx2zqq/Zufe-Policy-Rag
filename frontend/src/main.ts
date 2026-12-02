@@ -7,6 +7,7 @@ import {
   ElDropdownItem,
   ElDropdownMenu,
   ElInput,
+  ElMessage,
   ElOption,
   ElPopover,
   ElSelect,
@@ -19,6 +20,7 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
 import { useAuthStore } from './stores/auth'
+import { useChatStore } from './stores/chat'
 import './styles/index.css'
 
 const app = createApp(App)
@@ -40,16 +42,29 @@ app.use(ElPopover)
 app.use(ElSelect)
 app.use(ElTooltip)
 
-// JWT 失效时由 axios/SSE 广播事件：统一清理登录态，仅受保护页面跳转登录。
+// JWT 失效时由 axios/SSE 广播事件：并发 401 只处理一次，统一清理登录态与对话状态。
+let unauthorizedHandling = false
 window.addEventListener('auth:unauthorized', () => {
   const auth = useAuthStore(pinia)
-  auth.logout()
-  const current = router.currentRoute.value
-  if (current.meta.requiresAuth && current.name !== 'login') {
-    void router.push({
-      name: 'login',
-      query: { redirect: current.fullPath },
-    })
+  if (!auth.isAuthenticated || unauthorizedHandling) {
+    return
+  }
+  unauthorizedHandling = true
+  try {
+    useChatStore(pinia).reset()
+    auth.logout()
+    const current = router.currentRoute.value
+    if (current.meta.requiresAuth && current.name !== 'login') {
+      ElMessage.warning('登录已过期，请重新登录')
+      void router.push({
+        name: 'login',
+        query: { redirect: current.fullPath },
+      })
+    } else {
+      ElMessage.warning('登录已过期，已切换为访客模式')
+    }
+  } finally {
+    unauthorizedHandling = false
   }
 })
 

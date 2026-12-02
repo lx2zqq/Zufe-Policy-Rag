@@ -7,6 +7,7 @@ import { fetchHealth } from '@/api/health'
 import type { HealthResponse } from '@/api/types'
 import BrandMark from '@/components/BrandMark.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useChatStore } from '@/stores/chat'
 
 interface NavItem {
   path: string
@@ -19,6 +20,7 @@ type HealthViewState = 'checking' | 'ok' | 'degraded' | 'offline'
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const chat = useChatStore()
 
 const navItems: NavItem[] = [
   { path: '/chat', title: '问答' },
@@ -64,6 +66,7 @@ async function refreshHealth(): Promise<void> {
 }
 
 function handleLogout(): void {
+  chat.reset()
   auth.logout()
   ElMessage.success('已退出登录')
   void router.push({ name: 'login' })
@@ -113,7 +116,7 @@ onBeforeUnmount(() => {
       </nav>
 
       <div class="nav-right">
-        <el-tooltip placement="bottom" :show-after="150">
+        <el-tooltip placement="bottom" effect="light" :show-after="150">
           <template #content>
             <div class="health-tooltip">
               <strong>{{ healthTitle }}</strong>

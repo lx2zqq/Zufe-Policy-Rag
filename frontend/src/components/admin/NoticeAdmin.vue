@@ -178,7 +178,8 @@ function buildPatch(): NoticeUpdateRequest {
   if (editForm.publish_date !== (target.publish_date ?? '')) {
     patch.publish_date = editForm.publish_date || null
   }
-  if ((content || null) !== target.content) {
+  // 与后端一致按 trim 后比较，避免只改标题/日期时误判正文变更并清空向量。
+  if ((content || null) !== (target.content?.trim() || null)) {
     patch.content = content || null
   }
   if (!arraysEqual(attachments, target.attachment_links)) {

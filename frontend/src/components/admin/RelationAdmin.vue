@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 import { createPolicyRelation } from '@/api/admin'
 import type { PolicyRelationResponse } from '@/api/admin'
 import { listPolicies } from '@/api/policies'
-import type { PolicyListItem, RelationType } from '@/api/policies'
-import { RELATION_TYPE_LABELS, errorMessage } from '@/utils/display'
+import type { PolicyListItem, PolicyStatus, RelationType } from '@/api/policies'
+import {
+  POLICY_STATUS_LABELS,
+  RELATION_TYPE_LABELS,
+  errorMessage,
+} from '@/utils/display'
 
 const emit = defineEmits<{
   changed: []
@@ -24,10 +28,16 @@ const relationOptions: RelationOption[] = [
   { value: 'supersedes', label: RELATION_TYPE_LABELS.supersedes, hint: '新版替代旧版，人工确认效力状态' },
 ]
 
-const policyOptions = ref<PolicyListItem[]>([])
-const optionsLoading = ref(false)
+const newPolicyOptions = ref<PolicyListItem[]>([])
+const oldPolicyOptions = ref<PolicyListItem[]>([])
+const newOptionsLoading = ref(false)
+const oldOptionsLoading = ref(false)
 const loadError = ref('')
 const policyCache = reactive<Record<number, PolicyListItem>>({})
+let newSearchTimer: number | undefined
+let oldSearchTimer: number | undefined
+let newSearchSeq = 0
+let oldSearchSeq = 0
 
 const form = reactive<{
   new_doc_id: number | null
@@ -46,33 +56,106 @@ const submitError = ref('')
 const result = ref<PolicyRelationResponse | null>(null)
 
 const newOptions = computed(() =>
-  withSelectedPolicy(policyOptions.value, form.new_doc_id),
+  withSelectedPolicy(newPolicyOptions.value, form.new_doc_id),
 )
 const oldOptions = computed(() =>
-  withSelectedPolicy(policyOptions.value, form.old_doc_id),
+  withSelectedPolicy(oldPolicyOptions.value, form.old_doc_id),
 )
 
 onMounted(() => {
-  void searchPolicies('')
+  void searchNewPolicies('')
+  void searchOldPolicies('')
 })
 
-async function searchPolicies(keyword: string): Promise<void> {
-  optionsLoading.value = true
+onBeforeUnmount(() => {
+  if (newSearchTimer !== undefined) {
+    window.clearTimeout(newSearchTimer)
+  }
+  if (oldSearchTimer !== undefined) {
+    window.clearTimeout(oldSearchTimer)
+  }
+})
+
+function scheduleNewSearch(keyword: string): void {
+  if (newSearchTimer !== undefined) {
+    window.clearTimeout(newSearchTimer)
+  }
+  newSearchTimer = window.setTimeout(() => {
+    newSearchTimer = undefined
+    void searchNewPolicies(keyword)
+  }, 250)
+}
+
+function scheduleOldSearch(keyword: string): void {
+  if (oldSearchTimer !== undefined) {
+    window.clearTimeout(oldSearchTimer)
+  }
+  oldSearchTimer = window.setTimeout(() => {
+    oldSearchTimer = undefined
+    void searchOldPolicies(keyword)
+  }, 250)
+}
+
+async function searchNewPolicies(keyword: string): Promise<void> {
+  const seq = ++newSearchSeq
+  newOptionsLoading.value = true
   loadError.value = ''
   try {
     const response = await listPolicies({
       keyword: keyword.trim() || undefined,
       page_size: 50,
     })
-    policyOptions.value = response.items
-    for (const policy of response.items) {
-      policyCache[policy.id] = policy
+    if (seq !== newSearchSeq) {
+      return
     }
+    newPolicyOptions.value = response.items
+    rememberPolicies(response.items)
   } catch (error) {
+    if (seq !== newSearchSeq) {
+      return
+    }
     loadError.value = errorMessage(error, '政策列表加载失败')
   } finally {
-    optionsLoading.value = false
+    if (seq === newSearchSeq) {
+      newOptionsLoading.value = false
+    }
   }
+}
+
+async function searchOldPolicies(keyword: string): Promise<void> {
+  const seq = ++oldSearchSeq
+  oldOptionsLoading.value = true
+  loadError.value = ''
+  try {
+    const response = await listPolicies({
+      keyword: keyword.trim() || undefined,
+      page_size: 50,
+    })
+    if (seq !== oldSearchSeq) {
+      return
+    }
+    oldPolicyOptions.value = response.items
+    rememberPolicies(response.items)
+  } catch (error) {
+    if (seq !== oldSearchSeq) {
+      return
+    }
+    loadError.value = errorMessage(error, '政策列表加载失败')
+  } finally {
+    if (seq === oldSearchSeq) {
+      oldOptionsLoading.value = false
+    }
+  }
+}
+
+function rememberPolicies(policies: PolicyListItem[]): void {
+  for (const policy of policies) {
+    policyCache[policy.id] = policy
+  }
+}
+
+function policyStatusLabel(status: string): string {
+  return POLICY_STATUS_LABELS[status as PolicyStatus] ?? status
 }
 
 function withSelectedPolicy(
@@ -168,8 +251,8 @@ async function submit(): Promise<void> {
               remote
               reserve-keyword
               clearable
-              :remote-method="searchPolicies"
-              :loading="optionsLoading"
+              :remote-method="scheduleNewSearch"
+              :loading="newOptionsLoading"
               placeholder="搜索并选择新版政策"
             >
               <el-option
@@ -193,8 +276,8 @@ async function submit(): Promise<void> {
               remote
               reserve-keyword
               clearable
-              :remote-method="searchPolicies"
-              :loading="optionsLoading"
+              :remote-method="scheduleOldSearch"
+              :loading="oldOptionsLoading"
               placeholder="搜索并选择旧版政策"
             >
               <el-option
@@ -233,18 +316,18 @@ async function submit(): Promise<void> {
             <strong>{{ result.message }}</strong>
           </div>
           <div class="result-track">
-            <div class="result-node">
-              <span>旧版 · {{ result.old_status }}</span>
-              <strong>{{ result.relation.old_title }}</strong>
-              <small>{{ result.relation.old_doc_number ?? '未标注文号' }}</small>
+            <div class="result-node is-new">
+              <span>新版 · {{ policyStatusLabel(result.new_status) }}</span>
+              <strong>{{ result.relation.new_title }}</strong>
+              <small>{{ result.relation.new_doc_number ?? '未标注文号' }}</small>
             </div>
             <div class="result-arrow">
               {{ RELATION_TYPE_LABELS[result.relation.relation_type] }} →
             </div>
-            <div class="result-node is-new">
-              <span>新版 · {{ result.new_status }}</span>
-              <strong>{{ result.relation.new_title }}</strong>
-              <small>{{ result.relation.new_doc_number ?? '未标注文号' }}</small>
+            <div class="result-node">
+              <span>旧版 · {{ policyStatusLabel(result.old_status) }}</span>
+              <strong>{{ result.relation.old_title }}</strong>
+              <small>{{ result.relation.old_doc_number ?? '未标注文号' }}</small>
             </div>
           </div>
           <p v-if="result.relation.evidence_clause" class="result-evidence">

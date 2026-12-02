@@ -22,18 +22,20 @@ export class ApiRequestError extends Error {
   }
 }
 
+// 不写死 Content-Type：普通对象由 axios 自动设置 application/json，
+// FormData 则交由浏览器生成带 boundary 的 multipart/form-data。
 const http = axios.create({
   baseURL,
   timeout: 20_000,
-  headers: {
-    'Content-Type': 'application/json',
-  },
 })
 
 http.interceptors.request.use((config) => {
   const token = readToken()
   if (token) {
     config.headers.set('Authorization', `Bearer ${token}`)
+  }
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+    config.headers.delete('Content-Type')
   }
   return config
 })

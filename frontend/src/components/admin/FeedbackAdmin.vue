@@ -129,10 +129,11 @@ async function submitUpdate(
       statusFilter.value &&
       response.feedback.admin_status !== statusFilter.value
     ) {
-      result.value.items = result.value.items.filter(
-        (feedback) => feedback.id !== response.feedback.id,
-      )
-      result.value.total = Math.max(0, result.value.total - 1)
+      // 记录已被移出当前筛选：末页只剩这一条时回退一页，再重新拉列表同步总数。
+      if (result.value.items.length === 1 && result.value.page > 1) {
+        result.value.page -= 1
+      }
+      await loadFeedbacks()
     }
     ElMessage.success(response.message)
     emit('changed')

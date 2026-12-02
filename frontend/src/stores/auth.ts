@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 import { fetchMeApi, loginApi, registerApi } from '@/api/auth'
 import { clearToken, readToken, saveToken } from '@/api/token'
 import type { AuthResponse, LoginPayload, RegisterPayload, User } from '@/api/types'
+import { useChatStore } from '@/stores/chat'
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(readToken())
@@ -24,6 +25,8 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const session = await loginApi(payload)
       applySession(session)
+      // 切换账号后丢弃上一账号的会话与消息，避免串对话。
+      useChatStore().reset()
       return session.user
     } finally {
       loading.value = false
@@ -35,6 +38,8 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const session = await registerApi(payload)
       applySession(session)
+      // 新注册账号同样清空游客/旧账号遗留的对话状态。
+      useChatStore().reset()
       return session.user
     } finally {
       loading.value = false
@@ -51,6 +56,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = null
     user.value = null
     clearToken()
+    useChatStore().reset()
   }
 
   return {

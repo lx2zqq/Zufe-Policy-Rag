@@ -16,6 +16,8 @@ interface PostSSEOptions {
  * 以 POST + ReadableStream 消费 SSE。
  * 原生 EventSource 不支持自定义请求头与 POST，因此问答流统一走 fetch。
  */
+const STREAM_IDLE_TIMEOUT_MS = 60_000
+
 export async function postSSE(
   path: string,
   payload: unknown,
@@ -67,26 +69,68 @@ export async function postSSE(
   const dispatch = (block: string): void => {
     const message = parseEventBlock(block)
     if (message) {
+      // 回调在读取循环的 try/catch 之外执行，避免业务回调异常被吞成网络错误。
       options.onEvent(message)
+    }
+  }
+
+  const drainBuffer = (): void => {
+    let boundary = buffer.indexOf('\n\n')
+    while (boundary !== -1) {
+      const block = buffer.slice(0, boundary)
+      buffer = buffer.slice(boundary + 2)
+      dispatch(block)
+      boundary = buffer.indexOf('\n\n')
+    }
+  }
+
+  // 单次读取的空闲超时保护：后端长时间无任何事件时主动取消流，避免页面永久 pending。
+  const readChunk = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    let idle = false
+    const timer = window.setTimeout(() => {
+      idle = true
+      void reader.cancel().catch(() => undefined)
+    }, STREAM_IDLE_TIMEOUT_MS)
+    try {
+      const result = await reader.read()
+      if (idle) {
+        throw new ApiRequestError('流式响应超时，请稍后重试', 'STREAM_TIMEOUT')
+      }
+      return result
+    } catch (error) {
+      if (idle) {
+        throw new ApiRequestError('流式响应超时，请稍后重试', 'STREAM_TIMEOUT')
+      }
+      throw error
+    } finally {
+      window.clearTimeout(timer)
     }
   }
 
   try {
     while (true) {
-      const { done, value } = await reader.read()
-      if (done) {
+      let chunk: ReadableStreamReadResult<Uint8Array>
+      try {
+        chunk = await readChunk()
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          throw error
+        }
+        if (error instanceof ApiRequestError) {
+          throw error
+        }
+        throw new ApiRequestError(
+          '流式连接中断，请稍后重试',
+          'STREAM_INTERRUPTED',
+        )
+      }
+      if (chunk.done) {
         break
       }
-      buffer += decoder.decode(value, { stream: true })
+      buffer += decoder.decode(chunk.value, { stream: true })
       // 每轮归一化 CRLF；若 \r 与 \n 被拆到两个分片，下一轮会合并后处理。
       buffer = buffer.replace(/\r\n/g, '\n')
-      let boundary = buffer.indexOf('\n\n')
-      while (boundary !== -1) {
-        const block = buffer.slice(0, boundary)
-        buffer = buffer.slice(boundary + 2)
-        dispatch(block)
-        boundary = buffer.indexOf('\n\n')
-      }
+      drainBuffer()
     }
     buffer += decoder.decode()
     buffer = buffer.replace(/\r\n/g, '\n')
@@ -94,13 +138,8 @@ export async function postSSE(
       dispatch(buffer)
     }
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw error
-    }
-    throw new ApiRequestError(
-      '流式连接中断，请稍后重试',
-      'STREAM_INTERRUPTED',
-    )
+    await reader.cancel().catch(() => undefined)
+    throw error
   } finally {
     reader.releaseLock()
   }

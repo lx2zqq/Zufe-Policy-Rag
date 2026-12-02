@@ -208,6 +208,26 @@ export function isMissingField(value?: string | null): boolean {
   return !value || value.includes('未在公开材料中找到')
 }
 
+/**
+ * 外链协议白名单：仅放行 http/https，阻断 javascript:、data: 等伪协议。
+ * 非法或相对链接返回 null，由调用方降级为纯文本或隐藏。
+ */
+export function safeExternalUrl(raw?: string | null): string | null {
+  const value = raw?.trim()
+  if (!value) {
+    return null
+  }
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href
+    }
+  } catch {
+    // 相对地址或非法字符串一律拒绝。
+  }
+  return null
+}
+
 export function truncate(value: string, length: number): string {
   if (value.length <= length) {
     return value

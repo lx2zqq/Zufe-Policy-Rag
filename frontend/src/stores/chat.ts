@@ -105,6 +105,10 @@ export const useChatStore = defineStore('chat', () => {
   const slotOwner = ref<string | null>(null)
 
   let controller: AbortController | null = null
+  // 流式代次锁：stop / 新会话 / 切换会话都会让旧回调立刻失效。
+  let streamRunId = 0
+  // 会话加载代次锁：快速切换会话时只接受最后一次请求的结果。
+  let sessionLoadSeq = 0
 
   const hasMessages = computed(() => messages.value.length > 0)
   const canSend = computed(() => !streaming.value)
@@ -163,8 +167,10 @@ export const useChatStore = defineStore('chat', () => {
 
   function newSession(): void {
     stop()
+    sessionLoadSeq += 1
     currentSessionId.value = null
     messages.value = []
+    sessionLoading.value = false
     sessionError.value = ''
     streamError.value = ''
   }
@@ -173,21 +179,49 @@ export const useChatStore = defineStore('chat', () => {
     if (!auth.isAuthenticated) {
       return
     }
-    if (streaming.value) {
-      stop()
-    }
+    stop()
+    const loadId = ++sessionLoadSeq
     sessionLoading.value = true
     sessionError.value = ''
     streamError.value = ''
     try {
       const detail = await getSession(sessionId)
+      if (loadId !== sessionLoadSeq) {
+        return
+      }
       currentSessionId.value = detail.session.id
       messages.value = buildHistoryMessages(detail.records)
     } catch (error) {
+      if (loadId !== sessionLoadSeq) {
+        return
+      }
       sessionError.value = errorMessage(error, '会话详情加载失败')
     } finally {
-      sessionLoading.value = false
+      if (loadId === sessionLoadSeq) {
+        sessionLoading.value = false
+      }
     }
+  }
+
+  /**
+   * 清理跨账号/跨页残留状态：中止流式生成、清空会话与消息、恢复默认模式。
+   * 由退出登录、登录/注册成功和 401 全局回调统一调用。
+   */
+  function reset(): void {
+    stop()
+    sessionLoadSeq += 1
+    sessions.value = []
+    sessionsLoading.value = false
+    sessionsError.value = ''
+    messages.value = []
+    currentSessionId.value = null
+    sessionLoading.value = false
+    sessionError.value = ''
+    streamError.value = ''
+    slotOwner.value = null
+    grade.value = ''
+    studentType.value = '本科生'
+    mode.value = 'G3'
   }
 
   async function removeSession(sessionId: number): Promise<void> {
@@ -255,10 +289,16 @@ export const useChatStore = defineStore('chat', () => {
     clarificationAsked: boolean,
     assistant: ChatMessage,
   ): Promise<void> {
+    const runId = ++streamRunId
+    // 新一轮问答接管会话加载，避免迟到的 openSession 结果覆盖当前对话。
+    sessionLoadSeq += 1
+    sessionLoading.value = false
     streaming.value = true
     streamError.value = ''
-    controller = new AbortController()
+    const runController = new AbortController()
+    controller = runController
     let doneReceived = false
+    const isCurrentRun = (): boolean => runId === streamRunId
 
     const payload = {
       question,
@@ -274,14 +314,23 @@ export const useChatStore = defineStore('chat', () => {
         payload,
         {
           onTrace: (trace: StreamTracePayload) => {
+            if (!isCurrentRun()) {
+              return
+            }
             assistant.traceSteps.push(
               traceStepFromEvent(trace, assistant.traceSteps.length),
             )
           },
           onCitations: (citations: Citation[]) => {
+            if (!isCurrentRun()) {
+              return
+            }
             assistant.citations = citations
           },
           onClarification: (clarification: Clarification) => {
+            if (!isCurrentRun()) {
+              return
+            }
             assistant.clarification = clarification
             assistant.clarificationOrigin = question
             assistant.clarificationSlot = clarification.missing_slot
@@ -290,31 +339,42 @@ export const useChatStore = defineStore('chat', () => {
             }
           },
           onToken: (delta: string) => {
+            if (!isCurrentRun()) {
+              return
+            }
             assistant.content += delta
           },
           onDone: (done: StreamDonePayload) => {
+            if (!isCurrentRun()) {
+              return
+            }
             doneReceived = true
-            applyDonePayload(assistant, done)
+            applyDonePayload(assistant, done, question)
             if (done.error) {
               streamError.value = done.error.message
             }
-            void refreshSessionsQuietly()
           },
           onError: (error: Error) => {
+            if (!isCurrentRun()) {
+              return
+            }
             assistant.status = 'error'
             assistant.error = error.message
             streamError.value = error.message
           },
         },
-        controller.signal,
+        runController.signal,
       )
 
-      if (!doneReceived && assistant.status === 'streaming') {
+      if (isCurrentRun() && !doneReceived && assistant.status === 'streaming') {
         assistant.status = 'error'
         assistant.error = '流式响应提前结束，请重试'
         streamError.value = assistant.error
       }
     } catch (error) {
+      if (!isCurrentRun()) {
+        return
+      }
       if (error instanceof DOMException && error.name === 'AbortError') {
         assistant.status = 'aborted'
         assistant.error = '已停止生成'
@@ -325,19 +385,33 @@ export const useChatStore = defineStore('chat', () => {
         streamError.value = message
       }
     } finally {
-      streaming.value = false
-      controller = null
-      void refreshSessionsQuietly()
+      if (isCurrentRun()) {
+        streaming.value = false
+        controller = null
+        // 每次问答只刷新一次会话列表：放在 finally 统一处理成功与失败。
+        void refreshSessionsQuietly()
+      }
     }
   }
 
-  function applyDonePayload(assistant: ChatMessage, done: StreamDonePayload): void {
+  function applyDonePayload(
+    assistant: ChatMessage,
+    done: StreamDonePayload,
+    origin: string,
+  ): void {
     if (done.error) {
       assistant.status = 'error'
       assistant.error = done.error.message
       return
     }
     assistant.status = 'complete'
+    // 以最终 done.answer 为准，校准流式拼接过程中可能缺失/重复的正文。
+    if (typeof done.answer === 'string' && done.answer.length > 0) {
+      assistant.content = done.answer
+    }
+    if (Array.isArray(done.citations)) {
+      assistant.citations = done.citations
+    }
     assistant.recordId = done.qa_record_id ?? done.record_id ?? undefined
     assistant.mode = done.mode ?? effectiveMode.value
     if (done.session_id !== null) {
@@ -354,6 +428,8 @@ export const useChatStore = defineStore('chat', () => {
     assistant.fallbackReason = fallbackReasonFromLiveTrace(assistant.traceSteps)
     if (done.clarification) {
       assistant.clarification = done.clarification
+      assistant.clarificationOrigin =
+        assistant.clarificationOrigin ?? origin
       assistant.clarificationSlot = done.clarification.missing_slot
       if (!assistant.content) {
         assistant.content = done.clarification.question
@@ -362,8 +438,18 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function stop(): void {
+    streamRunId += 1
+    streaming.value = false
+    for (const message of messages.value) {
+      if (message.role === 'assistant' && message.status === 'streaming') {
+        message.status = 'aborted'
+        message.error = '已停止生成'
+      }
+    }
     if (controller) {
-      controller.abort()
+      const active = controller
+      controller = null
+      active.abort()
     }
   }
 
@@ -442,6 +528,7 @@ export const useChatStore = defineStore('chat', () => {
     setMode,
     loadSessions,
     newSession,
+    reset,
     openSession,
     removeSession,
     send,

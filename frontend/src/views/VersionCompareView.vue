@@ -31,6 +31,7 @@ import {
   SOURCE_PORTAL_LABELS,
   errorMessage,
   formatDate,
+  safeExternalUrl,
   statusToneClass,
 } from '@/utils/display'
 
@@ -673,9 +674,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
                     {{ POLICY_STATUS_LABELS[detail.document.status] }}
                   </span>
                   <a
-                    v-if="detail.document.source_url"
+                    v-if="safeExternalUrl(detail.document.source_url)"
                     class="reader-source-link"
-                    :href="detail.document.source_url"
+                    :href="safeExternalUrl(detail.document.source_url) ?? undefined"
                     target="_blank"
                     rel="noopener noreferrer"
                   >

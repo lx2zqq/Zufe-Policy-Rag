@@ -105,6 +105,8 @@ export interface StreamDonePayload {
   record_id?: number | null
   session_id: number | null
   mode?: QaMode
+  answer?: string
+  citations?: Citation[]
   has_version_conflict: boolean
   is_abstained: boolean
   latency_ms: number

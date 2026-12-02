@@ -21,6 +21,7 @@ import {
   errorMessage,
   formatDate,
   formatDateTime,
+  safeExternalUrl,
   truncate,
 } from '@/utils/display'
 
@@ -258,6 +259,12 @@ function attachmentName(url: string): string {
   }
 }
 
+function safeAttachmentLinks(notice: NoticeListItem): string[] {
+  return notice.attachment_links
+    .map((link) => safeExternalUrl(link))
+    .filter((link): link is string => link !== null)
+}
+
 function typeClass(type: NoticeType): string {
   return `is-${type}`
 }
@@ -436,9 +443,9 @@ function typeClass(type: NoticeType): string {
                 {{ isExpanded(notice.id) ? '收起' : '展开' }}
               </button>
 
-              <div v-if="notice.attachment_links.length" class="attachment-list">
+              <div v-if="safeAttachmentLinks(notice).length" class="attachment-list">
                 <a
-                  v-for="link in notice.attachment_links"
+                  v-for="link in safeAttachmentLinks(notice)"
                   :key="link"
                   class="attachment-chip"
                   :href="link"
@@ -466,8 +473,9 @@ function typeClass(type: NoticeType): string {
                 针对此通知提问
               </button>
               <a
+                v-if="safeExternalUrl(notice.source_url)"
                 class="notice-link"
-                :href="notice.source_url"
+                :href="safeExternalUrl(notice.source_url) ?? undefined"
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -526,13 +534,15 @@ function typeClass(type: NoticeType): string {
 
           <article v-for="notice in calendarNotices" :key="notice.id" class="calendar-item">
             <a
-              :href="notice.source_url"
+              v-if="safeExternalUrl(notice.source_url)"
+              :href="safeExternalUrl(notice.source_url) ?? undefined"
               target="_blank"
               rel="noopener noreferrer"
               class="calendar-title"
             >
               {{ notice.title }}
             </a>
+            <span v-else class="calendar-title">{{ notice.title }}</span>
             <p class="calendar-sub">
               {{ formatDate(notice.publish_date) }} · 抓取 {{ formatDateTime(notice.fetched_at) }}
             </p>
@@ -546,9 +556,9 @@ function typeClass(type: NoticeType): string {
             >
               针对此校历提问
             </button>
-            <div v-if="notice.attachment_links.length" class="calendar-attachments">
+            <div v-if="safeAttachmentLinks(notice).length" class="calendar-attachments">
               <a
-                v-for="link in notice.attachment_links"
+                v-for="link in safeAttachmentLinks(notice)"
                 :key="link"
                 class="attachment-chip is-mini"
                 :href="link"
