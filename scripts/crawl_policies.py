@@ -15,6 +15,9 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
+
+from bs4 import BeautifulSoup
 
 from _crawl_common import (
     PROJECT_ROOT,
@@ -26,6 +29,8 @@ from _crawl_common import (
     classify_kind,
     extract_links,
     extract_pagination_urls,
+    is_allowed_url,
+    is_auth_url,
     is_policy_title,
     save_raw_file,
     setup_script_logging,
@@ -93,6 +98,11 @@ SMOKE_KEYWORDS = (
 )
 
 
+ATTACHMENT_KINDS = {"pdf", "docx"}
+ATTACHMENT_TITLE_HINTS = ("附件", "全文", "下载", "正文")
+ATTACHMENT_STUB_MAX_CHARS = 120
+
+
 @dataclass(slots=True)
 class Candidate:
     url: str
@@ -102,6 +112,48 @@ class Candidate:
     kind: str
     listing_date: str | None
     discovered_from: str
+
+
+def _main_attachment_url(html: bytes, base_url: str) -> str | None:
+    """从 HTML 政策页中挑选最可能承载正文的 PDF/DOCX 主附件。"""
+
+    soup = BeautifulSoup(html, "lxml")
+    candidates: list[tuple[str, str, str]] = []
+    for anchor in soup.find_all("a", href=True):
+        href = str(anchor.get("href", "")).strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        absolute = urljoin(base_url, href)
+        if not is_allowed_url(absolute) or is_auth_url(absolute):
+            continue
+        kind = classify_kind(absolute)
+        if kind not in ATTACHMENT_KINDS:
+            continue
+        title_attr = " ".join(str(anchor.get("title", "")).split())
+        text = " ".join(anchor.get_text(" ", strip=True).split())
+        candidates.append((title_attr or text, absolute, kind))
+    if not candidates:
+        return None
+
+    def rank(candidate: tuple[str, str, str]) -> tuple[int, int, str]:
+        title, url, kind = candidate
+        hinted = any(token in title for token in ATTACHMENT_TITLE_HINTS)
+        kind_rank = 0 if kind == "pdf" else 1
+        return (0 if hinted else 1, kind_rank, url)
+
+    return min(candidates, key=rank)[1]
+
+
+def _needs_attachment(parsed: Any) -> bool:
+    if not parsed.ok:
+        # 正文清洗后为空时，附件往往才是真正的政策原文。
+        return True
+    text = (parsed.text or "").strip()
+    if len(text) <= ATTACHMENT_STUB_MAX_CHARS:
+        return True
+    return len(text) <= 300 and any(
+        token in text for token in ("详见附件", "见附件", "附件为准")
+    )
 
 
 def _is_navigation_title(title: str) -> bool:
@@ -299,6 +351,7 @@ def _build_manifest_item(
         "review_required": bool(review_reasons),
         "review_reasons": review_reasons,
         "notes": metadata.warnings if metadata else [],
+        "attachment_checked": True,
     }
     return item
 
@@ -307,7 +360,12 @@ def _already_downloaded(existing: dict[str, Any] | None) -> bool:
     if not existing or existing.get("download_status") != "downloaded":
         return False
     file_path = existing.get("file_path")
-    return bool(file_path) and (PROJECT_ROOT / str(file_path)).exists()
+    if not file_path or not (PROJECT_ROOT / str(file_path)).exists():
+        return False
+    # 旧清单中的 HTML 政策页未检查过内嵌附件，允许重抓一次。
+    if existing.get("file_type") == "html" and not existing.get("attachment_checked"):
+        return False
+    return True
 
 
 def run(mode: str) -> int:
@@ -377,6 +435,48 @@ def run(mode: str) -> int:
                 source_url=candidate.url,
             )
             item = _build_manifest_item(candidate, result, parsed, relative_path)
+
+            if kind == "html":
+                attachment_url = _main_attachment_url(result.content, result.final_url)
+                if attachment_url and _needs_attachment(parsed):
+                    try:
+                        attachment_result = fetcher.fetch(attachment_url)
+                    except (CrawlSkipped, CrawlError) as exc:
+                        logger.warning("政策主附件下载失败 %s：%s", attachment_url, exc)
+                    else:
+                        attachment_kind = classify_kind(
+                            attachment_url, attachment_result.content_type
+                        )
+                        if (
+                            attachment_result.status_code == 200
+                            and attachment_kind in ATTACHMENT_KINDS
+                        ):
+                            attachment_path, attachment_relative = save_raw_file(
+                                RAW_ROOT,
+                                candidate.portal,
+                                attachment_url,
+                                attachment_result.content,
+                                attachment_kind,
+                            )
+                            attachment_parsed = parse_document(
+                                attachment_result.content,
+                                filename=attachment_path.name,
+                                content_type=attachment_result.content_type,
+                                source_url=candidate.url,
+                            )
+                            if attachment_parsed.ok:
+                                item = _build_manifest_item(
+                                    candidate,
+                                    result,
+                                    attachment_parsed,
+                                    attachment_relative,
+                                )
+                                item["attachment_url"] = attachment_url
+                                item["notes"] = [
+                                    *item.get("notes", []),
+                                    f"正文为附件引导页，已改用主附件：{attachment_url}",
+                                ]
+
             if item.get("review_required"):
                 logger.info(
                     "待核验：%s（%s）",

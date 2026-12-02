@@ -12,6 +12,8 @@ from app.services.ingestion.types import PolicyChunkData
 
 MAX_CHUNK_CHARS = 800
 OVERLAP_CHARS = 120
+MAX_PREAMBLE_ATTACH_CHARS = 200
+PREAMBLE_CLAUSE = "前言"
 CN_NUMBER = r"[一二三四五六七八九十百零〇\d]+"
 CHAPTER_RE = re.compile(rf"^\s*(?P<label>第\s*{CN_NUMBER}\s*章)\s*[、.．]?\s*(?P<title>.*)$")
 SECTION_RE = re.compile(rf"^\s*(?P<label>第\s*{CN_NUMBER}\s*节)\s*[、.．]?\s*(?P<title>.*)$")
@@ -132,6 +134,8 @@ def _chunk_by_articles(lines: list[str], metadata: dict[str, Any]) -> list[Polic
     sections: list[str] = []
     current: _ArticleBlock | None = None
     chunks: list[PolicyChunkData] = []
+    preamble_lines: list[str] = []
+    seen_article = False
 
     def flush_current() -> None:
         nonlocal current
@@ -148,6 +152,19 @@ def _chunk_by_articles(lines: list[str], metadata: dict[str, Any]) -> list[Polic
             )
         )
         current = None
+
+    def take_preamble() -> list[str]:
+        """首个条款前的前言：短文本附着首条，较长文本独立成“前言”切片。"""
+
+        nonlocal preamble_lines
+        text = normalize_text("\n".join(preamble_lines))
+        preamble_lines = []
+        if not text:
+            return []
+        if len(text) <= MAX_PREAMBLE_ATTACH_CHARS:
+            return [text]
+        chunks.extend(_expand_long_clause(PREAMBLE_CLAUSE, None, text, metadata))
+        return []
 
     for line in lines:
         chapter_match = CHAPTER_RE.match(line)
@@ -171,18 +188,24 @@ def _chunk_by_articles(lines: list[str], metadata: dict[str, Any]) -> list[Polic
         if article_match:
             flush_current()
             clause_number = _normalize_label(article_match.group("label"))
+            body_lines = [article_match.group("body").strip()]
+            if not seen_article:
+                seen_article = True
+                body_lines = [*take_preamble(), *body_lines]
             current = _ArticleBlock(
                 clause_number=clause_number,
                 section_title=_section_context(
                     chapters[-1] if chapters else None,
                     sections[-1] if sections else None,
                 ),
-                body_lines=[article_match.group("body").strip()],
+                body_lines=body_lines,
             )
             continue
 
         if current is not None:
             current.body_lines.append(line)
+        elif not seen_article:
+            preamble_lines.append(line)
 
     flush_current()
     return chunks
@@ -205,6 +228,7 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
     entries: list[dict[str, Any]] = []
     parents: dict[int, str] = {}
     current: dict[str, Any] | None = None
+    preamble_lines: list[str] = []
 
     def flush_current() -> None:
         nonlocal current
@@ -218,6 +242,8 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
         if detected is None:
             if current is not None:
                 current["lines"].append(line)
+            elif not saw_heading:
+                preamble_lines.append(line)
             continue
 
         flush_current()
@@ -239,6 +265,22 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
     flush_current()
     if not saw_heading:
         return []
+
+    preamble = normalize_text("\n".join(preamble_lines))
+    if preamble:
+        if len(preamble) <= MAX_PREAMBLE_ATTACH_CHARS:
+            entries[0]["lines"][0:0] = preamble.splitlines()
+        else:
+            entries.insert(
+                0,
+                {
+                    "level": 0,
+                    "marker": PREAMBLE_CLAUSE,
+                    "title": PREAMBLE_CLAUSE,
+                    "section_title": None,
+                    "lines": preamble.splitlines(),
+                },
+            )
 
     chunks: list[PolicyChunkData] = []
     for entry in entries:

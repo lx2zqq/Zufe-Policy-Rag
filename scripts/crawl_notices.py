@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 
 from bs4 import BeautifulSoup
 
@@ -28,7 +28,7 @@ from _crawl_common import (
     save_raw_file,
     setup_script_logging,
 )
-from app.services.ingestion.parser import parse_document
+from app.services.ingestion.parser import _decode_text, parse_document
 
 MANIFEST_PATH = PROJECT_ROOT / "data" / "manifests" / "notices_manifest.json"
 RAW_ROOT = PROJECT_ROOT / "data" / "raw" / "notices"
@@ -68,6 +68,8 @@ FULL_SELECTION_LIMIT = 80
 FULL_GUIDE_QUOTA = 30
 ATTACHMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".txt"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+DYNAMIC_ATTACHMENT_MARKERS = ("download.jsp", "downloadattachurl", "wbfileid")
+NOTICE_TYPE_PRIORITY = {"calendar": 0, "guide": 1, "notice": 2}
 
 
 @dataclass(slots=True)
@@ -250,7 +252,7 @@ def _select_candidates(candidates: list[NoticeCandidate], mode: str) -> list[Not
 
 
 def _extract_publish_date(html: bytes) -> str | None:
-    text = html.decode("utf-8", errors="replace")
+    text, _warning = _decode_text(html)
     match = re.search(
         r"(?:发布时间|发布日期|发布(?:时间)?)[：:\s]*(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?",
         text,
@@ -260,7 +262,7 @@ def _extract_publish_date(html: bytes) -> str | None:
         if parsed:
             return parsed.isoformat()
 
-    soup = BeautifulSoup(html, "lxml")
+    soup = BeautifulSoup(text, "lxml")
     for meta in soup.find_all("meta"):
         name = str(meta.get("name", "")).lower()
         if name in {"pubdate", "publishdate", "article:published_time"}:
@@ -281,14 +283,20 @@ def _extract_attachment_urls(html: bytes, base_url: str) -> list[str]:
 
     urls: list[str] = []
 
-    def add(url: str, suffixes: set[str]) -> None:
+    def add(url: str, suffixes: set[str], *, allow_dynamic: bool = False) -> None:
         absolute = urljoin(base_url, url.strip())
+        if not is_allowed_url(absolute) or absolute in urls:
+            return
         suffix = Path(absolute.split("?", 1)[0]).suffix.lower()
-        if suffix in suffixes and is_allowed_url(absolute) and absolute not in urls:
+        lowered = unquote(absolute).lower()
+        is_dynamic = allow_dynamic and any(
+            marker in lowered for marker in DYNAMIC_ATTACHMENT_MARKERS
+        )
+        if suffix in suffixes or is_dynamic:
             urls.append(absolute)
 
     for anchor in scope.find_all("a", href=True):
-        add(str(anchor["href"]), ATTACHMENT_SUFFIXES)
+        add(str(anchor["href"]), ATTACHMENT_SUFFIXES, allow_dynamic=True)
     for image in scope.find_all("img", src=True):
         add(str(image["src"]), IMAGE_SUFFIXES)
     return urls
@@ -383,7 +391,12 @@ def run(mode: str) -> int:
     candidates: dict[str, NoticeCandidate] = {}
     try:
         for seed in seeds:
-            candidates.update(_collect_candidates(seed, fetcher, logger))
+            for url, candidate in _collect_candidates(seed, fetcher, logger).items():
+                existing_candidate = candidates.get(url)
+                if existing_candidate is None or NOTICE_TYPE_PRIORITY.get(
+                    candidate.notice_type, 99
+                ) < NOTICE_TYPE_PRIORITY.get(existing_candidate.notice_type, 99):
+                    candidates[url] = candidate
 
         selected = _select_candidates(list(candidates.values()), mode)
         logger.info("通知模式 %s：候选 %s 条，选中 %s 条", mode, len(candidates), len(selected))

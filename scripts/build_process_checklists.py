@@ -32,6 +32,7 @@ from app.models.notice import NoticeSnapshot, ProcessChecklist  # noqa: E402
 from app.models.policy import PolicyChunk, PolicyDocument  # noqa: E402
 from app.services.ingestion.process_defaults import (  # noqa: E402
     CHECKLIST_KEYS,
+    missing_checklist_template,
     normalize_checklist_fields,
 )
 from app.services.llm.deepseek import DeepSeekClient  # noqa: E402
@@ -41,6 +42,7 @@ logger = logging.getLogger("build_process_checklists")
 
 MAX_EVIDENCE = 8
 MAX_EVIDENCE_CHARS = 1200
+MAX_CHUNKS_PER_POLICY = 3
 
 SYSTEM_PROMPT = """你是浙江财经大学办事流程信息抽取器。必须严格遵守以下规则：
 1. 只能使用用户提供的“原文证据”，不得使用外部知识、常识或推测补全。
@@ -159,23 +161,36 @@ def _select_evidence(
     """指南保留一半配额，其余优先政策依据，避免只抽到通知而缺少条款。"""
 
     selected: list[EvidenceItem] = []
-    selected_keys: set[tuple[str, int]] = set()
+    selected_keys: set[tuple[str, int, str | None]] = set()
+    policy_counts: dict[int, int] = {}
 
     def take(pool: list[EvidenceItem]) -> None:
         for item in pool:
             if len(selected) >= limit:
                 return
-            key = (item.kind, item.record_id)
+            key = (item.kind, item.record_id, item.clause_number)
             if key in selected_keys:
+                continue
+            if item.kind == "policy" and policy_counts.get(item.record_id, 0) >= (
+                MAX_CHUNKS_PER_POLICY
+            ):
                 continue
             selected.append(item)
             selected_keys.add(key)
+            if item.kind == "policy":
+                policy_counts[item.record_id] = policy_counts.get(item.record_id, 0) + 1
 
     take(notice_items[: limit // 2])
     take(policy_items)
     take(notice_items)
     selected.sort(key=lambda item: (-item.score, item.kind, item.record_id))
     return selected
+
+
+def _is_placeholder_checklist(checklist: ProcessChecklist) -> bool:
+    """仅把占位/空清单视为可自动刷新，避免覆写人工维护内容。"""
+
+    return normalize_checklist_fields(checklist.steps_json) == missing_checklist_template()
 
 
 def _format_evidence(evidence: list[EvidenceItem]) -> str:
@@ -281,7 +296,7 @@ def _print_dry_run(
     )
 
 
-async def _run(*, only: str | None, dry_run: bool) -> int:
+async def _run(*, only: str | None, dry_run: bool, overwrite: bool = False) -> int:
     async with AsyncSessionLocal() as session:
         processes = list(
             await session.scalars(
@@ -303,7 +318,9 @@ async def _run(*, only: str | None, dry_run: bool) -> int:
 
         notices = list(
             await session.scalars(
-                select(NoticeSnapshot).order_by(NoticeSnapshot.id.desc())
+                select(NoticeSnapshot)
+                .where(NoticeSnapshot.is_expired.is_(False))
+                .order_by(NoticeSnapshot.id.desc())
             )
         )
         policy_rows = list(
@@ -330,7 +347,15 @@ async def _run(*, only: str | None, dry_run: bool) -> int:
                 )
                 return 1
 
+            skipped = 0
             for checklist in processes:
+                if not overwrite and not _is_placeholder_checklist(checklist):
+                    skipped += 1
+                    logger.info(
+                        "流程「%s」已有内容，默认跳过；如需覆写请加 --overwrite",
+                        checklist.process_name,
+                    )
+                    continue
                 keywords = _keywords_for(checklist.process_name)
                 notice_items = _collect_notice_evidence(notices, keywords)
                 policy_items = _collect_policy_evidence(policy_rows, keywords)
@@ -366,7 +391,8 @@ async def _run(*, only: str | None, dry_run: bool) -> int:
 
     mode_label = "dry-run（未写库）" if dry_run else "已写回数据库"
     print(
-        f"流程清单抽取完成：处理 {len(processes)} 项，失败 {failures} 项，{mode_label}"
+        f"流程清单抽取完成：处理 {len(processes)} 项，跳过 {skipped} 项，"
+        f"失败 {failures} 项，{mode_label}"
     )
     return 1 if failures else 0
 
@@ -386,13 +412,24 @@ def main() -> None:
         default=None,
         help="仅处理指定流程名称（支持名称子串匹配）",
     )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="强制覆写已含人工维护内容的清单（默认仅更新占位/空清单）",
+    )
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     raise SystemExit(
-        asyncio.run(_run(only=args.only, dry_run=args.dry_run))
+        asyncio.run(
+            _run(
+                only=args.only,
+                dry_run=args.dry_run,
+                overwrite=args.overwrite,
+            )
+        )
     )
 
 

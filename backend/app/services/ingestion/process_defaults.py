@@ -76,6 +76,11 @@ def normalize_checklist_fields(fields: dict[str, Any] | None) -> dict[str, Any]:
             elif isinstance(value, str) and value.strip():
                 normalized[key] = [value.strip()]
             continue
+        if isinstance(value, list):
+            joined = "；".join(str(item).strip() for item in value if str(item).strip())
+            if joined:
+                normalized[key] = joined
+            continue
         if value is not None and str(value).strip():
             normalized[key] = str(value).strip()
     return normalized

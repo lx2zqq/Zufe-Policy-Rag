@@ -76,6 +76,29 @@ class PolicyUpdateRequest(BaseModel):
     applicable_grades: list[str] | None = None
     applicable_student_types: list[str] | None = None
 
+    @field_validator("title", mode="before")
+    @classmethod
+    def strip_title(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("doc_number", "category", "source_url", "attachment_url", mode="before")
+    @classmethod
+    def blank_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("applicable_grades", "applicable_student_types")
+    @classmethod
+    def normalize_lists(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized = [item.strip() for item in value if item.strip()]
+        if not normalized:
+            raise ValueError("列表不能为空")
+        return normalized
+
     @model_validator(mode="after")
     def require_change(self) -> PolicyUpdateRequest:
         if not self.model_fields_set:

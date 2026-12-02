@@ -53,7 +53,7 @@ NAV_TITLES = {
     ">",
     ">>",
 }
-PAGINATION_TITLES = {"下一页", "下页", "尾页", "末页", ">", ">>"}
+PAGINATION_TITLES = {"下一页", "下页", ">"}
 AUTH_MARKERS = ("/cas/", "/cas?", "authserver", "login", "/sso", "统一身份认证", "oauth")
 POLICY_TITLE_KEYWORDS = (
     "办法",

@@ -62,19 +62,73 @@ async def upload_policy_document(
         )
 
     extracted = extract_metadata(parsed.text, title_hint=metadata.title)
-    title = metadata.title or extracted.title or Path(filename).stem or "未命名政策"
-    doc_number_raw = metadata.doc_number or extracted.doc_number
+    initial_title = metadata.title or extracted.title or Path(filename).stem or "未命名政策"
+    initial_doc_raw = metadata.doc_number or extracted.doc_number
+    initial_doc_number = normalize_doc_number(initial_doc_raw) if initial_doc_raw else None
+    existing = await _find_upload_target(
+        session,
+        content_hash=parsed.content_hash,
+        doc_number=initial_doc_number,
+        title=initial_title,
+    )
+
+    title = (
+        metadata.title
+        or extracted.title
+        or (existing.title if existing is not None else None)
+        or Path(filename).stem
+        or "未命名政策"
+    )
+    doc_number_raw = (
+        metadata.doc_number
+        or extracted.doc_number
+        or (existing.doc_number if existing is not None else None)
+    )
     doc_number = normalize_doc_number(doc_number_raw) if doc_number_raw else None
-    issue_date = metadata.issue_date or extracted.issue_date
-    effective_date = metadata.effective_date or extracted.effective_date
-    grades = metadata.applicable_grades or extracted.applicable_grades or ["all"]
+    title = title[:500]
+    if doc_number:
+        doc_number = doc_number[:100]
+
+    provided_fields = getattr(metadata, "model_fields_set", set())
+    category = (
+        metadata.category
+        if "category" in provided_fields
+        else (existing.category if existing is not None else None)
+    )
+    source_portal = (
+        metadata.source_portal
+        if "source_portal" in provided_fields
+        else (existing.source_portal if existing is not None else metadata.source_portal)
+    )
+    source_url = (
+        metadata.source_url
+        if "source_url" in provided_fields
+        else (existing.source_url if existing is not None else None)
+    )
+    # 网页 source_url 不等于附件地址，更新时只沿用既有 attachment_url。
+    attachment_url = existing.attachment_url if existing is not None else None
+    issue_date = (
+        metadata.issue_date
+        or extracted.issue_date
+        or (existing.issue_date if existing is not None else None)
+    )
+    effective_date = (
+        metadata.effective_date
+        or extracted.effective_date
+        or (existing.effective_date if existing is not None else None)
+    )
+    grades = (
+        metadata.applicable_grades
+        or extracted.applicable_grades
+        or (existing.applicable_grades if existing is not None else None)
+        or ["all"]
+    )
     student_types = (
         metadata.applicable_student_types
         or extracted.applicable_student_types
+        or (existing.applicable_student_types if existing is not None else None)
         or ["本科生"]
     )
-    source_portal = metadata.source_portal
-    source_url = metadata.source_url
 
     review_reasons: list[str] = []
     if not title:
@@ -87,6 +141,9 @@ async def upload_policy_document(
     status = metadata.status or (
         "pending_review" if review_reasons else extracted.status
     )
+    if existing is not None and metadata.status is None and existing.status == "repealed":
+        status = "repealed"
+
     chunks = chunk_document(
         parsed.text,
         doc_number=doc_number,
@@ -99,22 +156,13 @@ async def upload_policy_document(
         review_reasons.append("未生成任何条款片段")
         status = "pending_review"
 
-    existing = await _find_upload_target(
-        session,
-        content_hash=parsed.content_hash,
-        doc_number=doc_number,
-        title=title,
-    )
-    if existing is not None and metadata.status is None and existing.status == "repealed":
-        status = "repealed"
-
     desired = {
         "title": title,
         "doc_number": doc_number,
         "source_portal": source_portal,
-        "category": metadata.category,
-        "source_url": source_url or (existing.source_url if existing else None),
-        "attachment_url": source_url or (existing.attachment_url if existing else None),
+        "category": category,
+        "source_url": source_url,
+        "attachment_url": attachment_url,
         "issue_date": issue_date,
         "effective_date": effective_date,
         "status": status,
@@ -194,6 +242,7 @@ async def update_policy_metadata(
             "status",
             "source_portal",
             "applicable_grades",
+            "applicable_student_types",
             "source_url",
         ):
             metadata[metadata_key] = getattr(document, metadata_key)

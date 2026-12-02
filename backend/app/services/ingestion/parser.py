@@ -34,8 +34,14 @@ META_LINE_RE = re.compile(
     r"编辑|审核|字体|打印|关闭|分享|字号)\s*[：:]"
 )
 SITE_LINE_RE = re.compile(
-    r"^\s*(?:上一篇(?:文章)?|下一篇(?:文章)?|版权所有|Copyright\b|维护|主办|承办|"
-    r"技术支持|联系我们)\s*[：:]?",
+    r"^\s*(?:上一篇(?:文章)?|下一篇(?:文章)?|版权所有|Copyright\b|"
+    r"(?:网站维护|技术维护|本站维护|系统维护|平台维护)\s*[：:]?|"
+    r"(?:主办单位|承办单位)\s*[：:]?|"
+    r"(?:维护|主办|承办)\s*[：:]|技术支持|联系我们)\s*[：:]?",
+    re.IGNORECASE,
+)
+META_CHARSET_RE = re.compile(
+    br"<meta[^>]+charset\s*=\s*[\"']?\s*([A-Za-z0-9._-]+)",
     re.IGNORECASE,
 )
 ERROR_TITLE_RE = re.compile(r"(?i)(404|页面不存在|页面未找到|not\s*found|error\s*page|访问出错)")
@@ -156,6 +162,23 @@ def _decode_text(data: bytes) -> tuple[str, str | None]:
     return data.decode("utf-8", errors="replace"), "文本编码无法准确识别，已使用替换字符解码"
 
 
+def _decode_html_bytes(data: bytes) -> tuple[str, str | None]:
+    """优先按 meta charset 解码，缺失或失败时复用通用编码回退。"""
+
+    match = META_CHARSET_RE.search(data[:4096])
+    if match:
+        encoding = match.group(1).decode("ascii", errors="ignore").strip().lower()
+        if encoding in {"gb2312", "gbk", "gb_2312-80"}:
+            encoding = "gb18030"
+        elif encoding in {"utf-8", "utf8"}:
+            encoding = "utf-8-sig"
+        try:
+            return data.decode(encoding), None
+        except (LookupError, UnicodeDecodeError):
+            pass
+    return _decode_text(data)
+
+
 def _extract_html_title(soup: BeautifulSoup) -> str | None:
     for tag in soup.find_all("h1"):
         title = normalize_text(tag.get_text("", strip=True))
@@ -220,6 +243,24 @@ def _remove_html_noise(container: Tag) -> None:
             tag.decompose()
 
 
+def _serialize_html_tables(container: Tag) -> None:
+    """按行把表格序列化为“单元格 | 单元格”，避免行列错位或单元格粘连。"""
+
+    for table in list(container.find_all("table")):
+        # 嵌套表随父单元格文本一起保留，避免重复序列化。
+        if table.find_parent("table") is not None:
+            continue
+        lines: list[str] = []
+        for row in table.find_all("tr"):
+            if row.find_parent("table") is not table:
+                continue
+            cells = row.find_all(["td", "th"], recursive=False)
+            values = [normalize_text(cell.get_text(" ", strip=True)) for cell in cells]
+            if any(values):
+                lines.append(" | ".join(values))
+        table.replace_with("\n" + "\n".join(lines) + "\n")
+
+
 def _select_content_container(soup: BeautifulSoup) -> Tag:
     # 先按站点常用的正文容器优先级查找；图片型正文即使没有文字也应保留容器。
     strong_selectors = (
@@ -251,7 +292,10 @@ def _select_content_container(soup: BeautifulSoup) -> Tag:
 
 
 def _html_to_text(data: bytes) -> tuple[str, str | None]:
-    soup = BeautifulSoup(data, "lxml")
+    decoded, warning = _decode_html_bytes(data)
+    if warning:
+        logger.warning(warning)
+    soup = BeautifulSoup(decoded, "lxml")
     if _looks_like_error_page(soup):
         raise DocumentParseError("页面为 404/错误页或纯 JavaScript 空壳，未提取到正文")
 
@@ -260,6 +304,7 @@ def _html_to_text(data: bytes) -> tuple[str, str | None]:
     _remove_html_noise(container)
     for br in container.find_all("br"):
         br.replace_with("\n")
+    _serialize_html_tables(container)
 
     # 只在块级元素前后插入换行，避免嵌套 span 把“浙财大学〔2020〕6号”拆成多行。
     block_tags = {

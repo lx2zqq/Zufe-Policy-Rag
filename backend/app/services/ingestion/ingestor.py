@@ -240,6 +240,23 @@ def _policy_fields_changed(existing: PolicyDocument, desired: dict[str, Any]) ->
     return False
 
 
+def _has_valid_metadata(document: PolicyDocument) -> bool:
+    return bool(document.title and document.doc_number and document.issue_date)
+
+
+def _status_override(item: dict[str, Any]) -> str | None:
+    return _text(item.get("status")) or _text(item.get("status_override"))
+
+
+CHUNK_METADATA_FIELDS = (
+    "doc_number",
+    "status",
+    "source_portal",
+    "applicable_grades",
+    "source_url",
+)
+
+
 async def _chunk_count(session: AsyncSession, document_id: int) -> int:
     count = await session.scalar(
         select(func.count(PolicyChunk.id)).where(PolicyChunk.document_id == document_id)
@@ -253,6 +270,26 @@ async def _update_chunk_status(session: AsyncSession, document_id: int, status: 
         metadata = dict(chunk.metadata_json or {})
         if metadata.get("status") != status:
             metadata["status"] = status
+            chunk.metadata_json = metadata
+
+
+async def _update_chunk_metadata(session: AsyncSession, document: PolicyDocument) -> None:
+    """正文未变时原地同步条款元数据，保留已有 embedding 与条款主键。"""
+
+    chunks = list(
+        await session.scalars(
+            select(PolicyChunk).where(PolicyChunk.document_id == document.id)
+        )
+    )
+    for chunk in chunks:
+        metadata = dict(chunk.metadata_json or {})
+        changed = False
+        for key in CHUNK_METADATA_FIELDS:
+            value = getattr(document, key)
+            if metadata.get(key) != value:
+                metadata[key] = value
+                changed = True
+        if changed:
             chunk.metadata_json = metadata
 
 
@@ -313,8 +350,11 @@ async def _upsert_policy_item(
     title, doc_number, issue_date, effective_date, grades, student_types = (
         _apply_manifest_overrides(item, metadata, title_fallback)
     )
+    category = _text(item.get("category"))
+    attachment_url = _text(item.get("attachment_url"))
 
     reasons: list[str] = []
+    override = _status_override(item)
     status = _determine_status(item, parsed, title, doc_number, issue_date, reasons)
 
     if parsed.ok:
@@ -343,10 +383,29 @@ async def _upsert_policy_item(
     )
 
     if existing is not None:
-        if existing.status == "repealed" and status != "repealed":
-            status = "repealed"
+        if existing.status == "repealed":
+            if override == "effective":
+                # 人工在清单中显式纠正此前误标的废止状态。
+                status = "effective"
+            elif status != "repealed":
+                status = "repealed"
+        elif (
+            existing.status == "effective"
+            and status == "pending_review"
+            and _has_valid_metadata(existing)
+            and override in (None, "effective")
+        ):
+            # 旧清单缺字段时不得把已人工审核有效的文档降回待核验。
+            status = "effective"
         if matched_by != "source_url" and existing.source_url:
             source_url = existing.source_url
+        if _has_valid_metadata(existing):
+            # 旧清单缺字段时保留库内已核验元数据，避免状态保护被后续重跑破坏。
+            doc_number = doc_number or existing.doc_number
+            issue_date = issue_date or existing.issue_date
+            effective_date = effective_date or existing.effective_date
+            category = category or existing.category
+            attachment_url = attachment_url or existing.attachment_url
         if not parsed.ok and existing.raw_text:
             raw_text = existing.raw_text
             content_hash = existing.content_hash
@@ -371,9 +430,9 @@ async def _upsert_policy_item(
         "title": title,
         "doc_number": doc_number,
         "source_portal": source_portal,
-        "category": _text(item.get("category")),
+        "category": category,
         "source_url": source_url,
-        "attachment_url": _text(item.get("attachment_url")),
+        "attachment_url": attachment_url,
         "issue_date": issue_date,
         "effective_date": effective_date,
         "status": status,
@@ -398,10 +457,12 @@ async def _upsert_policy_item(
     if listing_date is not None:
         observed_dates[existing.id] = listing_date
     existing_chunks = await _chunk_count(session, existing.id)
-    changed = _policy_fields_changed(existing, desired)
-    if parsed.ok and chunks and existing_chunks == 0:
-        changed = True
-    if not changed:
+    content_changed = existing.content_hash != content_hash
+    chunks_need_rebuild = parsed.ok and (
+        content_changed or (existing_chunks == 0 and bool(chunks))
+    )
+    fields_changed = _policy_fields_changed(existing, desired)
+    if not fields_changed and not chunks_need_rebuild:
         stats.policies_skipped += 1
         return
 
@@ -409,8 +470,11 @@ async def _upsert_policy_item(
         setattr(existing, field, value)
     await session.flush()
 
-    if parsed.ok:
+    if chunks_need_rebuild:
         await _write_chunks(session, existing, chunks, stats)
+    elif parsed.ok:
+        # 仅元数据变化：原地更新 chunk 元数据，不删除条款、不清空向量。
+        await _update_chunk_metadata(session, existing)
     else:
         await _update_chunk_status(session, existing.id, status)
     stats.policies_updated += 1
@@ -470,14 +534,16 @@ async def _upsert_notice_item(
         stats.notices_new += 1
         return
 
+    title_changed = existing.title != title
+    content_changed = existing.content != content
     changed = any(
         [
-            existing.title != title,
+            title_changed,
             existing.source_portal != source_portal,
             existing.notice_type != notice_type,
             existing.publish_date != publish_date,
             not _datetime_equal(existing.fetched_at, fetched_at),
-            existing.content != content,
+            content_changed,
             list(existing.attachment_links or []) != attachment_links,
             bool(existing.is_expired) != is_expired,
         ]
@@ -494,6 +560,9 @@ async def _upsert_notice_item(
     existing.content = content
     existing.attachment_links = attachment_links
     existing.is_expired = is_expired
+    if title_changed or content_changed:
+        # 标题或正文变化后旧向量必然失配，等待索引重建重新生成。
+        existing.embedding = None
     stats.notices_updated += 1
 
 

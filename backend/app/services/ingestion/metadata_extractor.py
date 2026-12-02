@@ -23,9 +23,9 @@ CHINESE_DATE_RE = re.compile(
 NUMERIC_DATE_RE = re.compile(
     r"(?P<date>(?P<year>(?:19|20)\d{2})[-/.](?P<month>\d{1,2})[-/.](?P<day>\d{1,2}))"
 )
-REFERENCE_CONTEXT_RE = re.compile(
-    r"(根据|依据|按照|参照|原《|同时废止|已废止|修订|印发|转发|的通知|等文件)"
-)
+BODY_REFERENCE_PREFIX_RE = re.compile(r"(根据|依据|按照|参照|原《)[^。；\n]{0,80}$")
+BODY_REFERENCE_SUFFIX_RE = re.compile(r"^[^。；\n]{0,20}(同时废止|已废止)")
+HEADER_CONTEXT_RE = re.compile(r"(关于印发|关于[^。\n]{0,60}?的通知|的通知|文件)")
 PUBLISH_EFFECTIVE_RE = re.compile(
     r"自\s*(?:发布|公布|印发|下发)\s*之日起\s*(?:施行|实施|执行|生效)"
 )
@@ -157,18 +157,34 @@ def extract_doc_number(text: str) -> str | None:
     candidates: list[tuple[int, str]] = []
     for match in DOC_NUMBER_RE.finditer(text):
         raw = match.group("number")
-        line = _line_text_at(text, match.start())
-        context = text[max(0, match.start() - 80) : match.end() + 80]
+        start = match.start()
+        line = _line_text_at(text, start)
+        before = text[max(0, start - 80) : start]
+        after = text[match.end() : match.end() + 40]
+        context = before + raw + after
         score = 0
         if normalize_doc_number(line) == normalize_doc_number(raw):
             score += 6
-        if match.start() < 800:
+        if start < 800:
             score += 3
-        if REFERENCE_CONTEXT_RE.search(context):
+
+        # “关于印发《…》的通知”是公文版头，不能按正文引用扣分。
+        header_context = bool(
+            HEADER_CONTEXT_RE.search(line)
+            or re.search(r"(关于印发|的通知|文件)\s*$", before.strip())
+        )
+        body_reference = bool(
+            BODY_REFERENCE_PREFIX_RE.search(before)
+            or BODY_REFERENCE_SUFFIX_RE.search(after)
+        ) and not header_context
+        if body_reference:
             score -= 7
+        elif header_context and start < 800:
+            score += 2
+
         if re.search(r"(文号|发文字号)\s*[：:]", context):
             score += 4
-        if match.start() > len(text) * 0.8:
+        if start > len(text) * 0.8:
             score -= 2
         candidates.append((score, raw))
 
@@ -180,6 +196,12 @@ def extract_doc_number(text: str) -> str | None:
     return normalize_doc_number(best_number)
 
 
+def _same_sentence_prefix(text: str, position: int) -> str:
+    """返回 position 所在句子的前文，避免跨段落下文的语境污染。"""
+
+    return re.split(r"[。！？；\n]", text[:position])[-1]
+
+
 def extract_issue_date(text: str) -> date | None:
     """优先采用正文尾部独立落款日期，不使用网页列表或发布时间。"""
 
@@ -187,7 +209,7 @@ def extract_issue_date(text: str) -> date | None:
     text_length = max(1, len(text))
     for parsed, start, end, raw in iter_date_candidates(text):
         line = _line_text_at(text, start)
-        context_before = text[max(0, start - 80) : start]
+        context_before = _same_sentence_prefix(text, start)
         context_after = text[end : end + 24]
         score = 0
         if start >= text_length * 0.72:
@@ -229,23 +251,29 @@ def extract_effective_date(text: str, issue_date: date | None = None) -> date | 
 
 
 def extract_applicable_grades(text: str) -> list[str]:
-    """抽取适用年级；“2023级及以后”以 `2023+` 表示开放区间。"""
+    """抽取适用年级；逐个匹配片段区分闭区间与“2023级及以后”开放区间。"""
 
-    matches = list(GRADE_RE.finditer(text))
-    years: list[int] = []
-    open_ended = False
-    for match in matches:
+    closed_years: set[int] = set()
+    open_years: set[int] = set()
+    for match in GRADE_RE.finditer(text):
         year = int(match.group("year"))
-        years.append(year)
-        following = text[match.end() : match.end() + 16]
-        preceding = text[max(0, match.start() - 12) : match.start()]
-        if re.search(r"(及以后|以后|之后|及之后|起)", following + preceding):
-            open_ended = True
+        following = re.split(
+            r"[，。、；\n]",
+            text[match.end() : match.end() + 20],
+            maxsplit=1,
+        )[0]
+        if re.search(r"(及以后|及之后|以后|之后|起)", following):
+            open_years.add(year)
+        else:
+            closed_years.add(year)
 
-    if open_ended and years:
-        return [f"{min(years)}+"]
-    if years:
-        return [str(year) for year in sorted(set(years))]
+    closed_years -= open_years
+    grades = [
+        f"{year}+" if year in open_years else str(year)
+        for year in sorted(closed_years | open_years)
+    ]
+    if grades:
+        return grades
     if ALL_GRADES_RE.search(text):
         return ["all"]
     return ["all"]
