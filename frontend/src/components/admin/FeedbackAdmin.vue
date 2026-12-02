@@ -187,13 +187,13 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
       <article v-for="item in result.items" :key="item.id" class="feedback-card">
         <header class="feedback-head">
           <span class="rating-badge" :class="`is-${item.rating}`">
-            {{ RATING_LABELS[item.rating] }}
+            {{ RATING_LABELS[item.rating] ?? item.rating }}
           </span>
           <span v-if="item.issue_tag" class="issue-badge">
-            {{ ISSUE_TAG_LABELS[item.issue_tag] }}
+            {{ ISSUE_TAG_LABELS[item.issue_tag] ?? item.issue_tag }}
           </span>
           <span class="status-tag" :class="statusTone(item.admin_status)">
-            {{ ADMIN_STATUS_LABELS[item.admin_status] }}
+            {{ ADMIN_STATUS_LABELS[item.admin_status] ?? item.admin_status }}
           </span>
           <span class="feedback-time">
             #{{ item.id }} · {{ formatDateTime(item.created_at) }}
@@ -372,7 +372,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 .feedback-time {
   margin-left: auto;
   color: var(--ink-faint);
-  font-family: Georgia, serif;
+  font-family: var(--font-serif);
   font-size: 12px;
 }
 

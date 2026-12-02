@@ -23,7 +23,11 @@ const emit = defineEmits<{
 
 const cardRefs = new Map<number, HTMLElement>()
 const pulseIndex = ref<number | null>(null)
+const expandedIndices = ref<number[]>([])
 let pulseTimer: number | undefined
+let pulseFrame: number | undefined
+let pulseSeq = 0
+let disposed = false
 
 function accentClass(citation: Citation): string {
   if (citation.source_type === '时效通知' || citation.source_type === '校历') {
@@ -49,33 +53,70 @@ function setCardRef(
   }
 }
 
+function clearPulseFrame(): void {
+  if (pulseFrame !== undefined) {
+    window.cancelAnimationFrame(pulseFrame)
+    pulseFrame = undefined
+  }
+}
+
+function clearPulseTimer(): void {
+  if (pulseTimer !== undefined) {
+    window.clearTimeout(pulseTimer)
+    pulseTimer = undefined
+  }
+}
+
+function isLongExcerpt(citation: Citation): boolean {
+  return citation.excerpt.length > 240
+}
+
+function isExcerptExpanded(index: number): boolean {
+  return expandedIndices.value.includes(index)
+}
+
+function toggleExcerpt(index: number): void {
+  if (isExcerptExpanded(index)) {
+    expandedIndices.value = expandedIndices.value.filter((item) => item !== index)
+  } else {
+    expandedIndices.value = [...expandedIndices.value, index]
+  }
+}
+
 watch(
   () => [props.activeIndex, props.pulseToken ?? 0] as const,
   async ([index]) => {
+    // 重触发前先取消上一帧，避免两个脉冲动画叠加或卸载后仍写入状态。
+    const runId = ++pulseSeq
+    clearPulseFrame()
+    clearPulseTimer()
     if (index === null) {
       pulseIndex.value = null
       return
     }
     await nextTick()
+    if (disposed || runId !== pulseSeq) {
+      return
+    }
     cardRefs.get(index)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 
-    if (pulseTimer !== undefined) {
-      window.clearTimeout(pulseTimer)
-    }
     pulseIndex.value = null
-    window.requestAnimationFrame(() => {
+    pulseFrame = window.requestAnimationFrame(() => {
+      pulseFrame = undefined
       pulseIndex.value = index
     })
     pulseTimer = window.setTimeout(() => {
+      pulseTimer = undefined
       pulseIndex.value = null
     }, 1250)
   },
+  { immediate: true },
 )
 
 onBeforeUnmount(() => {
-  if (pulseTimer !== undefined) {
-    window.clearTimeout(pulseTimer)
-  }
+  disposed = true
+  clearPulseFrame()
+  clearPulseTimer()
 })
 </script>
 
@@ -126,7 +167,23 @@ onBeforeUnmount(() => {
         抓取于 {{ formatDateTime(citation.fetched_at) }}
       </p>
 
-      <p class="source-excerpt">{{ citation.excerpt }}</p>
+      <p
+        class="source-excerpt"
+        :class="{ 'is-expanded': isExcerptExpanded(citation.index) }"
+      >
+        {{ citation.excerpt }}
+      </p>
+
+      <button
+        v-if="isLongExcerpt(citation)"
+        type="button"
+        class="excerpt-toggle"
+        :aria-expanded="isExcerptExpanded(citation.index)"
+        @click.stop="toggleExcerpt(citation.index)"
+        @keydown.stop
+      >
+        {{ isExcerptExpanded(citation.index) ? '收起' : '展开全文' }}
+      </button>
 
       <a
         v-if="safeExternalUrl(citation.source_url)"
@@ -135,6 +192,7 @@ onBeforeUnmount(() => {
         target="_blank"
         rel="noopener noreferrer"
         @click.stop
+        @keydown.stop
       >
         <span>查看原文</span>
         <svg viewBox="0 0 12 12" aria-hidden="true">
@@ -347,6 +405,27 @@ onBeforeUnmount(() => {
   line-height: 1.8;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 7;
+}
+
+.source-excerpt.is-expanded {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+}
+
+.excerpt-toggle {
+  padding: 2px 0;
+  margin-top: 6px;
+  color: var(--indigo);
+  background: transparent;
+  border: 0;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-underline-offset: 3px;
+}
+
+.excerpt-toggle:hover {
+  text-decoration: underline;
 }
 
 .source-link {

@@ -13,12 +13,15 @@ const baseURL = API_BASE_URL
 export class ApiRequestError extends Error {
   readonly code: string
   readonly status: number | undefined
+  // 保留后端 422 的字段级校验详情，供 UI 拼接具体错误提示。
+  readonly detail: unknown
 
-  constructor(message: string, code: string, status?: number) {
+  constructor(message: string, code: string, status?: number, detail?: unknown) {
     super(message)
     this.name = 'ApiRequestError'
     this.code = code
     this.status = status
+    this.detail = detail
   }
 }
 
@@ -69,6 +72,7 @@ http.interceptors.response.use(
         payload?.message || '请求处理失败，请稍后重试',
         payload?.code || 'REQUEST_FAILED',
         status,
+        payload?.detail,
       ),
     )
   },

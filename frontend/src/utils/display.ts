@@ -1,4 +1,5 @@
 import type { AdminStatus, IssueTag, Rating } from '@/api/feedback'
+import { ApiRequestError } from '@/api/http'
 import type { NoticeSourcePortal, NoticeType } from '@/api/notices'
 import type { PolicySourcePortal, PolicyStatus, RelationType } from '@/api/policies'
 import type { CitationSourceType } from '@/api/qa'
@@ -235,6 +236,50 @@ export function truncate(value: string, length: number): string {
   return `${value.slice(0, length)}…`
 }
 
+interface FieldErrorEntry {
+  loc?: unknown
+  msg?: unknown
+}
+
+function formatDetailLocation(loc: unknown): string {
+  if (!Array.isArray(loc)) {
+    return ''
+  }
+  return loc
+    .filter((part) => part !== 'body' && part !== 'query' && part !== 'path')
+    .map((part) => String(part))
+    .join('.')
+}
+
+function fieldErrorMessages(detail: unknown): string[] {
+  if (!Array.isArray(detail)) {
+    return []
+  }
+  return detail
+    .map((entry) => {
+      if (typeof entry === 'string') {
+        return entry.trim()
+      }
+      if (!entry || typeof entry !== 'object') {
+        return ''
+      }
+      const { loc, msg } = entry as FieldErrorEntry
+      if (typeof msg !== 'string' || !msg.trim()) {
+        return ''
+      }
+      const field = formatDetailLocation(loc)
+      return field ? `${field}：${msg.trim()}` : msg.trim()
+    })
+    .filter(Boolean)
+}
+
 export function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiRequestError) {
+    const fieldErrors = fieldErrorMessages(error.detail)
+    if (fieldErrors.length) {
+      const summary = fieldErrors.join('；')
+      return error.message ? `${error.message}：${summary}` : summary
+    }
+  }
   return error instanceof Error && error.message ? error.message : fallback
 }

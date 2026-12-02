@@ -181,7 +181,7 @@ const missingNoticeSourceIds = computed(() => {
       <aside class="process-list surface">
         <div class="list-head">
           <span>事项</span>
-          <span>{{ processes.length }}</span>
+          <span>{{ filteredProcesses.length }}</span>
         </div>
 
         <div class="list-body">

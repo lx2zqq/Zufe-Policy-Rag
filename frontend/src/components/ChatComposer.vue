@@ -56,7 +56,13 @@ function handleInput(event: Event): void {
 }
 
 function handleKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (
+    event.key === 'Enter' &&
+    !event.shiftKey &&
+    !event.isComposing &&
+    event.keyCode !== 229 &&
+    Boolean(props.modelValue.trim())
+  ) {
     event.preventDefault()
     if (!props.streaming) {
       emit('send')
@@ -310,13 +316,19 @@ function handlePrimaryAction(): void {
   box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.07);
 }
 
+.composer-select :deep(.el-select__selection) {
+  min-width: 0;
+}
+
 .composer-select :deep(.el-select__placeholder),
 .composer-select :deep(.el-select__selected-item) {
+  min-width: 0;
   padding-right: 2px;
-  overflow: visible;
+  overflow: hidden;
   color: var(--ink-faint);
   font-size: 13px;
-  text-overflow: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .composer-select :deep(.el-select__caret) {

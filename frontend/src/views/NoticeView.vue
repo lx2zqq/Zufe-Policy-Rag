@@ -68,6 +68,7 @@ const loading = ref(false)
 const loadError = ref('')
 const expandedIds = ref<number[]>([])
 let searchTimer: number | undefined
+let loadRequestSeq = 0
 
 const calendarNotices = ref<NoticeListItem[]>([])
 const calendarLoading = ref(false)
@@ -100,6 +101,8 @@ onMounted(() => {
   const keyword = routeKeyword()
   if (keyword) {
     filters.keyword = keyword
+    // 从办事清单跳到已过期来源通知时，若仍只筛“未过期”会显示空页。
+    filters.onlyActive = false
   }
   void loadNotices()
   void loadCalendar()
@@ -119,6 +122,7 @@ watch(
       return
     }
     filters.keyword = keyword
+    filters.onlyActive = false
     applyFilters()
   },
 )
@@ -139,8 +143,18 @@ function scheduleSearch(): void {
   }, 300)
 }
 
+function clearKeywordQuery(): void {
+  if (!('keyword' in route.query)) {
+    return
+  }
+  const nextQuery = { ...route.query }
+  delete nextQuery.keyword
+  void router.replace({ path: route.path, query: nextQuery })
+}
+
 function clearSearch(): void {
   filters.keyword = ''
+  clearKeywordQuery()
   applyFilters()
 }
 
@@ -154,10 +168,11 @@ function askAboutNotice(notice: NoticeListItem): void {
 }
 
 async function loadNotices(): Promise<void> {
+  const requestId = ++loadRequestSeq
   loading.value = true
   loadError.value = ''
   try {
-    result.value = await listNotices({
+    const response = await listNotices({
       page: result.value.page,
       page_size: result.value.page_size,
       notice_type: filters.type || undefined,
@@ -165,11 +180,20 @@ async function loadNotices(): Promise<void> {
       only_active: filters.onlyActive,
       keyword: filters.keyword.trim() || undefined,
     })
+    if (requestId !== loadRequestSeq) {
+      return
+    }
+    result.value = response
     expandedIds.value = []
   } catch (error) {
+    if (requestId !== loadRequestSeq) {
+      return
+    }
     loadError.value = errorMessage(error, '通知加载失败')
   } finally {
-    loading.value = false
+    if (requestId === loadRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -214,6 +238,7 @@ function resetFilters(): void {
   filters.source = ''
   filters.onlyActive = true
   filters.keyword = ''
+  clearKeywordQuery()
   result.value.page = 1
   void loadNotices()
 }
@@ -414,7 +439,7 @@ function typeClass(type: NoticeType): string {
                       stroke-width="1.2"
                     />
                   </svg>
-                  {{ NOTICE_TYPE_LABELS[notice.notice_type] }}
+                  {{ NOTICE_TYPE_LABELS[notice.notice_type] ?? notice.notice_type }}
                 </span>
                 <span
                   v-if="notice.is_expired"
@@ -427,7 +452,7 @@ function typeClass(type: NoticeType): string {
 
               <h3>{{ notice.title }}</h3>
               <p class="notice-sub">
-                {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] }} · 抓取
+                {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal }} · 抓取
                 {{ formatDateTime(notice.fetched_at) }}
               </p>
               <p class="notice-content" :class="{ expanded: isExpanded(notice.id) }">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
 import { reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import BrandMark from '@/components/BrandMark.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -47,6 +47,10 @@ function resolveError(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
+function passwordTooLong(value: string): boolean {
+  return new TextEncoder().encode(value).length > 72
+}
+
 async function submitLogin(): Promise<void> {
   errorMessage.value = ''
   if (!loginForm.username.trim()) {
@@ -55,6 +59,10 @@ async function submitLogin(): Promise<void> {
   }
   if (!loginForm.password) {
     errorMessage.value = '请输入密码'
+    return
+  }
+  if (passwordTooLong(loginForm.password)) {
+    errorMessage.value = '密码过长：UTF-8 编码后不能超过 72 字节'
     return
   }
 
@@ -84,6 +92,10 @@ async function submitRegister(): Promise<void> {
   }
   if (registerForm.password.length < 8) {
     errorMessage.value = '密码至少需要 8 位'
+    return
+  }
+  if (passwordTooLong(registerForm.password)) {
+    errorMessage.value = '密码过长：UTF-8 编码后不能超过 72 字节'
     return
   }
   if (grade && !/^\d{4}$/.test(grade)) {
@@ -276,6 +288,10 @@ async function submitRegister(): Promise<void> {
               创建账号
             </el-button>
           </form>
+
+          <div class="guest-entry">
+            <RouterLink to="/chat">返回问答（访客浏览）</RouterLink>
+          </div>
         </div>
       </main>
     </div>
@@ -543,6 +559,24 @@ async function submitRegister(): Promise<void> {
 
 .login-main :deep(.el-alert) {
   border-radius: 10px;
+}
+
+.guest-entry {
+  margin-top: 18px;
+  text-align: center;
+}
+
+.guest-entry a {
+  color: var(--ink-muted);
+  font-size: 13px;
+  text-decoration: none;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.guest-entry a:hover {
+  color: var(--indigo);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 @keyframes form-in {

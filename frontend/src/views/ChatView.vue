@@ -36,9 +36,13 @@ const router = useRouter()
 const auth = useAuthStore()
 const chat = useChatStore()
 
-const baseGrades = ['2023', '2024', '2025', '2026']
 const gradeOptions = computed(() => {
-  const values = new Set(baseGrades)
+  const currentYear = new Date().getFullYear()
+  const values = new Set<string>()
+  // 覆盖近 5 年与次年，避免跨年后年级选项过期。
+  for (let year = currentYear - 4; year <= currentYear + 1; year += 1) {
+    values.add(String(year))
+  }
   if (auth.user?.grade) {
     values.add(auth.user.grade)
   }
@@ -841,7 +845,7 @@ function tokenTitle(message: ChatMessage): string {
                           重新生成
                         </button>
                         <span v-if="message.feedback" class="feedback-done">
-                          {{ RATING_LABELS[message.feedback] }}
+                          {{ RATING_LABELS[message.feedback] ?? message.feedback }}
                         </span>
                         <template v-else-if="message.recordId || !auth.isAuthenticated">
                           <button
@@ -933,7 +937,7 @@ function tokenTitle(message: ChatMessage): string {
     <el-drawer
       v-model="sessionDrawer"
       direction="ltr"
-      size="320px"
+      size="min(320px, 86vw)"
       :with-header="false"
       class="chat-drawer"
     >
@@ -962,6 +966,7 @@ function tokenTitle(message: ChatMessage): string {
   display: flex;
   flex-direction: column;
   height: calc(100vh - var(--nav-height));
+  height: calc(100dvh - var(--nav-height));
   overflow: hidden;
   background: var(--surface);
 }

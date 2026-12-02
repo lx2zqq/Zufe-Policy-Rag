@@ -22,6 +22,10 @@ const fallbackActive = computed(
 const fallbackNote = computed(() =>
   fallbackActive.value ? '部分检索步骤未完成，已切换基础检索继续回答。' : '',
 )
+const cleanedFallbackReason = computed(() => {
+  const reason = props.fallbackReason?.trim()
+  return reason ? cleanSummary(reason) : ''
+})
 
 const totalElapsed = computed(() =>
   props.steps.reduce((total, step) => total + (step.elapsedMs ?? 0), 0),
@@ -142,6 +146,9 @@ function cleanSummary(text: string): string {
 
     <div v-if="open" class="trace-detail">
       <p v-if="fallbackNote" class="fallback-note">{{ fallbackNote }}</p>
+      <p v-if="cleanedFallbackReason" class="fallback-reason">
+        {{ cleanedFallbackReason }}
+      </p>
 
       <p v-if="!steps.length" class="trace-empty">
         {{ live ? '正在初始化检索…' : '本轮没有记录检索步骤' }}
@@ -163,7 +170,7 @@ function cleanSummary(text: string): string {
             {{ statusLabel(step.status) }}
           </span>
           <span v-if="step.elapsedMs !== undefined" class="step-time">
-            {{ step.elapsedMs }}ms
+            {{ formatDuration(step.elapsedMs) }}
           </span>
         </li>
       </ol>
@@ -274,6 +281,15 @@ function cleanSummary(text: string): string {
   border-radius: 7px;
   font-size: 12px;
   line-height: 1.6;
+}
+
+.fallback-reason {
+  padding: 0 2px;
+  margin: 0 0 7px;
+  color: var(--ink-faint);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .trace-empty {

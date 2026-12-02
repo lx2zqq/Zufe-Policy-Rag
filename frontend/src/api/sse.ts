@@ -183,5 +183,6 @@ async function buildRequestError(response: Response): Promise<ApiRequestError> {
     payload?.message || `请求失败（HTTP ${response.status}）`,
     payload?.code || 'STREAM_REQUEST_FAILED',
     response.status,
+    payload?.detail,
   )
 }

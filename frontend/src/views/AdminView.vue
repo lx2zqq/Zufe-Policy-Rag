@@ -36,6 +36,7 @@ const reportLoading = ref(true)
 const reportError = ref('')
 const busyAction = ref<'rebuild' | 'refresh' | null>(null)
 const activeTab = ref<TabKey>('documents')
+const noticeRefreshToken = ref(0)
 
 onMounted(() => {
   void loadReport()
@@ -108,6 +109,8 @@ async function handleRefreshNotices(mode: 'smoke' | 'full'): Promise<void> {
       ElMessage.success(summary)
     }
     await loadReport()
+    // 通知快照已变化，联动通知管理列表重新拉取。
+    noticeRefreshToken.value += 1
   } catch (error) {
     ElMessage.error(errorMessage(error, '通知刷新失败'))
   } finally {
@@ -143,7 +146,11 @@ async function handleRefreshNotices(mode: 'smoke' | 'full'): Promise<void> {
     <div class="admin-content">
       <DocumentAdmin v-if="activeTab === 'documents'" @changed="loadReport" />
       <RelationAdmin v-else-if="activeTab === 'relations'" @changed="loadReport" />
-      <NoticeAdmin v-else-if="activeTab === 'notices'" @changed="loadReport" />
+      <NoticeAdmin
+        v-else-if="activeTab === 'notices'"
+        :refresh-token="noticeRefreshToken"
+        @changed="loadReport"
+      />
       <FeedbackAdmin
         v-else-if="activeTab === 'feedbacks'"
         @changed="loadReport"

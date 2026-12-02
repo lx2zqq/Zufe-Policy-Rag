@@ -117,11 +117,20 @@ function openEdit(item: ProcessChecklistItem): void {
   dialogVisible.value = true
 }
 
-function parseIds(value: string): number[] {
-  const ids = value
+function parseIds(value: string, label: string): number[] {
+  const parts = value
     .split(/[,，、\s]+/)
-    .map((part) => Number(part.trim()))
-    .filter((id) => Number.isInteger(id) && id > 0)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const ids: number[] = []
+  for (const part of parts) {
+    const id = Number(part)
+    if (!/^\d+$/.test(part) || !Number.isSafeInteger(id) || id <= 0) {
+      // 不再静默忽略非法 ID，避免用户以为关联已保存。
+      throw new Error(`${label}「${part}」不是合法的正整数`)
+    }
+    ids.push(id)
+  }
   return Array.from(new Set(ids))
 }
 
@@ -137,9 +146,16 @@ function buildPayload(): ProcessChecklistCreatePayload {
     location: form.location.trim() || null,
     deadline: form.deadline.trim() || null,
     basis_clauses: form.basis_clauses.trim() || null,
-    source_doc_ids: parseIds(form.source_doc_ids_text),
-    source_notice_ids: parseIds(form.source_notice_ids_text),
+    source_doc_ids: parseIds(form.source_doc_ids_text, '关联政策 ID'),
+    source_notice_ids: parseIds(form.source_notice_ids_text, '关联通知 ID'),
   }
+}
+
+function handleDialogVisibleChange(visible: boolean): void {
+  if (!visible && saving.value) {
+    return
+  }
+  dialogVisible.value = visible
 }
 
 async function saveProcess(): Promise<void> {
@@ -150,10 +166,16 @@ async function saveProcess(): Promise<void> {
   if (saving.value) {
     return
   }
+  let payload: ProcessChecklistCreatePayload
+  try {
+    payload = buildPayload()
+  } catch (error) {
+    formError.value = errorMessage(error, '关联 ID 格式有误')
+    return
+  }
   saving.value = true
   formError.value = ''
   try {
-    const payload = buildPayload()
     if (editingId.value === null) {
       await createProcess(payload)
       ElMessage.success('办事流程已新增')
@@ -291,6 +313,7 @@ function stepCount(item: ProcessChecklistItem): number {
               type="danger"
               plain
               :loading="deletingId === item.id"
+              :disabled="deletingId !== null && deletingId !== item.id"
               @click="removeProcess(item)"
             >
               删除
@@ -301,12 +324,15 @@ function stepCount(item: ProcessChecklistItem): number {
     </section>
 
     <el-dialog
-      v-model="dialogVisible"
+      :model-value="dialogVisible"
       :title="dialogTitle"
       width="min(760px, 94vw)"
       class="admin-dialog"
       destroy-on-close
       :close-on-click-modal="!saving"
+      :close-on-press-escape="!saving"
+      :show-close="!saving"
+      @update:model-value="handleDialogVisibleChange"
     >
       <div class="process-form">
         <label class="form-field">
@@ -395,7 +421,7 @@ function stepCount(item: ProcessChecklistItem): number {
 
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="dialogVisible = false">取消</el-button>
+          <el-button :disabled="saving" @click="dialogVisible = false">取消</el-button>
           <el-button type="primary" :loading="saving" @click="saveProcess">
             保存
           </el-button>

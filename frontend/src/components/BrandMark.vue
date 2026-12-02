@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useId } from 'vue'
+
 withDefaults(
   defineProps<{
     size?: number
@@ -9,6 +11,10 @@ withDefaults(
     inverse: false,
   },
 )
+
+// 多实例共享页面时，固定渐变 ID 会互相覆盖；useId 生成页内唯一 ID。
+const gradientId = `brand-seal-indigo-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
+const gradientFill = `url(#${gradientId})`
 </script>
 
 <template>
@@ -23,7 +29,7 @@ withDefaults(
   >
     <defs>
       <linearGradient
-        id="brand-seal-indigo"
+        :id="gradientId"
         x1="8"
         y1="4"
         x2="34"
@@ -41,6 +47,7 @@ withDefaults(
       width="38.5"
       height="38.5"
       rx="11"
+      :fill="gradientFill"
       stroke="rgba(255, 255, 255, 0.14)"
       stroke-width="1"
     />
@@ -88,10 +95,6 @@ withDefaults(
   display: block;
   flex: 0 0 auto;
   filter: drop-shadow(0 3px 7px rgba(20, 43, 72, 0.28));
-}
-
-.seal-bg {
-  fill: url(#brand-seal-indigo);
 }
 
 .brand-seal.is-inverse {

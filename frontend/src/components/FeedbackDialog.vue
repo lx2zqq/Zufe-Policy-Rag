@@ -41,7 +41,17 @@ watch(
 )
 
 function close(): void {
+  if (submitting.value) {
+    return
+  }
   emit('update:modelValue', false)
+}
+
+function handleVisibleChange(visible: boolean): void {
+  if (!visible && submitting.value) {
+    return
+  }
+  emit('update:modelValue', visible)
 }
 
 async function submit(): Promise<void> {
@@ -59,7 +69,8 @@ async function submit(): Promise<void> {
     })
     ElMessage.success('反馈已提交')
     emit('submitted')
-    close()
+    // 提交成功时 submitting 仍为 true，直接关闭而不走带锁的 close()。
+    emit('update:modelValue', false)
   } catch (error) {
     submitError.value = errorMessage(error, '反馈提交失败，请稍后重试')
   } finally {
@@ -75,7 +86,10 @@ async function submit(): Promise<void> {
     width="440px"
     append-to-body
     class="feedback-dialog"
-    @update:model-value="emit('update:modelValue', $event)"
+    :close-on-click-modal="!submitting"
+    :close-on-press-escape="!submitting"
+    :show-close="!submitting"
+    @update:model-value="handleVisibleChange"
   >
     <div class="feedback-form">
       <div class="form-field">
@@ -89,7 +103,7 @@ async function submit(): Promise<void> {
             :class="{ active: issueTag === tag }"
             @click="issueTag = tag"
           >
-            {{ ISSUE_TAG_LABELS[tag] }}
+            {{ ISSUE_TAG_LABELS[tag] ?? tag }}
           </button>
         </div>
       </div>
@@ -112,8 +126,15 @@ async function submit(): Promise<void> {
 
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="close">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">提交</el-button>
+        <el-button :disabled="submitting" @click="close">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="submitting"
+          :disabled="!recordId"
+          @click="submit"
+        >
+          提交
+        </el-button>
       </div>
     </template>
   </el-dialog>

@@ -61,7 +61,7 @@ const metrics = computed<KpiItem[]>(() => {
     },
     {
       key: 'feedback',
-      label: '待反馈',
+      label: '待处理反馈',
       value: report.pending_feedbacks,
       warn: report.pending_feedbacks > 0,
     },
@@ -101,7 +101,12 @@ const metrics = computed<KpiItem[]>(() => {
       </div>
 
       <div class="kpi-actions">
-        <button type="button" class="ghost-button" :disabled="loading" @click="emit('refresh')">
+        <button
+          type="button"
+          class="ghost-button"
+          :disabled="loading || Boolean(busy)"
+          @click="emit('refresh')"
+        >
           重新检测
         </button>
         <button

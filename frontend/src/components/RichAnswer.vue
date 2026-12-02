@@ -28,7 +28,7 @@ const emit = defineEmits<{
   cite: [index: number]
 }>()
 
-const TABLE_DELIMITER_CELL = /^:?-{3,}:?$/
+const TABLE_DELIMITER_CELL = /^:?-{1,}:?$/
 
 const knownIndices = computed(() => props.citations.map((item) => item.index))
 const blocks = computed<AnswerBlock[]>(() => parseBlocks(props.content))
@@ -42,7 +42,7 @@ function parseBlocks(content: string): AnswerBlock[] {
 
   const flushParagraph = (): void => {
     if (paragraph.length) {
-      blocks.push({ kind: 'paragraph', text: paragraph.join(' ') })
+      blocks.push({ kind: 'paragraph', text: joinParagraph(paragraph) })
       paragraph = []
     }
   }
@@ -94,12 +94,12 @@ function parseBlocks(content: string): AnswerBlock[] {
       continue
     }
 
-    const heading = trimmed.match(/^(#{1,4})\s+(.*)$/)
+    const heading = trimmed.match(/^(#{1,6})\s+(.*)$/)
     if (heading) {
       flushAll()
       blocks.push({
         kind: 'heading',
-        level: Math.min(heading[1].length + 2, 5),
+        level: heading[1].length,
         text: heading[2],
       })
       continue
@@ -114,7 +114,17 @@ function parseBlocks(content: string): AnswerBlock[] {
     const quote = trimmed.match(/^>\s?(.*)$/)
     if (quote) {
       flushAll()
-      blocks.push({ kind: 'quote', text: quote[1] })
+      const quoteLines = [quote[1]]
+      // 连续引用行合并为同一个 blockquote，避免逐行生成多个引用块。
+      while (index + 1 < lines.length) {
+        const nextQuote = lines[index + 1].trim().match(/^>\s?(.*)$/)
+        if (!nextQuote) {
+          break
+        }
+        quoteLines.push(nextQuote[1])
+        index += 1
+      }
+      blocks.push({ kind: 'quote', text: quoteLines.join('\n') })
       continue
     }
 
@@ -124,23 +134,31 @@ function parseBlocks(content: string): AnswerBlock[] {
         : null
     if (table) {
       flushAll()
-      const { headers, aligns } = table
-      const rows: string[][] = []
+      const headers = [...table.headers]
+      const aligns = [...table.aligns]
+      const rawRows: string[][] = []
       index += 2
       while (index < lines.length) {
         const rowLine = lines[index].trim()
         if (!rowLine || !rowLine.includes('|') || isTableDelimiter(rowLine)) {
           break
         }
-        const cells = splitTableRow(rowLine)
-        rows.push(
-          Array.from({ length: headers.length }, (_, cellIndex) =>
-            cells[cellIndex] ?? '',
-          ),
-        )
+        rawRows.push(splitTableRow(rowLine))
         index += 1
       }
       index -= 1
+      // 行内多出的单元格保留，并补齐表头与短板行，避免数据被静默丢弃。
+      const columnCount = Math.max(
+        headers.length,
+        ...rawRows.map((row) => row.length),
+      )
+      while (headers.length < columnCount) {
+        headers.push('')
+        aligns.push(null)
+      }
+      const rows = rawRows.map((row) =>
+        Array.from({ length: columnCount }, (_, cellIndex) => row[cellIndex] ?? ''),
+      )
       blocks.push({ kind: 'table', headers, aligns, rows })
       continue
     }
@@ -168,18 +186,88 @@ function parseBlocks(content: string): AnswerBlock[] {
 }
 
 function splitTableRow(line: string): string[] {
-  let value = line.trim()
-  if (value.startsWith('|')) {
-    value = value.slice(1)
+  const value = line.trim()
+  let start = 0
+  let end = value.length
+  if (value[start] === '|') {
+    start += 1
   }
-  if (value.endsWith('|')) {
-    value = value.slice(0, -1)
+  // 末尾竖线若被反斜杠转义则属于单元格内容，不能当作表格外框剥离。
+  if (end > start && value[end - 1] === '|' && !isEscaped(value, end - 1)) {
+    end -= 1
   }
-  // 先把转义竖线替换为哨兵，避免被误当作单元格分隔符。
-  return value
-    .replace(/\\\|/g, '\u0001')
-    .split('|')
-    .map((cell) => cell.replace(/\u0001/g, '|').trim())
+
+  const cells: string[] = []
+  let cell = ''
+  let codeFence = 0
+  // 单次扫描状态机：反引号内的竖线与转义 \| 均不参与分列。
+  for (let index = start; index < end; index += 1) {
+    const char = value[index]
+    if (char === '\\' && value[index + 1] === '|') {
+      cell += '|'
+      index += 1
+      continue
+    }
+    if (char === '`') {
+      let runLength = 1
+      while (value[index + runLength] === '`') {
+        runLength += 1
+      }
+      if (codeFence === 0) {
+        codeFence = runLength
+      } else if (codeFence === runLength) {
+        codeFence = 0
+      }
+      cell += '`'.repeat(runLength)
+      index += runLength - 1
+      continue
+    }
+    if (char === '|' && codeFence === 0) {
+      cells.push(cell.trim())
+      cell = ''
+      continue
+    }
+    cell += char
+  }
+  cells.push(cell.trim())
+  return cells
+}
+
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0
+  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) {
+    backslashes += 1
+  }
+  return backslashes % 2 === 1
+}
+
+function joinParagraph(lines: string[]): string {
+  return lines.reduce((result, line) => {
+    if (!result) {
+      return line
+    }
+    return `${result}${needsParagraphSpace(result, line) ? ' ' : ''}${line}`
+  }, '')
+}
+
+function needsParagraphSpace(left: string, right: string): boolean {
+  if (!left || !right) {
+    return false
+  }
+  // 中文软换行直接拼接，避免出现半角空格；中英混排仍保留必要空格。
+  return (
+    !isCjkCharacter(left[left.length - 1]) &&
+    !isCjkCharacter(right[0])
+  )
+}
+
+function isCjkCharacter(char: string): boolean {
+  const code = char.charCodeAt(0)
+  return (
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0x3000 && code <= 0x303f) ||
+    (code >= 0xff00 && code <= 0xffef)
+  )
 }
 
 function parseTableShape(
@@ -386,6 +474,7 @@ function alignClass(align?: TableAlign): string {
   border-radius: 12px;
   font-size: 15px;
   line-height: 1.8;
+  white-space: pre-wrap;
 }
 
 .rich-answer blockquote p {

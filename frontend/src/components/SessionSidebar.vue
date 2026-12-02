@@ -68,33 +68,36 @@ const groups = computed<SessionGroup[]>(() => {
       <template v-else>
         <section v-for="group in groups" :key="group.label" class="session-group">
           <p class="session-label">{{ group.label }}</p>
-          <button
+          <div
             v-for="session in group.items"
             :key="session.id"
-            type="button"
             class="session-item"
             :class="{ active: session.id === activeId }"
-            @click="emit('select', session.id)"
           >
-            <span class="item-copy">
-              <span class="item-title">{{ session.title }}</span>
-              <small>
-                {{ formatRelativeTime(session.updated_at) }} · {{ session.record_count }} 轮
-              </small>
-            </span>
-            <span
+            <button
+              type="button"
+              class="item-open"
+              @click="emit('select', session.id)"
+            >
+              <span class="item-copy">
+                <span class="item-title">{{ session.title }}</span>
+                <small>
+                  {{ formatRelativeTime(session.updated_at) }} · {{ session.record_count }} 轮
+                </small>
+              </span>
+            </button>
+            <button
+              type="button"
               class="item-delete"
-              role="button"
-              tabindex="0"
               title="删除会话"
+              aria-label="删除会话"
               @click.stop="emit('remove', session)"
-              @keydown.enter.stop="emit('remove', session)"
             >
               <svg viewBox="0 0 12 12" aria-hidden="true">
                 <path d="m3 3 6 6M9 3 3 9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.2" />
               </svg>
-            </span>
-          </button>
+            </button>
+          </div>
         </section>
       </template>
     </div>
@@ -229,11 +232,7 @@ const groups = computed<SessionGroup[]>(() => {
   align-items: center;
   width: 100%;
   padding: 8px 9px;
-  text-align: left;
-  background: transparent;
-  border: 0;
   border-radius: 9px;
-  cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease);
 }
 
@@ -243,6 +242,23 @@ const groups = computed<SessionGroup[]>(() => {
 
 .session-item.active {
   background: var(--indigo-faint);
+}
+
+.item-open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.item-open:focus-visible {
+  outline: 2px solid rgba(30, 58, 95, 0.35);
+  outline-offset: 2px;
 }
 
 .item-copy {
@@ -276,9 +292,13 @@ const groups = computed<SessionGroup[]>(() => {
   flex: 0 0 auto;
   width: 20px;
   height: 20px;
+  padding: 0;
   color: var(--ink-muted);
+  background: transparent;
+  border: 0;
   border-radius: 6px;
   opacity: 0;
+  cursor: pointer;
   place-items: center;
   transition:
     color var(--dur-fast) var(--ease),
@@ -287,7 +307,9 @@ const groups = computed<SessionGroup[]>(() => {
 }
 
 .session-item:hover .item-delete,
-.session-item.active .item-delete {
+.session-item.active .item-delete,
+.session-item:focus-within .item-delete,
+.item-delete:focus-visible {
   opacity: 1;
 }
 

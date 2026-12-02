@@ -4,6 +4,7 @@ import { computed } from 'vue'
 type InlineToken =
   | { kind: 'text'; text: string }
   | { kind: 'strong'; text: string }
+  | { kind: 'italic'; text: string }
   | { kind: 'code'; text: string }
   | { kind: 'citation'; text: string; index: number }
 
@@ -21,7 +22,7 @@ const tokens = computed<InlineToken[]>(() => tokenize(props.text))
 
 function tokenize(text: string): InlineToken[] {
   const result: InlineToken[] = []
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[\d{1,3}\])/g
+  const pattern = /(\*\*(.+?)\*\*|`[^`]+`|\[\d{1,3}\]|\*[^*\n]+\*)/g
   let lastIndex = 0
   for (const match of text.matchAll(pattern)) {
     const start = match.index ?? 0
@@ -37,6 +38,8 @@ function tokenize(text: string): InlineToken[] {
       })
     } else if (raw.startsWith('**')) {
       result.push({ kind: 'strong', text: raw.slice(2, -2) })
+    } else if (raw.startsWith('*')) {
+      result.push({ kind: 'italic', text: raw.slice(1, -1) })
     } else {
       result.push({ kind: 'code', text: raw.slice(1, -1) })
     }
@@ -51,7 +54,20 @@ function tokenize(text: string): InlineToken[] {
 
 <template>
   <template v-for="(token, index) in tokens" :key="index">
-    <strong v-if="token.kind === 'strong'">{{ token.text }}</strong>
+    <strong v-if="token.kind === 'strong'">
+      <InlineText
+        :text="token.text"
+        :known-indices="knownIndices"
+        @cite="emit('cite', $event)"
+      />
+    </strong>
+    <em v-else-if="token.kind === 'italic'">
+      <InlineText
+        :text="token.text"
+        :known-indices="knownIndices"
+        @cite="emit('cite', $event)"
+      />
+    </em>
     <code v-else-if="token.kind === 'code'" class="inline-code">{{ token.text }}</code>
     <button
       v-else-if="token.kind === 'citation' && known.has(token.index)"
@@ -81,7 +97,7 @@ function tokenize(text: string): InlineToken[] {
   border: 1px solid rgba(16, 24, 40, 0.05);
   border-radius: 5px;
   font-family: var(--font-mono);
-  font-size: 0.86em;
+  font-size: max(12px, 0.86em);
 }
 
 .cite-badge {
@@ -98,7 +114,7 @@ function tokenize(text: string): InlineToken[] {
   border-radius: 5px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1;

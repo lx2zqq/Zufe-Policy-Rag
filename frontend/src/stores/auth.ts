@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { fetchMeApi, loginApi, registerApi } from '@/api/auth'
-import { clearToken, readToken, saveToken } from '@/api/token'
+import { TOKEN_STORAGE_KEY, clearToken, readToken, saveToken } from '@/api/token'
 import type { AuthResponse, LoginPayload, RegisterPayload, User } from '@/api/types'
 import { useChatStore } from '@/stores/chat'
 
@@ -57,6 +57,32 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     clearToken()
     useChatStore().reset()
+  }
+
+  /**
+   * 多标签页登录态同步：其他标签页登出、登录或切号后，本页立即丢弃旧会话并重新校验用户。
+   * storage 事件只在其他标签页写入时触发，因此不会与当前页的 login/logout 相互递归。
+   */
+  function handleStorage(event: StorageEvent): void {
+    if (event.key !== TOKEN_STORAGE_KEY) {
+      return
+    }
+    const nextToken = event.newValue
+    if (nextToken === token.value) {
+      return
+    }
+    token.value = nextToken
+    user.value = null
+    useChatStore().reset()
+    if (nextToken) {
+      void fetchCurrentUser().catch(() => {
+        // token 失效时由 HTTP/SSE 的 401 广播统一清理，避免多标签页重复登出。
+      })
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', handleStorage)
   }
 
   return {

@@ -572,7 +572,7 @@ async function saveEdit(): Promise<void> {
           <div class="preview-head">
             <div>
               <span class="status-tag" :class="statusToneClass(uploadResult.status)">
-                {{ POLICY_STATUS_LABELS[uploadResult.status] }}
+                {{ POLICY_STATUS_LABELS[uploadResult.status] ?? uploadResult.status }}
               </span>
               <h3>{{ uploadResult.document.title }}</h3>
               <p>
@@ -665,13 +665,13 @@ async function saveEdit(): Promise<void> {
           <div class="policy-main">
             <div class="policy-title-row">
               <span class="status-tag" :class="statusToneClass(policy.status)">
-                {{ POLICY_STATUS_LABELS[policy.status] }}
+                {{ POLICY_STATUS_LABELS[policy.status] ?? policy.status }}
               </span>
               <strong>{{ policy.title }}</strong>
             </div>
             <p class="policy-number">{{ policy.doc_number ?? '未标注文号' }}</p>
             <div class="policy-meta">
-              <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] }}</span>
+              <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] ?? policy.source_portal }}</span>
               <span>{{ policy.category ?? '未分类' }}</span>
               <span>发文 {{ formatDate(policy.issue_date) }}</span>
               <span>适用 {{ policy.applicable_grades.join('、') || '未标注' }}</span>
@@ -1054,7 +1054,7 @@ async function saveEdit(): Promise<void> {
 .preview-count {
   flex: 0 0 auto;
   color: var(--indigo);
-  font-family: Georgia, serif;
+  font-family: var(--font-serif);
   font-size: 19px;
 }
 

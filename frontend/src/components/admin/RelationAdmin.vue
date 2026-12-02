@@ -322,7 +322,7 @@ async function submit(): Promise<void> {
               <small>{{ result.relation.new_doc_number ?? '未标注文号' }}</small>
             </div>
             <div class="result-arrow">
-              {{ RELATION_TYPE_LABELS[result.relation.relation_type] }} →
+              {{ RELATION_TYPE_LABELS[result.relation.relation_type] ?? result.relation.relation_type }} →
             </div>
             <div class="result-node">
               <span>旧版 · {{ policyStatusLabel(result.old_status) }}</span>
@@ -387,7 +387,7 @@ async function submit(): Promise<void> {
 
 .rule-strip strong {
   color: var(--ink);
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
 }
 
@@ -431,7 +431,7 @@ async function submit(): Promise<void> {
 
 .relation-type span {
   color: var(--indigo);
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 

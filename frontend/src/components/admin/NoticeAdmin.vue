@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import { patchNotice } from '@/api/admin'
 import type { NoticeUpdateRequest } from '@/api/admin'
@@ -13,6 +13,10 @@ import {
   formatDateTime,
   truncate,
 } from '@/utils/display'
+
+const props = defineProps<{
+  refreshToken?: number
+}>()
 
 const emit = defineEmits<{
   changed: []
@@ -79,6 +83,18 @@ onMounted(() => {
   void loadNotices()
 })
 
+watch(
+  () => props.refreshToken,
+  (value, previous) => {
+    if (value === undefined || value === previous) {
+      return
+    }
+    // 管理页刷新通知成功后，列表组件即使正在挂载也同步重新拉取。
+    result.value.page = 1
+    void loadNotices()
+  },
+)
+
 async function loadNotices(): Promise<void> {
   loading.value = true
   loadError.value = ''
@@ -100,6 +116,12 @@ async function loadNotices(): Promise<void> {
 function applyFilters(): void {
   result.value.page = 1
   void loadNotices()
+}
+
+function resetFilters(): void {
+  filters.type = ''
+  filters.keyword = ''
+  applyFilters()
 }
 
 function goToPage(page: number): void {
@@ -257,8 +279,10 @@ function replaceNotice(notice: NoticeListItem): void {
         clearable
         placeholder="标题或正文关键词"
         @keydown.enter="applyFilters"
+        @clear="applyFilters"
       />
       <el-button size="small" @click="applyFilters">检索</el-button>
+      <el-button size="small" @click="resetFilters">重置</el-button>
     </div>
 
     <div v-if="loading" class="list-loading">
@@ -285,7 +309,7 @@ function replaceNotice(notice: NoticeListItem): void {
         <div class="notice-main">
           <div class="notice-head">
             <span class="notice-type" :class="`is-${notice.notice_type}`">
-              {{ NOTICE_TYPE_LABELS[notice.notice_type] }}
+              {{ NOTICE_TYPE_LABELS[notice.notice_type] ?? notice.notice_type }}
             </span>
             <span
               class="status-tag"
@@ -536,7 +560,7 @@ function replaceNotice(notice: NoticeListItem): void {
 .notice-meta {
   margin: 4px 0 0;
   color: var(--ink-faint);
-  font-family: Georgia, serif;
+  font-family: var(--font-serif);
   font-size: 12px;
 }
 

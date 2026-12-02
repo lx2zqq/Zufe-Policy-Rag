@@ -89,6 +89,9 @@ const compareError = ref('')
 const workspaceRef = ref<HTMLElement | null>(null)
 let searchTimer: number | undefined
 let loadingDocId: number | null = null
+// 递增请求序号：筛选与详情快速切换时，只接受最后一次请求的响应。
+let listRequestSeq = 0
+let detailRequestSeq = 0
 
 const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -178,8 +181,6 @@ const diffRows = computed<DiffRow[]>(() => {
 onMounted(() => {
   void loadAllPolicies()
   void loadPolicies()
-  void searchOldPolicies('')
-  void searchNewPolicies('')
   void openRouteDocument()
 })
 
@@ -201,6 +202,12 @@ async function loadAllPolicies(): Promise<void> {
     const response = await listPolicies({ page: 1, page_size: 100 })
     allPolicies.value = response.items
     rememberPolicies(response.items)
+    // 首屏这批政策同时用于对比下拉框，避免再发两次重复的 /policies 请求。
+    if (!compareOldOptions.value.length && !compareNewOptions.value.length) {
+      const initialOptions = response.items.slice(0, 50)
+      compareOldOptions.value = [...initialOptions]
+      compareNewOptions.value = [...initialOptions]
+    }
   } catch {
     allPolicies.value = []
   }
@@ -271,6 +278,7 @@ async function openRouteDocument(): Promise<void> {
 }
 
 async function loadPolicies(): Promise<void> {
+  const requestId = ++listRequestSeq
   loading.value = true
   listError.value = ''
   try {
@@ -282,11 +290,19 @@ async function loadPolicies(): Promise<void> {
       category: filters.category || undefined,
       keyword: filters.keyword.trim() || undefined,
     })
+    if (requestId !== listRequestSeq) {
+      return
+    }
     result.value = response
   } catch (error) {
+    if (requestId !== listRequestSeq) {
+      return
+    }
     listError.value = errorMessage(error, '政策列表加载失败')
   } finally {
-    loading.value = false
+    if (requestId === listRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -349,6 +365,7 @@ async function openDetail(
   docId: number,
   options: { scroll?: boolean } = {},
 ): Promise<void> {
+  const requestId = ++detailRequestSeq
   viewMode.value = 'reader'
   loadingDocId = docId
   detailLoading.value = true
@@ -361,22 +378,33 @@ async function openDetail(
     })
   }
   try {
-    detail.value = await getPolicy(docId)
-    rememberPolicies([detail.value.document])
+    const response = await getPolicy(docId)
+    if (requestId !== detailRequestSeq) {
+      return
+    }
+    detail.value = response
+    rememberPolicies([response.document])
     if (
       options.scroll !== false &&
       window.matchMedia('(max-width: 1100px)').matches
     ) {
       await nextTick()
-      workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      if (requestId === detailRequestSeq) {
+        workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
     }
   } catch (error) {
+    if (requestId !== detailRequestSeq) {
+      return
+    }
     detailError.value = errorMessage(error, '政策详情加载失败')
   } finally {
-    if (loadingDocId === docId) {
-      loadingDocId = null
+    if (requestId === detailRequestSeq) {
+      if (loadingDocId === docId) {
+        loadingDocId = null
+      }
+      detailLoading.value = false
     }
-    detailLoading.value = false
   }
 }
 
@@ -574,14 +602,14 @@ function similarityLabel(item?: ClauseDiffItem): string {
               <div class="policy-eyebrow">
                 <span class="policy-number">{{ policy.doc_number ?? '未标注文号' }}</span>
                 <span class="status-tag" :class="statusToneClass(policy.status)">
-                  {{ POLICY_STATUS_LABELS[policy.status] }}
+                  {{ POLICY_STATUS_LABELS[policy.status] ?? policy.status }}
                 </span>
               </div>
               <button type="button" class="policy-title" @click="openDetail(policy.id)">
                 {{ policy.title }}
               </button>
               <p class="policy-meta">
-                <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] }}</span>
+                <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] ?? policy.source_portal }}</span>
                 <span v-if="policy.category">{{ policy.category }}</span>
                 <span>{{ formatDate(policy.issue_date) }}</span>
               </p>
@@ -671,7 +699,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
                 <div class="reader-eyebrow">
                   <span class="reader-doc">{{ detail.document.doc_number ?? '未标注文号' }}</span>
                   <span class="status-tag" :class="statusToneClass(detail.document.status)">
-                    {{ POLICY_STATUS_LABELS[detail.document.status] }}
+                    {{ POLICY_STATUS_LABELS[detail.document.status] ?? detail.document.status }}
                   </span>
                   <a
                     v-if="safeExternalUrl(detail.document.source_url)"
@@ -695,7 +723,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
                 </div>
                 <h2>{{ detail.document.title }}</h2>
                 <div class="reader-meta">
-                  <span>{{ SOURCE_PORTAL_LABELS[detail.document.source_portal] }}</span>
+                  <span>{{ SOURCE_PORTAL_LABELS[detail.document.source_portal] ?? detail.document.source_portal }}</span>
                   <span v-if="detail.document.category">{{ detail.document.category }}</span>
                   <span>发文 {{ formatDate(detail.document.issue_date) }}</span>
                   <span>生效 {{ formatDate(detail.document.effective_date) }}</span>
@@ -717,7 +745,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
                     <span>{{ relationPartner(relation, 'old') }}</span>
                     <i aria-hidden="true">→</i>
                     <span>{{ relationPartner(relation, 'new') }}</span>
-                    <em>{{ RELATION_TYPE_LABELS[relation.relation_type] }}</em>
+                    <em>{{ RELATION_TYPE_LABELS[relation.relation_type] ?? relation.relation_type }}</em>
                   </div>
                   <p v-if="relation.evidence_clause">{{ relation.evidence_clause }}</p>
                   <button type="button" @click="compareFromRelation(relation)">对比</button>
@@ -746,7 +774,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
                     @click="openDetail(item.id)"
                   >
                     <span class="status-tag" :class="statusToneClass(item.status)">
-                      {{ POLICY_STATUS_LABELS[item.status] }}
+                      {{ POLICY_STATUS_LABELS[item.status] ?? item.status }}
                     </span>
                     {{ item.title }}
                   </button>
@@ -831,7 +859,11 @@ function similarityLabel(item?: ClauseDiffItem): string {
               </div>
 
               <div v-if="comparison.relations.length" class="diff-relations">
-                {{ comparison.relations.map((item) => RELATION_TYPE_LABELS[item.relation_type]).join(' · ') }}
+                {{
+                  comparison.relations
+                    .map((item) => RELATION_TYPE_LABELS[item.relation_type] ?? item.relation_type)
+                    .join(' · ')
+                }}
               </div>
 
               <div v-if="!diffRows.length" class="diff-blank">未检测到条款差异</div>
@@ -890,6 +922,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   display: flex;
   flex-direction: column;
   height: calc(100vh - var(--nav-height));
+  height: calc(100dvh - var(--nav-height));
   padding: 14px clamp(16px, 2.6vw, 34px) 22px;
 }
 
@@ -2009,6 +2042,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   .version-page {
     height: auto;
     min-height: calc(100vh - var(--nav-height));
+    min-height: calc(100dvh - var(--nav-height));
   }
 
   .catalog-layout {
