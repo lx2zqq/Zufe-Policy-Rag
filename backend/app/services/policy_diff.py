@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
+from datetime import date
 from difflib import SequenceMatcher
 from typing import Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
 from app.services.ingestion.metadata_extractor import (
@@ -18,6 +21,22 @@ from app.services.ingestion.metadata_extractor import (
 from app.services.retrieval.bm25_index import tokenize
 
 WHITESPACE_RE = re.compile(r"\s+")
+CLAUSE_NUMBER_RE = re.compile(r"第([零〇一二两三四五六七八九十百千]+)([条款章节项])")
+CHINESE_NUMERAL_DIGITS = {
+    "〇": 0,
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+CHINESE_NUMERAL_UNITS = {"十": 10, "百": 100, "千": 1000}
 GENERIC_NAME_TOKENS = {
     "管理办法",
     "办法",
@@ -51,6 +70,10 @@ class PolicyDiffError(ValueError):
     """政策版本无法配对或文档不存在。"""
 
 
+class PolicyDiffArgumentError(PolicyDiffError):
+    """版本对比参数非法（如新旧文档相同）。"""
+
+
 async def load_document(session: AsyncSession, doc_id: int) -> PolicyDocument:
     document = await session.get(PolicyDocument, doc_id)
     if document is None:
@@ -58,14 +81,16 @@ async def load_document(session: AsyncSession, doc_id: int) -> PolicyDocument:
     return document
 
 
-async def compare_policy_ids(
+async def _load_pair(
     session: AsyncSession,
     *,
     old_doc_id: int,
     new_doc_id: int,
-) -> tuple[PolicyDocument, PolicyDocument, list[PolicyRelation], dict[str, Any]]:
+) -> tuple[PolicyDocument, PolicyDocument, list[PolicyRelation]]:
+    """加载新旧文档及关系；不计算 Diff，供显式双 ID 场景复用。"""
+
     if old_doc_id == new_doc_id:
-        raise PolicyDiffError("新旧文档不能相同")
+        raise PolicyDiffArgumentError("新旧文档不能相同")
     old_document = await load_document(session, old_doc_id)
     new_document = await load_document(session, new_doc_id)
     relations = list(
@@ -79,6 +104,20 @@ async def compare_policy_ids(
                 )
             )
         )
+    )
+    return old_document, new_document, relations
+
+
+async def compare_policy_ids(
+    session: AsyncSession,
+    *,
+    old_doc_id: int,
+    new_doc_id: int,
+) -> tuple[PolicyDocument, PolicyDocument, list[PolicyRelation], dict[str, Any]]:
+    old_document, new_document, relations = await _load_pair(
+        session,
+        old_doc_id=old_doc_id,
+        new_doc_id=new_doc_id,
     )
     old_chunks = list(
         await session.scalars(
@@ -110,18 +149,23 @@ async def resolve_version_pair(
     if (old_doc_id is None) != (new_doc_id is None):
         raise PolicyDiffError("old_doc_id 与 new_doc_id 必须同时提供")
     if old_doc_id is not None and new_doc_id is not None:
-        old_document, new_document, relations, _ = await compare_policy_ids(
+        return await _load_pair(
             session,
             old_doc_id=old_doc_id,
             new_doc_id=new_doc_id,
         )
-        return old_document, new_document, relations
 
     topic = topic_or_doc_number.strip().strip("《》")
     if not topic:
         raise PolicyDiffError("政策事项或文号不能为空")
 
-    documents = list(await session.scalars(select(PolicyDocument).order_by(PolicyDocument.id)))
+    documents = list(
+        await session.scalars(
+            select(PolicyDocument)
+            .options(defer(PolicyDocument.raw_text))
+            .order_by(PolicyDocument.id)
+        )
+    )
     number_hint = extract_doc_number(topic)
     normalized_number = _normalize_number(number_hint or topic)
     number_matches = [
@@ -171,7 +215,7 @@ async def resolve_version_pair(
         return old_document, new_document, relations
 
     if len(matches) >= 2:
-        ordered = sorted(matches, key=lambda document: (document.id,))
+        ordered = sorted(matches, key=_version_sort_key)
         return ordered[0], ordered[-1], []
 
     raise PolicyDiffError("找到单个文档但没有可用的版本关系，请显式传入新旧文档 ID")
@@ -247,7 +291,12 @@ def _group_chunks(chunks: list[PolicyChunk]) -> dict[str, ClauseEntry]:
     content_parts: dict[str, list[str]] = {}
     for chunk in chunks:
         clause = (chunk.clause_number or "").strip()
-        key = f"clause:{WHITESPACE_RE.sub('', clause)}" if clause else f"chunk:{chunk.chunk_index}"
+        normalized_clause = _normalize_clause_number(clause)
+        key = (
+            f"clause:{normalized_clause}"
+            if normalized_clause
+            else f"chunk:{chunk.chunk_index}"
+        )
         content = chunk.content.strip()
         if key not in grouped:
             grouped[key] = ClauseEntry(
@@ -285,6 +334,44 @@ def _removed_entry(entry: ClauseEntry) -> ClauseDiffEntry:
 
 def _compact(value: str) -> str:
     return WHITESPACE_RE.sub("", value)
+
+
+def _version_sort_key(document: PolicyDocument) -> tuple[date, int]:
+    """无显式关系时按生效/发文日期判断新旧，日期缺失才用 ID 兜底。"""
+
+    primary = document.effective_date or document.issue_date
+    return primary or date.min, document.id
+
+
+def _chinese_numeral_to_int(token: str) -> int | None:
+    if not token:
+        return None
+    if token.isdigit():
+        return int(token)
+    total = current = 0
+    for char in token:
+        if char in CHINESE_NUMERAL_DIGITS:
+            current = CHINESE_NUMERAL_DIGITS[char]
+        elif char in CHINESE_NUMERAL_UNITS:
+            total += (current or 1) * CHINESE_NUMERAL_UNITS[char]
+            current = 0
+        else:
+            return None
+    return total + current
+
+
+def _normalize_clause_number(clause: str) -> str:
+    """把“第一条”与“第1条”等中文/阿拉伯条款号归一到同一键。"""
+
+    normalized = WHITESPACE_RE.sub("", unicodedata.normalize("NFKC", clause))
+
+    def replace(match: re.Match[str]) -> str:
+        number = _chinese_numeral_to_int(match.group(1))
+        if number is None:
+            return match.group(0)
+        return f"第{number}{match.group(2)}"
+
+    return CLAUSE_NUMBER_RE.sub(replace, normalized)
 
 
 async def _relation_from_evidence(

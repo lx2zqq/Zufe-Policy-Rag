@@ -8,6 +8,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.api.deps import get_optional_current_user
 from app.core.database import get_db
@@ -23,7 +24,11 @@ from app.schemas.policies import (
     PolicyListResponse,
     PolicyRelationLink,
 )
-from app.services.policy_diff import PolicyDiffError, compare_policy_ids
+from app.services.policy_diff import (
+    PolicyDiffArgumentError,
+    PolicyDiffError,
+    compare_policy_ids,
+)
 
 router = APIRouter(prefix="/policies", tags=["政策库"])
 
@@ -120,6 +125,9 @@ async def compare_policies(
             old_doc_id=old_doc_id,
             new_doc_id=new_doc_id,
         )
+    except PolicyDiffArgumentError as exc:
+        # 参数错误不应伪装成 404，便于前端区分“传参错误”和“文档不存在”。
+        raise AppError(422, "INVALID_POLICY_COMPARE", str(exc)) from exc
     except PolicyDiffError as exc:
         raise AppError(404, "POLICY_NOT_FOUND", str(exc)) from exc
 
@@ -147,7 +155,11 @@ async def get_policy(
     db: AsyncSession = Depends(get_db),
     _current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyDetailResponse:
-    document = await db.get(PolicyDocument, doc_id)
+    document = await db.get(
+        PolicyDocument,
+        doc_id,
+        options=[defer(PolicyDocument.raw_text)],
+    )
     if document is None:
         raise AppError(404, "POLICY_NOT_FOUND", "政策文档不存在")
 
@@ -159,13 +171,18 @@ async def get_policy(
         )
     )
     all_relations = list(await db.scalars(select(PolicyRelation).order_by(PolicyRelation.id)))
-    all_documents = list(await db.scalars(select(PolicyDocument).order_by(PolicyDocument.id)))
-    document_map = {item.id: item for item in all_documents}
-
     connected_ids = _connected_document_ids(document.id, all_relations)
-    connected_documents = [
-        document_map[item_id] for item_id in connected_ids if item_id in document_map
-    ]
+    # 只按关系链中的 ID 查询文档，避免把整表 raw_text 拉进内存。
+    connected_documents = list(
+        await db.scalars(
+            select(PolicyDocument)
+            .options(defer(PolicyDocument.raw_text))
+            .where(PolicyDocument.id.in_(connected_ids))
+            .order_by(PolicyDocument.id)
+        )
+    )
+    document_map = {item.id: item for item in connected_documents}
+    document_map.setdefault(document.id, document)
     related_relations = [
         relation
         for relation in all_relations

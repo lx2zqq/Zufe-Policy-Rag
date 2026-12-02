@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import csv
 import json
+import os
 import random
 import sys
 import time
@@ -21,13 +22,13 @@ from typing import Any
 try:  # 包导入
     from eval.metrics import (
         MODE_ORDER,
-        answer_correct,
+        answer_label,
         compute_metrics,
         gold_keys,
     )
     from eval.validate_dataset import validate_file
 except ImportError:  # 脚本入口：python eval/run_eval.py
-    from metrics import MODE_ORDER, answer_correct, compute_metrics, gold_keys
+    from metrics import MODE_ORDER, answer_label, compute_metrics, gold_keys
     from validate_dataset import validate_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -133,6 +134,8 @@ async def _predict_real(
             mode=mode,
             grade=slots.get("grade"),
             student_type=slots.get("student_type"),
+            # 单轮离线评测不再触发追问，避免把追问话术当作回答计入指标。
+            clarification_asked=True,
         )
         prediction = {
             "id": record["id"],
@@ -184,12 +187,17 @@ async def _predict_real(
         }
     if judge_enabled and judge_client is not None:
         label, reason = await _judge_answer(judge_client, record, prediction["answer"])
-        prediction["judge_label"] = label
         prediction["judge_reason"] = reason
+        if label is not None:
+            prediction["judge_label"] = label
     return prediction
 
 
-async def _judge_answer(client: Any, record: dict[str, Any], answer: str) -> tuple[str, str]:
+async def _judge_answer(
+    client: Any,
+    record: dict[str, Any],
+    answer: str,
+) -> tuple[str | None, str]:
     prompt = (
         "你是教育政策问答评测员。请比较标准答案与模型回答，只输出 JSON："
         '{"label":"完全正确|部分正确|错误","reason":"不超过50字"}。\n'
@@ -202,6 +210,7 @@ async def _judge_answer(client: Any, record: dict[str, Any], answer: str) -> tup
             [{"role": "user", "content": prompt}],
             temperature=0.0,
             max_tokens=200,
+            response_format={"type": "json_object"},
         )
         content = result.content.strip()
         if content.startswith("```"):
@@ -211,10 +220,66 @@ async def _judge_answer(client: Any, record: dict[str, Any], answer: str) -> tup
         payload = json.loads(content)
         label = str(payload.get("label") or "").strip()
         if label not in {"完全正确", "部分正确", "错误"}:
-            label = "错误"
+            # 非法标签视同解析失败，交由规则评分兜底。
+            return None, "Judge 返回标签不合法，已回退规则评分"
         return label, str(payload.get("reason") or "")[:200]
     except Exception as exc:
-        return "错误", f"Judge 调用失败：{type(exc).__name__}"
+        return None, f"Judge 调用失败，已回退规则评分：{type(exc).__name__}"
+
+
+async def _map_gold_doc_business_keys(
+    session: Any,
+    records: list[dict[str, Any]],
+) -> tuple[int, int, list[str]]:
+    """把 gold_doc_numbers / gold_source_urls 映射为数据库 ID，并保留原有 gold_doc_ids。"""
+
+    from sqlalchemy import select
+
+    from app.models.policy import PolicyDocument
+    from app.services.ingestion.metadata_extractor import normalize_doc_number
+
+    rows = await session.execute(
+        select(PolicyDocument.id, PolicyDocument.doc_number, PolicyDocument.source_url)
+    )
+    ids_by_number: dict[str, list[int]] = defaultdict(list)
+    ids_by_url: dict[str, list[int]] = defaultdict(list)
+    for doc_id, doc_number, source_url in rows.all():
+        if doc_number:
+            try:
+                normalized = normalize_doc_number(str(doc_number))
+            except (TypeError, ValueError):
+                normalized = str(doc_number).strip()
+            if normalized:
+                ids_by_number[normalized].append(int(doc_id))
+        if source_url:
+            ids_by_url[str(source_url).strip()].append(int(doc_id))
+
+    resolved = unresolved = 0
+    unresolved_keys: list[str] = []
+    for record in records:
+        ids = {int(item) for item in record.get("gold_doc_ids") or []}
+        for number in record.get("gold_doc_numbers") or []:
+            try:
+                normalized = normalize_doc_number(str(number))
+            except (TypeError, ValueError):
+                normalized = str(number).strip()
+            matched = ids_by_number.get(normalized) or []
+            if matched:
+                ids.update(matched)
+                resolved += 1
+            else:
+                unresolved += 1
+                unresolved_keys.append(f"{record.get('id')}: 文号 {number}")
+        for url in record.get("gold_source_urls") or []:
+            matched = ids_by_url.get(str(url).strip()) or []
+            if matched:
+                ids.update(matched)
+                resolved += 1
+            else:
+                unresolved += 1
+                unresolved_keys.append(f"{record.get('id')}: URL {url}")
+        record["gold_doc_ids"] = sorted(ids)
+    return resolved, unresolved, unresolved_keys
 
 
 # ---------------------------------------------------------------------------
@@ -639,11 +704,7 @@ def write_human_review_sample(
                         ensure_ascii=False,
                         separators=(",", ":"),
                     ),
-                    "auto_label": (
-                        "correct"
-                        if answer_correct(prediction, record)
-                        else "wrong"
-                    ),
+                    "auto_label": answer_label(prediction, record),
                     "human_label": "",
                     "reviewer_notes": "",
                 }
@@ -697,6 +758,15 @@ async def _run(args: argparse.Namespace) -> int:
             print(f"无法加载后端评测依赖：{exc}", file=sys.stderr)
             return 1
         clients = build_llm_clients()
+        judge_client = None
+        if args.judge == "llm":
+            judge_model = os.environ.get("EVAL_JUDGE_MODEL", "").strip()
+            if judge_model and judge_model != clients.deepseek.model:
+                from app.services.llm import DeepSeekClient
+
+                judge_client = DeepSeekClient(model=judge_model)
+            else:
+                judge_client = clients.deepseek
         real_resources = {
             "session_factory": AsyncSessionLocal,
             "service": QAService(
@@ -706,36 +776,55 @@ async def _run(args: argparse.Namespace) -> int:
                 bm25=bm25_index,
             ),
             "clients": clients,
+            "judge_client": judge_client,
             "bm25": bm25_index,
         }
 
     new_predictions = 0
     try:
+        if not args.dry_run:
+            async with real_resources["session_factory"]() as session:
+                await real_resources["bm25"].rebuild_from_db(session)
+            if any(
+                record.get("gold_doc_numbers") or record.get("gold_source_urls")
+                for record in records
+            ):
+                async with real_resources["session_factory"]() as session:
+                    resolved, unresolved, unresolved_keys = await _map_gold_doc_business_keys(
+                        session, records
+                    )
+                print(
+                    f"业务键映射 gold 文档：成功 {resolved}，未匹配 {unresolved}",
+                    file=sys.stderr,
+                )
+                for key in unresolved_keys[:10]:
+                    print(f"数据集提示：未能映射 {key}", file=sys.stderr)
+
         with predictions_path.open("a", encoding="utf-8") as fh:
             if not args.dry_run:
-                async with real_resources["session_factory"]() as session:
-                    await real_resources["bm25"].rebuild_from_db(session)
-                    for mode in modes:
-                        for record in records:
-                            if (record["id"], mode) in cache:
-                                continue
+                for mode in modes:
+                    for record in records:
+                        if (record["id"], mode) in cache:
+                            continue
+                        # 每题独立 session，避免长事务与 identity map 持续膨胀。
+                        async with real_resources["session_factory"]() as session:
                             prediction = await _predict_real(
                                 real_resources["service"],
                                 session,
                                 record,
                                 mode,
-                                judge_client=real_resources["clients"].deepseek,
+                                judge_client=real_resources["judge_client"],
                                 judge_enabled=args.judge == "llm",
                             )
-                            fh.write(
-                                json.dumps(prediction, ensure_ascii=False, separators=(",", ":"))
-                                + "\n"
-                            )
-                            fh.flush()
-                            cache[(record["id"], mode)] = prediction
-                            new_predictions += 1
-                            if args.sleep:
-                                await asyncio.sleep(args.sleep)
+                        fh.write(
+                            json.dumps(prediction, ensure_ascii=False, separators=(",", ":"))
+                            + "\n"
+                        )
+                        fh.flush()
+                        cache[(record["id"], mode)] = prediction
+                        new_predictions += 1
+                        if args.sleep:
+                            await asyncio.sleep(args.sleep)
             else:
                 for mode in modes:
                     for record in records:
@@ -751,6 +840,9 @@ async def _run(args: argparse.Namespace) -> int:
                         new_predictions += 1
     finally:
         if not args.dry_run:
+            judge_client = real_resources.get("judge_client")
+            if judge_client is not None and judge_client is not real_resources["clients"].deepseek:
+                await judge_client.aclose()
             await real_resources["clients"].aclose()
 
     predictions = [

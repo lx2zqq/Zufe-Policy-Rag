@@ -166,9 +166,9 @@ zufe-policy-rag/
 - **单次追问规则**：若 `grade` 或 `student_type` 缺失且确实影响适用版本，且 `clarification_asked == False`，调用 `ask_clarification`；若用户追问后仍未明确，则给出分情况条件式回答，不再二次追问。
 - **失败回退**：若 Planner 连续 2 次输出非法 JSON、工具参数校验失败或超过步数上限仍未收敛，自动回退到 **G2 固定流水线** 完成回答，并在 `trace_json` 记录 `fallback_to_g2 = true`。
 
-## 8. REST API 与 SSE 接口契约（24 个端点）
+## 8. REST API 与 SSE 接口契约（28 个端点）
 
-计数口径：4 个系统与认证端点 + 11 个学生端业务端点 + 9 个管理端端点 = 24。
+计数口径：4 个系统与认证端点 + 11 个学生端业务端点 + 13 个管理端端点 = 28。
 
 所有接口统一前缀 `/api/v1`，错误响应统一格式：`{"code": "ERROR_CODE", "message": "中文提示", "detail": ...}`。
 
@@ -185,7 +185,7 @@ zufe-policy-rag/
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `POST` | `/qa/ask` | 同步问答接口（支持 `mode: G0/G1/G2/G3` 与可选 `ablation: A1/A2/A3`，供前端普通请求与 `eval/` 脚本调用） |
+| `POST` | `/qa/ask` | 同步问答接口；`AskRequest.mode` 默认 `G3`。非管理员始终按 `G3` 执行并忽略 `ablation`，仅管理员可切换 `G0/G1/G2/G3` 与 `A1/A2/A3` 消融模式 |
 | `POST` | `/qa/stream` | **SSE 流式问答接口**，依次推送 `trace`（步骤进度）、`citations`（证据列表）、`token`（正文增量）、`done`（汇总统计）事件 |
 | `GET` | `/qa/sessions` | 获取当前用户的历史会话列表 |
 | `GET` | `/qa/sessions/{session_id}` | 获取单个会话的完整问答记录、引用与 Trace |
@@ -197,13 +197,17 @@ zufe-policy-rag/
 | `GET` | `/notices` | 查询时效通知、办事指南与校历快照列表 |
 | `GET` | `/processes` | 查询办事流程结构化清单 |
 
-### 8.3 管理端业务接口（9 个，需 `role == 'admin'`）
+### 8.3 管理端业务接口（13 个，需 `role == 'admin'`）
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | `POST` | `/admin/policies/upload` | 上传或替换政策文档（支持 PDF/DOCX/HTML/TXT），触发解析与条款切分预览 |
 | `PATCH` | `/admin/policies/{doc_id}` | 编辑政策元数据（文号、发布日期、效力状态、适用年级/类别） |
-| `POST` | `/admin/policy-relations` | 登记或修改政策版本废止/修订关系 |
+| `DELETE` | `/admin/policies/{doc_id}` | 删除政策文档并级联清理条款与版本关系 |
+| `POST` | `/admin/processes` | 新增办事流程清单 |
+| `PATCH` | `/admin/processes/{process_id}` | 编辑办事流程清单 |
+| `DELETE` | `/admin/processes/{process_id}` | 删除办事流程清单 |
+| `POST` | `/admin/policy-relations` | 登记或修改政策版本废止/修订关系（拒绝自环与反向冲突） |
 | `POST` | `/admin/index/rebuild` | 重建 `pgvector` 向量与内存 `jieba + rank-bm25` 索引 |
 | `POST` | `/admin/notices/refresh` | 触发白名单栏目通知/校历快照抓取与更新 |
 | `PATCH` | `/admin/notices/{notice_id}` | 手动标记通知过期或修正元数据 |
@@ -214,7 +218,7 @@ zufe-policy-rag/
 ## 9. 前端交互规格（Vue 3 + TypeScript）
 
 1. **智能问答工作台（`ChatView.vue`）**：
-   - 顶部支持切换用户年级/学生类别槽位（自动带入查询）与问答模式（默认 `G3`，可切 `G0/G1/G2` 方便答辩演示对比）。
+   - 顶部支持切换用户年级/学生类别槽位（自动带入查询）与问答模式（默认 `G3`；仅管理员可切 `G0/G1/G2/G3` 或 `A1/A2/A3` 消融模式方便答辩演示对比）。
    - 左侧会话历史栏；中间流式对话区，每条回答顶部展示可折叠的 **Agent 执行轨迹面板**（实时显示“解析版本 → 检索条款 → 校验引用”及耗时）；正文中的 `[1][2]` 为可点击徽标。
    - 右侧**原文溯源侧边栏**：点击 `[1]` 自动滚动并高亮对应条款卡片，显示文档名称、文号、效力标签（绿色“现行有效”/灰色“已废止”/橙色“时效通知 · 抓取于 YYYY-MM-DD”）和官方原文链接。
    - 触发追问时，气泡下方渲染快捷年级/类别选项按钮，点击即自动续答。
@@ -241,7 +245,7 @@ zufe-policy-rag/
 | `A2` | 消融 2 | `G2` 去掉版本 Pre-filtering |
 | `A3` | 消融 3 | `G3` 去掉后置引用校验 |
 
-> 消融执行约定：`A1/A2` 复用 `G2` 流水线，`A3` 复用 `G3` Agent；`POST /qa/ask` 可选传入 `ablation`，数据库 `qa_records.mode` 仍落基础模式 `G2/G3`，Trace 中记录 `requested_mode=A1/A2/A3` 与 `ablation` 开关。`eval/run_eval.py` 通过服务内部 `QAService.evaluate()` 单轮评测入口调用，不写入会话历史。
+> 消融执行约定：`A1/A2` 复用 `G2` 流水线，`A3` 复用 `G3` Agent；`POST /qa/ask` 仅管理员可选传入 `ablation`，数据库 `qa_records.mode` 仍落基础模式 `G2/G3`，Trace 中记录 `requested_mode=A1/A2/A3` 与 `ablation` 开关。`eval/run_eval.py` 通过服务内部 `QAService.evaluate()` 单轮评测入口调用，不写入会话历史。
 
 ### 10.3 评测指标与统计检验
 

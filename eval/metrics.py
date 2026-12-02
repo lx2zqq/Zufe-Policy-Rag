@@ -380,9 +380,10 @@ def tool_metrics(
             seen.add(signature)
 
         expected_tools = record.get("expected_tools") or []
-        if expected_tools and calls:
+        if expected_tools:
+            # 只要该题声明了应选工具就进入分母；漏调工具按未命中计，避免跳过样本虚高。
             top1_total += 1
-            if calls[0].get("tool_name") == expected_tools[0]:
+            if calls and calls[0].get("tool_name") == expected_tools[0]:
                 top1_hit += 1
 
         expected_args = record.get("expected_tool_args") or {}
@@ -464,7 +465,8 @@ def mcnemar_test(
         elif correct_b and not correct_a:
             c += 1
     total = b + c
-    statistic = ((abs(b - c) - 1) ** 2 / total) if total else 0.0
+    # 连续性校正；b == c 时校正量为负，必须截断为 0，否则会得到非零统计量。
+    statistic = ((max(0, abs(b - c) - 1) ** 2) / total) if total else 0.0
     return {
         "n_pairs": len(common),
         "b": b,
@@ -639,7 +641,11 @@ def summarize_mode(
         for prediction, _ in unanswerable
     )
     false_answers = len(unanswerable) - abstention_correct
-    false_refusals = sum(bool(prediction.get("abstained")) for prediction, _ in answerable)
+    # 与 abstention_correct / answer_label 同口径：显式拒答话术也算误拒答。
+    false_refusals = sum(
+        bool(prediction.get("abstained")) or is_refusal(prediction.get("answer"))
+        for prediction, _ in answerable
+    )
     expired_misuse = sum(expired_info_misused(prediction, record) for prediction, record in pairs)
 
     metrics: dict[str, Any] = {

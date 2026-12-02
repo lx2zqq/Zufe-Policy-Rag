@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.core.errors import AppError
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
@@ -263,10 +264,26 @@ async def upsert_policy_relation(
     relation_type: str,
     evidence_clause: str | None,
 ) -> tuple[PolicyRelation, PolicyDocument, PolicyDocument]:
+    if new_doc_id == old_doc_id:
+        raise AppError(422, "INVALID_POLICY_RELATION", "新旧文档不能相同")
+
     new_document = await session.get(PolicyDocument, new_doc_id)
     old_document = await session.get(PolicyDocument, old_doc_id)
     if new_document is None or old_document is None:
         raise AppError(404, "POLICY_NOT_FOUND", "关联政策文档不存在")
+
+    reverse_relation_id = await session.scalar(
+        select(PolicyRelation.id).where(
+            PolicyRelation.new_doc_id == old_doc_id,
+            PolicyRelation.old_doc_id == new_doc_id,
+        )
+    )
+    if reverse_relation_id is not None:
+        raise AppError(
+            409,
+            "POLICY_RELATION_CONFLICT",
+            "已存在方向相反的政策关系，请先修正原关系",
+        )
 
     relation = await session.scalar(
         select(PolicyRelation).where(
@@ -286,7 +303,7 @@ async def upsert_policy_relation(
     else:
         relation.evidence_clause = evidence_clause
 
-    if relation_type == "repeals" and old_document.status != "repealed":
+    if relation_type in {"repeals", "supersedes"} and old_document.status != "repealed":
         old_document.status = "repealed"
         chunks = list(
             await session.scalars(
@@ -310,13 +327,20 @@ async def _find_upload_target(
     title: str,
 ) -> PolicyDocument | None:
     existing = await session.scalar(
-        select(PolicyDocument).where(PolicyDocument.content_hash == content_hash).limit(1)
+        select(PolicyDocument)
+        .options(defer(PolicyDocument.raw_text))
+        .where(PolicyDocument.content_hash == content_hash)
+        .limit(1)
     )
     if existing is not None:
         return existing
     if not doc_number:
         return None
-    documents = list(await session.scalars(select(PolicyDocument)))
+    documents = list(
+        await session.scalars(
+            select(PolicyDocument).options(defer(PolicyDocument.raw_text))
+        )
+    )
     normalized_title = normalize_title(title)
     return next(
         (

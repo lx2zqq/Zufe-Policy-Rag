@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -163,14 +164,24 @@ async def upload_policy(
         ) from exc
 
     content = await _read_upload_limited(file, limit=MAX_UPLOAD_BYTES)
-    result = await upload_policy_document(
-        db,
-        data=content,
-        filename=file.filename or "upload.txt",
-        content_type=file.content_type,
-        metadata=upload_metadata,
-    )
-    await db.commit()
+    try:
+        result = await upload_policy_document(
+            db,
+            data=content,
+            filename=file.filename or "upload.txt",
+            content_type=file.content_type,
+            metadata=upload_metadata,
+        )
+        await db.commit()
+    except IntegrityError as exc:
+        # 并发上传同一 content_hash/doc_number 时由数据库唯一约束兜底。
+        await db.rollback()
+        logger.warning("政策上传触发唯一约束冲突 filename=%s", file.filename)
+        raise AppError(
+            409,
+            "POLICY_CONFLICT",
+            "政策文档与现有记录冲突，请检查文号或内容是否重复",
+        ) from exc
     document_id = result.document.id
     document = await db.get(PolicyDocument, document_id)
     if document is None:
@@ -297,7 +308,11 @@ async def create_process(
         source_notice_ids=_unique_ids(payload.source_notice_ids),
     )
     db.add(checklist)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(409, "PROCESS_EXISTS", "该流程名称已存在") from exc
     await db.refresh(checklist)
     return (await build_process_checklist_items(db, [checklist]))[0]
 
@@ -340,7 +355,11 @@ async def update_process(
     if "source_notice_ids" in fields_set:
         checklist.source_notice_ids = _unique_ids(payload.source_notice_ids or [])
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(409, "PROCESS_EXISTS", "该流程名称已存在") from exc
     await db.refresh(checklist)
     return (await build_process_checklist_items(db, [checklist]))[0]
 

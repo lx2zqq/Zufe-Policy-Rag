@@ -30,12 +30,15 @@ REQUIRED_FIELDS = {
     "category": str,
     "user_slots": dict,
     "gold_answer": str,
-    "gold_doc_ids": list,
     "gold_clauses": list,
     "expected_source_type": str,
     "is_answerable": bool,
 }
 OPTIONAL_FIELDS = {
+    # gold_doc_ids 可被业务键替代，由 run_eval.py 在真实评测时映射为数据库 ID。
+    "gold_doc_ids": list,
+    "gold_doc_numbers": list,
+    "gold_source_urls": list,
     "gold_notice_ids": list,
     "gold_keywords": list,
     "tags": list,
@@ -174,7 +177,14 @@ def validate_record(
             "int", record[field_name]
         ):
             report.errors.append(f"{location} {field_name} 必须全部为整数")
-    for field_name in ("gold_clauses", "gold_keywords", "tags", "expected_tools"):
+    for field_name in (
+        "gold_doc_numbers",
+        "gold_source_urls",
+        "gold_clauses",
+        "gold_keywords",
+        "tags",
+        "expected_tools",
+    ):
         if isinstance(record.get(field_name), list) and not _check_list_of(
             "str", record[field_name]
         ):
@@ -183,25 +193,33 @@ def validate_record(
     answerable = record.get("is_answerable")
     gold_docs = record.get("gold_doc_ids") or []
     gold_notices = record.get("gold_notice_ids") or []
+    # 业务键允许在真实评测时动态映射为数据库 ID，因此也可作为 gold 文档来源。
+    gold_doc_keys = (record.get("gold_doc_numbers") or []) + (
+        record.get("gold_source_urls") or []
+    )
     gold_answer = str(record.get("gold_answer") or "").strip()
     if answerable is True:
         if not gold_answer:
             report.errors.append(f"{location} 可回答题 gold_answer 不能为空")
-        if not gold_docs and not gold_notices:
+        if not gold_docs and not gold_notices and not gold_doc_keys:
             report.errors.append(f"{location} 可回答题至少需要一个 gold 文档或通知")
         if expected_source == "无":
             report.errors.append(f"{location} 可回答题 expected_source_type 不能为“无”")
-        if expected_source == "正式政策" and not gold_docs:
-            report.errors.append(f"{location} 期望正式政策但 gold_doc_ids 为空")
+        if expected_source == "正式政策" and not gold_docs and not gold_doc_keys:
+            report.errors.append(
+                f"{location} 期望正式政策但 gold_doc_ids/gold_doc_numbers/gold_source_urls 均为空"
+            )
         if expected_source in {"时效通知", "办事指南", "校历"} and not gold_notices:
             report.errors.append(f"{location} 期望通知类来源但 gold_notice_ids 为空")
     elif answerable is False:
-        if gold_docs or gold_notices:
+        if gold_docs or gold_notices or gold_doc_keys:
             report.errors.append(f"{location} 不可回答题不应设置 gold 文档/通知")
         if expected_source != "无":
             report.errors.append(f"{location} 不可回答题 expected_source_type 应为“无”")
-    if record.get("gold_clauses") and not gold_docs:
-        report.errors.append(f"{location} gold_clauses 只能与 gold_doc_ids 同时使用")
+    if record.get("gold_clauses") and not gold_docs and not gold_doc_keys:
+        report.errors.append(
+            f"{location} gold_clauses 只能与 gold 文档 ID 或业务键同时使用"
+        )
     return record
 
 

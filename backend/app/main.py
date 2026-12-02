@@ -54,7 +54,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=__version__,
-        description="浙江财经大学学生政策问答系统后端 API（Phase 4）",
+        description="浙江财经大学学生政策问答系统后端 API（Phase 8.6）",
         lifespan=lifespan,
         docs_url="/docs",
         redoc_url="/redoc",
