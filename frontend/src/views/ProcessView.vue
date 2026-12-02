@@ -4,6 +4,7 @@ import { RouterLink, useRouter } from 'vue-router'
 
 import { listProcesses } from '@/api/processes'
 import type { ProcessChecklistItem } from '@/api/processes'
+import PillTabs from '@/components/common/PillTabs.vue'
 import { errorMessage, formatDateTime, isMissingField } from '@/utils/display'
 
 const router = useRouter()
@@ -25,6 +26,14 @@ const categories = computed(() => {
   )
   return ['全部', ...values]
 })
+
+const categoryOptions = computed(() =>
+  categories.value.map((category) => ({
+    value: category,
+    label: category,
+    count: categoryCount(category),
+  })),
+)
 
 const filteredProcesses = computed(() => {
   if (activeCategory.value === '全部') {
@@ -149,18 +158,12 @@ const missingNoticeSourceIds = computed(() => {
 <template>
   <section class="page-shell process-page">
     <div class="filter-bar">
-      <div class="category-pills" role="group" aria-label="事项分类">
-        <button
-          v-for="category in categories"
-          :key="category"
-          type="button"
-          :class="{ active: activeCategory === category }"
-          @click="selectCategory(category)"
-        >
-          {{ category }}
-          <span>{{ categoryCount(category) }}</span>
-        </button>
-      </div>
+      <PillTabs
+        :model-value="activeCategory"
+        :options="categoryOptions"
+        aria-label="事项分类"
+        @change="selectCategory"
+      />
       <span class="filter-count">{{ filteredProcesses.length }} 项</span>
     </div>
 
@@ -383,56 +386,6 @@ const missingNoticeSourceIds = computed(() => {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 14px;
-}
-
-.category-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 3px;
-  background: rgba(16, 24, 40, 0.045);
-  border-radius: 999px;
-  box-shadow:
-    inset 0 1px 2px rgba(16, 24, 40, 0.06),
-    inset 0 0 0 1px rgba(16, 24, 40, 0.03);
-}
-
-.category-pills button {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  padding: 5px 12px;
-  color: var(--ink-faint);
-  background: transparent;
-  border: 0;
-  border-radius: 999px;
-  font-size: 13px;
-  cursor: pointer;
-  transition:
-    color var(--dur) var(--ease),
-    background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
-}
-
-.category-pills button:hover {
-  color: var(--ink-soft);
-}
-
-.category-pills button.active {
-  color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 9px -5px rgba(30, 58, 95, 0.24);
-  font-weight: 500;
-}
-
-.category-pills button span {
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 .filter-count {
@@ -882,22 +835,6 @@ const missingNoticeSourceIds = computed(() => {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
-  }
-
-  .category-pills {
-    flex-wrap: nowrap;
-    width: 100%;
-    max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .category-pills::-webkit-scrollbar {
-    display: none;
-  }
-
-  .category-pills button {
-    flex: 0 0 auto;
   }
 
   .filter-count {

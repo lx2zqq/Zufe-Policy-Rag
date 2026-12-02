@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 
 import { listAdminFeedbacks, updateAdminFeedback } from '@/api/admin'
 import type { AdminFeedbackItem, AdminFeedbackUpdate } from '@/api/admin'
 import type { AdminStatus } from '@/api/feedback'
+import PaginationBar from '@/components/common/PaginationBar.vue'
 import {
   ADMIN_STATUS_LABELS,
   ISSUE_TAG_LABELS,
@@ -36,21 +37,6 @@ const loadError = ref('')
 const statusFilter = ref<AdminStatus | ''>('pending')
 const busyId = ref<number | null>(null)
 const notes = reactive<Record<number, string>>({})
-
-const pageNumbers = computed(() => {
-  const total = result.value.pages
-  if (!total) {
-    return []
-  }
-  const current = result.value.page
-  const start = Math.max(1, Math.min(current - 2, total - 4))
-  const end = Math.min(total, start + 4)
-  const pages: number[] = []
-  for (let page = start; page <= end; page += 1) {
-    pages.push(page)
-  }
-  return pages
-})
 
 onMounted(() => {
   void loadFeedbacks()
@@ -254,27 +240,13 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
       </article>
     </div>
 
-    <footer v-if="result.pages > 1" class="list-foot">
-      <button type="button" :disabled="result.page <= 1" @click="goToPage(result.page - 1)">
-        上一页
-      </button>
-      <button
-        v-for="page in pageNumbers"
-        :key="page"
-        type="button"
-        :class="{ active: page === result.page }"
-        @click="goToPage(page)"
-      >
-        {{ page }}
-      </button>
-      <button
-        type="button"
-        :disabled="result.page >= result.pages"
-        @click="goToPage(result.page + 1)"
-      >
-        下一页
-      </button>
-    </footer>
+    <PaginationBar
+      :page="result.page"
+      :pages="result.pages"
+      prev-label="上一页"
+      next-label="下一页"
+      @change="goToPage"
+    />
   </section>
 </template>
 
@@ -436,41 +408,6 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 .action-buttons {
   display: flex;
   gap: 5px;
-}
-
-.list-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 10px;
-  border-top: 1px solid var(--line);
-}
-
-.list-foot button {
-  min-width: 25px;
-  padding: 3px 7px;
-  color: var(--ink-faint);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.list-foot button:hover:not(:disabled) {
-  border-color: var(--line);
-}
-
-.list-foot button.active {
-  color: var(--surface-strong);
-  background: var(--indigo);
-}
-
-.list-foot button:disabled {
-  cursor: not-allowed;
-  opacity: 0.35;
 }
 
 @media (max-width: 620px) {

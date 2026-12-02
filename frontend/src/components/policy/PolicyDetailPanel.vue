@@ -1,0 +1,434 @@
+<script setup lang="ts">
+import type { PolicyDetailResponse, PolicyRelationLink } from '@/api/policies'
+import {
+  POLICY_STATUS_LABELS,
+  RELATION_TYPE_LABELS,
+  SOURCE_PORTAL_LABELS,
+  formatDate,
+  safeExternalUrl,
+  statusToneClass,
+} from '@/utils/display'
+
+defineProps<{
+  detail: PolicyDetailResponse | null
+  loading: boolean
+  error: string
+}>()
+
+const emit = defineEmits<{
+  ask: []
+  'open-document': [docId: number]
+  'compare-relation': [relation: PolicyRelationLink]
+}>()
+
+function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): string {
+  return side === 'old'
+    ? `${relation.old_title}${relation.old_doc_number ? ` · ${relation.old_doc_number}` : ''}`
+    : `${relation.new_title}${relation.new_doc_number ? ` · ${relation.new_doc_number}` : ''}`
+}
+</script>
+
+<template>
+  <div class="detail-panel">
+    <div v-if="loading" class="reader-loading">
+      <span class="skeleton-line"></span>
+      <span class="skeleton-line medium"></span>
+      <span class="skeleton-line"></span>
+    </div>
+
+    <p v-else-if="error" class="reader-error">{{ error }}</p>
+
+    <div v-else-if="!detail" class="workspace-empty">
+      选择左侧政策查看条款
+    </div>
+
+    <article v-else class="reader">
+      <header class="reader-head">
+        <div class="reader-eyebrow">
+          <span class="reader-doc">{{ detail.document.doc_number ?? '未标注文号' }}</span>
+          <span class="status-tag" :class="statusToneClass(detail.document.status)">
+            {{ POLICY_STATUS_LABELS[detail.document.status] ?? detail.document.status }}
+          </span>
+          <a
+            v-if="safeExternalUrl(detail.document.source_url)"
+            class="reader-source-link"
+            :href="safeExternalUrl(detail.document.source_url) ?? undefined"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>官方原文</span>
+            <svg viewBox="0 0 12 12" aria-hidden="true">
+              <path
+                d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.1"
+              />
+            </svg>
+          </a>
+        </div>
+        <h2>{{ detail.document.title }}</h2>
+        <div class="reader-meta">
+          <span>{{ SOURCE_PORTAL_LABELS[detail.document.source_portal] ?? detail.document.source_portal }}</span>
+          <span v-if="detail.document.category">{{ detail.document.category }}</span>
+          <span>发文 {{ formatDate(detail.document.issue_date) }}</span>
+          <span>生效 {{ formatDate(detail.document.effective_date) }}</span>
+          <span>适用 {{ detail.document.applicable_grades.join('、') || '未标注' }}</span>
+        </div>
+        <button type="button" class="reader-ask" @click="emit('ask')">
+          针对此政策提问
+        </button>
+      </header>
+
+      <section v-if="detail.relations.length" class="reader-section">
+        <h3>版本关系</h3>
+        <article
+          v-for="relation in detail.relations"
+          :key="relation.id"
+          class="relation-card"
+        >
+          <div class="relation-line">
+            <span>{{ relationPartner(relation, 'old') }}</span>
+            <i aria-hidden="true">→</i>
+            <span>{{ relationPartner(relation, 'new') }}</span>
+            <em>{{ RELATION_TYPE_LABELS[relation.relation_type] ?? relation.relation_type }}</em>
+          </div>
+          <p v-if="relation.evidence_clause">{{ relation.evidence_clause }}</p>
+          <button type="button" @click="emit('compare-relation', relation)">对比</button>
+        </article>
+      </section>
+
+      <section class="reader-section">
+        <h3>条款 {{ detail.chunks.length }}</h3>
+        <article v-for="chunk in detail.chunks" :key="chunk.id" class="clause-row">
+          <span>{{ chunk.clause_number ?? '—' }}</span>
+          <div>
+            <h4 v-if="chunk.section_title">{{ chunk.section_title }}</h4>
+            <p>{{ chunk.content }}</p>
+          </div>
+        </article>
+      </section>
+
+      <section v-if="detail.version_chain.length > 1" class="reader-section">
+        <h3>版本</h3>
+        <div class="version-list">
+          <button
+            v-for="item in detail.version_chain"
+            :key="item.id"
+            type="button"
+            :class="{ active: item.id === detail.document.id }"
+            @click="emit('open-document', item.id)"
+          >
+            <span class="status-tag" :class="statusToneClass(item.status)">
+              {{ POLICY_STATUS_LABELS[item.status] ?? item.status }}
+            </span>
+            {{ item.title }}
+          </button>
+        </div>
+      </section>
+    </article>
+  </div>
+</template>
+
+<style scoped>
+.reader-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 28px;
+}
+
+.reader-loading .medium {
+  width: 70%;
+}
+
+.reader-error {
+  padding: 26px;
+  margin: 0;
+  color: var(--cinnabar);
+  font-size: 12px;
+}
+
+.workspace-empty {
+  display: grid;
+  min-height: 320px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  text-align: center;
+  place-items: center;
+}
+
+.reader {
+  max-width: 860px;
+  padding: 30px 34px 42px;
+  margin: 0 auto;
+}
+
+.reader-head {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.reader-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 9px;
+}
+
+.reader-doc {
+  padding: 2px 7px;
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border: 1px solid rgba(16, 24, 40, 0.05);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.reader-source-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 7px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.reader-source-link svg {
+  width: 9px;
+  height: 9px;
+}
+
+.reader-source-link:hover {
+  color: var(--indigo-deep);
+  background: var(--indigo-soft);
+}
+
+.reader-head h2 {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.005em;
+}
+
+.reader-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  color: var(--ink-faint);
+  font-size: 13px;
+}
+
+.reader-meta span {
+  padding: 2px 7px;
+  background: #f7f5f0;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-ask {
+  height: 31px;
+  padding: 0 13px;
+  margin-top: 12px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.12);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.reader-ask:hover {
+  color: #fff;
+  background: var(--indigo);
+}
+
+.reader-section {
+  margin-top: 26px;
+}
+
+.reader-section h3 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.reader-section h3::after {
+  flex: 1;
+  height: 1px;
+  content: '';
+  background: var(--line);
+}
+
+.relation-card {
+  padding: 12px 14px;
+  margin-bottom: 8px;
+  background: linear-gradient(180deg, #fbfaf6, #f8f6f0);
+  border: 1px solid rgba(30, 58, 95, 0.12);
+  border-radius: 10px;
+}
+
+.relation-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.relation-line i {
+  color: var(--ink-muted);
+  font-style: normal;
+}
+
+.relation-line em {
+  padding: 1px 6px;
+  color: var(--indigo);
+  background: var(--indigo-soft);
+  border-radius: 4px;
+  font-size: 12px;
+  font-style: normal;
+}
+
+.relation-card p {
+  margin: 7px 0 0;
+  color: var(--ink-faint);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.relation-card button {
+  padding: 4px 9px;
+  margin-top: 9px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 0;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.relation-card button:hover {
+  background: var(--indigo-soft);
+}
+
+.clause-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 14px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.clause-row > span {
+  align-self: start;
+  justify-self: start;
+  padding: 1px 7px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.07);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.7;
+}
+
+.clause-row h4 {
+  margin: 0 0 5px;
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.clause-row p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 15px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
+.version-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.version-list button {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  padding: 7px 10px;
+  overflow: hidden;
+  color: var(--ink-soft);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.version-list button:hover {
+  border-color: rgba(30, 58, 95, 0.16);
+  background: var(--surface-hover);
+}
+
+.version-list button.active {
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.24);
+}
+
+@media (max-width: 760px) {
+  .reader {
+    padding: 20px 16px 28px;
+  }
+
+  .reader-head h2 {
+    font-size: 18px;
+  }
+
+  .clause-row {
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 10px;
+  }
+}
+</style>

@@ -691,49 +691,6 @@ a {
   font-weight: 600;
 }
 
-.el-tag {
-  height: auto;
-  padding: 2px 8px;
-  background: var(--surface-muted);
-  border: 1px solid rgba(16, 24, 40, 0.06);
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.6;
-}
-
-.el-tag--primary {
-  color: var(--indigo);
-  background: var(--indigo-soft);
-  border-color: rgba(30, 58, 95, 0.1);
-}
-
-.el-tabs {
-  --el-tabs-header-height: 42px;
-  --el-tabs-border-color: var(--line);
-}
-
-.el-tabs__item {
-  color: var(--ink-faint);
-  font-weight: 500;
-}
-
-.el-tabs__item.is-active {
-  color: var(--indigo);
-  font-weight: 600;
-}
-
-.el-tabs__active-bar {
-  height: 2px;
-  background-color: var(--indigo);
-  border-radius: 2px;
-}
-
-.el-tabs__nav-wrap::after {
-  height: 1px;
-  background-color: var(--line);
-}
-
 .el-loading-mask {
   background-color: rgba(255, 255, 255, 0.72);
   backdrop-filter: blur(2px);

@@ -10,6 +10,9 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 
 import { listNotices } from '@/api/notices'
+import PaginationBar from '@/components/common/PaginationBar.vue'
+import PillTabs from '@/components/common/PillTabs.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import type {
   NoticeListItem,
   NoticeSourcePortal,
@@ -80,21 +83,6 @@ const calendarYear = computed(() => {
     }
   }
   return ''
-})
-
-const pageNumbers = computed(() => {
-  const total = result.value.pages
-  if (!total) {
-    return []
-  }
-  const current = result.value.page
-  const start = Math.max(1, Math.min(current - 2, total - 4))
-  const end = Math.min(total, start + 4)
-  const pages: number[] = []
-  for (let page = start; page <= end; page += 1) {
-    pages.push(page)
-  }
-  return pages
 })
 
 onMounted(() => {
@@ -220,6 +208,10 @@ function setType(type: NoticeType | ''): void {
   void loadNotices()
 }
 
+function setTypeFromTab(value: string): void {
+  setType(value as NoticeType | '')
+}
+
 function applyFilters(): void {
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
@@ -298,41 +290,21 @@ function typeClass(type: NoticeType): string {
 <template>
   <section class="page-shell notice-page">
     <div class="filter-bar">
-      <div class="type-pills" role="group" aria-label="通知类型">
-        <button
-          v-for="option in typeOptions"
-          :key="option.value"
-          type="button"
-          :class="{ active: filters.type === option.value }"
-          @click="setType(option.value)"
-        >
-          {{ option.label }}
-        </button>
-      </div>
+      <PillTabs
+        :model-value="filters.type"
+        :options="typeOptions"
+        aria-label="通知类型"
+        @change="setTypeFromTab"
+      />
 
-      <div class="search-box">
-        <svg viewBox="0 0 18 18" aria-hidden="true">
-          <circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" />
-          <path d="m11.6 11.6 3 3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
-        </svg>
-        <input
-          v-model="filters.keyword"
-          type="search"
-          placeholder="搜索通知"
-          @input="scheduleSearch"
-          @keydown.enter="applyFilters"
-        />
-        <button
-          v-if="filters.keyword"
-          type="button"
-          class="search-clear"
-          aria-label="清除搜索"
-          @click="clearSearch"
-        >
-          ×
-        </button>
-        <button type="button" class="search-submit" @click="applyFilters">搜索</button>
-      </div>
+      <SearchInput
+        v-model="filters.keyword"
+        width="290px"
+        placeholder="搜索通知"
+        @input="scheduleSearch"
+        @search="applyFilters"
+        @clear="clearSearch"
+      />
 
       <el-select
         v-model="filters.source"
@@ -520,27 +492,11 @@ function typeClass(type: NoticeType): string {
           </article>
         </div>
 
-        <footer v-if="result.pages > 1" class="pager">
-          <button type="button" :disabled="result.page <= 1" @click="goToPage(result.page - 1)">
-            ‹
-          </button>
-          <button
-            v-for="page in pageNumbers"
-            :key="page"
-            type="button"
-            :class="{ active: page === result.page }"
-            @click="goToPage(page)"
-          >
-            {{ page }}
-          </button>
-          <button
-            type="button"
-            :disabled="result.page >= result.pages"
-            @click="goToPage(result.page + 1)"
-          >
-            ›
-          </button>
-        </footer>
+        <PaginationBar
+          :page="result.page"
+          :pages="result.pages"
+          @change="goToPage"
+        />
       </section>
 
       <aside class="calendar-panel surface">
@@ -622,131 +578,6 @@ function typeClass(type: NoticeType): string {
   gap: 8px;
   align-items: center;
   margin-bottom: 14px;
-}
-
-.type-pills {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  background: rgba(16, 24, 40, 0.045);
-  border-radius: 999px;
-  box-shadow:
-    inset 0 1px 2px rgba(16, 24, 40, 0.06),
-    inset 0 0 0 1px rgba(16, 24, 40, 0.03);
-}
-
-.type-pills button {
-  padding: 5px 12px;
-  color: var(--ink-faint);
-  background: transparent;
-  border: 0;
-  border-radius: 999px;
-  font-size: 13px;
-  cursor: pointer;
-  transition:
-    color var(--dur) var(--ease),
-    background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
-}
-
-.type-pills button:hover {
-  color: var(--ink-soft);
-}
-
-.type-pills button.active {
-  color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 9px -5px rgba(30, 58, 95, 0.24);
-  font-weight: 500;
-}
-
-.search-box {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  width: 290px;
-  height: 36px;
-  padding: 0 6px 0 12px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-  transition:
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
-}
-
-.search-box:focus-within {
-  border-color: rgba(30, 58, 95, 0.3);
-  box-shadow:
-    0 0 0 3px rgba(30, 58, 95, 0.07),
-    0 1px 2px rgba(15, 23, 42, 0.03);
-}
-
-.search-box svg {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-  color: var(--ink-muted);
-}
-
-.search-box input {
-  width: 100%;
-  padding: 0;
-  color: var(--ink);
-  background: transparent;
-  border: 0;
-  outline: none;
-  font-size: 13px;
-}
-
-.search-box input::placeholder {
-  color: var(--ink-muted);
-}
-
-.search-clear {
-  display: grid;
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  color: var(--ink-muted);
-  background: transparent;
-  border: 0;
-  border-radius: 50%;
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  place-items: center;
-}
-
-.search-clear:hover {
-  color: var(--ink);
-  background: var(--surface-muted);
-}
-
-.search-submit {
-  flex: 0 0 auto;
-  height: 26px;
-  padding: 0 10px;
-  color: var(--indigo);
-  background: var(--indigo-faint);
-  border: 1px solid rgba(30, 58, 95, 0.08);
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
-}
-
-.search-submit:hover {
-  color: #fff;
-  background: var(--indigo);
 }
 
 .toolbar-select {
@@ -1086,11 +917,6 @@ function typeClass(type: NoticeType): string {
   color: var(--ink-muted);
 }
 
-.attachment-index {
-  flex: 0 0 auto;
-  color: var(--ink-faint);
-}
-
 .attachment-name {
   min-width: 0;
   overflow: hidden;
@@ -1159,49 +985,6 @@ function typeClass(type: NoticeType): string {
 .notice-link:hover {
   background: var(--indigo-soft);
   border-color: rgba(30, 58, 95, 0.12);
-}
-
-.pager {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  align-items: center;
-  justify-content: center;
-  padding: 10px;
-  border-top: 1px solid var(--line);
-}
-
-.pager button {
-  min-width: 28px;
-  height: 28px;
-  padding: 0 7px;
-  color: var(--ink-faint);
-  background: transparent;
-  border: 0;
-  border-radius: 7px;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
-}
-
-.pager button:hover:not(:disabled) {
-  color: var(--ink);
-  background: var(--surface-muted);
-}
-
-.pager button.active {
-  color: #fff;
-  background: linear-gradient(160deg, #31577f, var(--indigo-deep));
-  box-shadow: 0 4px 10px -6px rgba(30, 58, 95, 0.45);
-}
-
-.pager button:disabled {
-  cursor: not-allowed;
-  opacity: 0.35;
 }
 
 .calendar-panel {
@@ -1364,25 +1147,6 @@ function typeClass(type: NoticeType): string {
 @media (max-width: 700px) {
   .filter-bar {
     gap: 6px;
-  }
-
-  .type-pills {
-    max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .type-pills::-webkit-scrollbar {
-    display: none;
-  }
-
-  .type-pills button {
-    flex: 0 0 auto;
-  }
-
-  .search-box {
-    flex: 1 1 100%;
-    width: 100%;
   }
 
   .filter-count {

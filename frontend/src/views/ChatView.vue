@@ -1852,18 +1852,4 @@ function tokenTitle(message: ChatMessage): string {
   padding: 0;
   overflow: hidden;
 }
-
-.chat-drawer .el-drawer__header {
-  padding: 16px 18px 12px;
-  margin-bottom: 0;
-  color: var(--ink);
-  border-bottom: 1px solid var(--line);
-}
-
-.chat-drawer .el-drawer__title {
-  color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 15px;
-  font-weight: 600;
-}
 </style>

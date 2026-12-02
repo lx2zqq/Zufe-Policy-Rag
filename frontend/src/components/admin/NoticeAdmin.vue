@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 
 import { patchNotice } from '@/api/admin'
 import type { NoticeUpdateRequest } from '@/api/admin'
 import { listNotices } from '@/api/notices'
 import type { NoticeListItem, NoticeType } from '@/api/notices'
+import PaginationBar from '@/components/common/PaginationBar.vue'
 import {
   NOTICE_TYPE_LABELS,
   errorMessage,
@@ -62,21 +63,6 @@ const editForm = reactive<{
   content: '',
   attachment_text: '',
   is_expired: false,
-})
-
-const pageNumbers = computed(() => {
-  const total = result.value.pages
-  if (!total) {
-    return []
-  }
-  const current = result.value.page
-  const start = Math.max(1, Math.min(current - 2, total - 4))
-  const end = Math.min(total, start + 4)
-  const pages: number[] = []
-  for (let page = start; page <= end; page += 1) {
-    pages.push(page)
-  }
-  return pages
 })
 
 onMounted(() => {
@@ -346,27 +332,13 @@ function replaceNotice(notice: NoticeListItem): void {
       </article>
     </div>
 
-    <footer v-if="result.pages > 1" class="list-foot">
-      <button type="button" :disabled="result.page <= 1" @click="goToPage(result.page - 1)">
-        上一页
-      </button>
-      <button
-        v-for="page in pageNumbers"
-        :key="page"
-        type="button"
-        :class="{ active: page === result.page }"
-        @click="goToPage(page)"
-      >
-        {{ page }}
-      </button>
-      <button
-        type="button"
-        :disabled="result.page >= result.pages"
-        @click="goToPage(result.page + 1)"
-      >
-        下一页
-      </button>
-    </footer>
+    <PaginationBar
+      :page="result.page"
+      :pages="result.pages"
+      prev-label="上一页"
+      next-label="下一页"
+      @change="goToPage"
+    />
 
     <el-dialog
       v-model="editVisible"
@@ -570,41 +542,6 @@ function replaceNotice(notice: NoticeListItem): void {
   flex-wrap: wrap;
   gap: 5px;
   justify-content: flex-end;
-}
-
-.list-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 10px;
-  border-top: 1px solid var(--line);
-}
-
-.list-foot button {
-  min-width: 25px;
-  padding: 3px 7px;
-  color: var(--ink-faint);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.list-foot button:hover:not(:disabled) {
-  border-color: var(--line);
-}
-
-.list-foot button.active {
-  color: var(--surface-strong);
-  background: var(--indigo);
-}
-
-.list-foot button:disabled {
-  cursor: not-allowed;
-  opacity: 0.35;
 }
 
 .edit-form {

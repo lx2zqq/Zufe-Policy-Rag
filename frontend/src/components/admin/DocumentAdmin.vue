@@ -10,6 +10,7 @@ import type {
 } from '@/api/admin'
 import { listPolicies } from '@/api/policies'
 import type { PolicyListItem, PolicySourcePortal, PolicyStatus } from '@/api/policies'
+import PaginationBar from '@/components/common/PaginationBar.vue'
 import {
   POLICY_STATUS_LABELS,
   SOURCE_PORTAL_LABELS,
@@ -113,21 +114,6 @@ const editForm = reactive<{
   status: 'effective',
   applicable_grades: [],
   applicable_student_types: [],
-})
-
-const pageNumbers = computed(() => {
-  const total = listResult.value.pages
-  if (!total) {
-    return []
-  }
-  const current = listResult.value.page
-  const start = Math.max(1, Math.min(current - 2, total - 4))
-  const end = Math.min(total, start + 4)
-  const pages: number[] = []
-  for (let page = start; page <= end; page += 1) {
-    pages.push(page)
-  }
-  return pages
 })
 
 const selectedFileSize = computed(() => {
@@ -694,27 +680,13 @@ async function saveEdit(): Promise<void> {
         </article>
       </div>
 
-      <footer v-if="listResult.pages > 1" class="list-foot">
-        <button type="button" :disabled="listResult.page <= 1" @click="goToPage(listResult.page - 1)">
-          上一页
-        </button>
-        <button
-          v-for="page in pageNumbers"
-          :key="page"
-          type="button"
-          :class="{ active: page === listResult.page }"
-          @click="goToPage(page)"
-        >
-          {{ page }}
-        </button>
-        <button
-          type="button"
-          :disabled="listResult.page >= listResult.pages"
-          @click="goToPage(listResult.page + 1)"
-        >
-          下一页
-        </button>
-      </footer>
+      <PaginationBar
+        :page="listResult.page"
+        :pages="listResult.pages"
+        prev-label="上一页"
+        next-label="下一页"
+        @change="goToPage"
+      />
     </section>
 
     <el-dialog
@@ -1242,49 +1214,6 @@ async function saveEdit(): Promise<void> {
 .policy-meta span + span::before {
   margin-right: 9px;
   content: '·';
-}
-
-.list-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 10px;
-  border-top: 1px solid var(--line);
-}
-
-.list-foot button {
-  min-width: 26px;
-  height: 26px;
-  padding: 0 7px;
-  color: var(--ink-faint);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
-}
-
-.list-foot button:hover:not(:disabled) {
-  color: var(--ink);
-  background: var(--surface-muted);
-}
-
-.list-foot button.active {
-  color: #fff;
-  background: linear-gradient(160deg, #31577f, var(--indigo-deep));
-  box-shadow: 0 4px 10px -6px rgba(30, 58, 95, 0.45);
-}
-
-.list-foot button:disabled {
-  cursor: not-allowed;
-  opacity: 0.35;
 }
 
 .dialog-footer {
