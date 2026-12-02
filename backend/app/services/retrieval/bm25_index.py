@@ -318,6 +318,7 @@ class BM25Index:
         *,
         top_k: int = 20,
         include_expired: bool = False,
+        notice_type: str | None = None,
     ) -> list[Bm25Hit]:
         tokens = tokenize(query)
         if not tokens:
@@ -332,6 +333,8 @@ class BM25Index:
         hits: list[Bm25Hit] = []
         for index, entry in enumerate(entries):
             if entry.is_expired and not include_expired:
+                continue
+            if notice_type is not None and entry.notice_type != notice_type:
                 continue
             score = float(scores[index])
             if score > 0:

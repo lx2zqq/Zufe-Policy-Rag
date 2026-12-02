@@ -73,7 +73,7 @@ def build_g2_messages(
         f"学生问题：{question}",
         "显式槽位："
         + json.dumps(slots.to_dict(), ensure_ascii=False, separators=(",", ":")),
-        "系统版本信息：\n" + format_version_context(version_context),
+        "系统版本信息：\n" + format_version_context(version_context, evidence),
     ]
     if process_context:
         sections.append(
@@ -102,7 +102,7 @@ def build_g3_messages(
         f"学生问题：{question}",
         "显式槽位："
         + json.dumps(slots.to_dict(), ensure_ascii=False, separators=(",", ":")),
-        "版本信息：\n" + format_version_context(version_context),
+        "版本信息：\n" + format_version_context(version_context, evidence),
     ]
     if prior_context:
         sections.append(
@@ -131,9 +131,36 @@ def build_g3_messages(
     ]
 
 
-def format_version_context(context: VersionContext) -> str:
-    if not context.matched_documents:
-        return "未匹配到具体版本记录。"
+def format_version_context(
+    context: VersionContext,
+    evidence: list[Evidence] | None = None,
+) -> str:
+    """只输出与召回证据、目标版本及冲突/废止关系相关的文档。"""
+
+    evidence_doc_ids = {
+        item.doc_id for item in (evidence or []) if item.doc_id is not None
+    }
+    anchor_ids = set(evidence_doc_ids)
+    anchor_ids.update(
+        document.id for document in context.matched_documents if document.is_target
+    )
+    relevant_relations = [
+        relation
+        for relation in context.relations
+        if relation.new_doc_id in anchor_ids or relation.old_doc_id in anchor_ids
+    ]
+    related_ids = set(anchor_ids)
+    for relation in relevant_relations:
+        related_ids.add(relation.new_doc_id)
+        related_ids.add(relation.old_doc_id)
+
+    documents = [
+        document
+        for document in context.matched_documents
+        if document.id in related_ids
+        or document.is_target
+        or (context.version_conflict and document.title in context.conflict_titles)
+    ]
 
     status_labels = {
         "effective": "现行有效",
@@ -141,7 +168,7 @@ def format_version_context(context: VersionContext) -> str:
         "pending_review": "待核验",
     }
     lines: list[str] = []
-    for document in context.matched_documents:
+    for document in documents:
         target = "；用户询问的目标版本" if document.is_target else ""
         version = f"；版本年份 {document.version_year}" if document.version_year else ""
         lines.append(
@@ -150,7 +177,7 @@ def format_version_context(context: VersionContext) -> str:
             f"状态：{status_labels.get(document.status, document.status)}"
             f"{version}{target}；原文：{document.source_url or '未提供'}"
         )
-    for relation in context.relations:
+    for relation in relevant_relations:
         lines.append(
             f"- 关系：新版 id={relation.new_doc_id} "
             f"{relation.relation_type} 旧版 id={relation.old_doc_id}；"
@@ -158,4 +185,4 @@ def format_version_context(context: VersionContext) -> str:
         )
     if context.warnings:
         lines.append("- 系统提示：" + "；".join(context.warnings))
-    return "\n".join(lines)
+    return "\n".join(lines) or "未匹配到具体版本记录。"

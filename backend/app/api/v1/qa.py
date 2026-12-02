@@ -139,6 +139,9 @@ async def stream(
                 ablation=ablation,
                 persist=persist,
             ):
+                if event.event == "__heartbeat__":
+                    yield ": ping\n\n"
+                    continue
                 data = json.dumps(event.data, ensure_ascii=False, separators=(",", ":"))
                 yield f"event: {event.event}\ndata: {data}\n\n"
         except Exception:

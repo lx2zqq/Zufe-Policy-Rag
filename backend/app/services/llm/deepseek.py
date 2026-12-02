@@ -126,12 +126,13 @@ class DeepSeekClient(BaseHTTPClient):
         if not self.is_configured:
             raise LLMError("DeepSeek 未配置 API Key", provider=self.provider)
 
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         url = self._resolve_url("chat/completions")
         started = time.perf_counter()
@@ -283,7 +284,12 @@ class DeepSeekClient(BaseHTTPClient):
                 ),
             },
         ]
-        result = await self.chat(messages, temperature=0.0, max_tokens=900)
+        result = await self.chat(
+            messages,
+            temperature=0.0,
+            max_tokens=900,
+            response_format={"type": "json_object"},
+        )
         payload = _extract_json(result.content)
         raw_items = payload.get("results", payload) if isinstance(payload, dict) else payload
         if not isinstance(raw_items, list):

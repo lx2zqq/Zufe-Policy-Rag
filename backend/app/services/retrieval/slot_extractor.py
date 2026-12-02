@@ -6,8 +6,16 @@ import re
 
 from app.services.retrieval.types import Intent, QuerySlots
 
-GRADE_RE = re.compile(r"(?<!\d)(20\d{2})\s*级")
+GRADE_RE = re.compile(r"(?<!\d)(?:(20\d{2})|(\d{2}))\s*级")
 YEAR_VERSION_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*(?:年)?\s*(?:版|版本|修订版)")
+# 仅在出现版本线索时结合对比词判定 version_compare，避免政策间比较误开历史库。
+VERSION_COMPARE_CONTEXT_RE = re.compile(
+    r"版本|版次|年份|年度|新旧|旧版|新版|老版|现行版|修订|废止|"
+    r"(?:政策|规定|办法|细则|通知).{0,8}(?:变化|调整|变动|差异)|"
+    r"(?<!\d)(?:19|20)\d{2}\s*年"
+)
+# “电子版/纸质版”等日常表达不应触发版本核查。
+VERSION_MARK_RE = re.compile(r"(?:新|旧|老|现行|修订|\d{4}年?)版")
 YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*年")
 ACADEMIC_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-—–至]\s*((?:19|20)\d{2})\s*学年")
 SEMESTER_RE = re.compile(r"((?:19|20)\d{2}\s*[-—–至]\s*(?:19|20)\d{2}\s*学年\s*第?[一二1-2]学期)")
@@ -121,7 +129,7 @@ def extract_slots(
     topic = _extract_topic(text)
 
     return QuerySlots(
-        grade=grade_match.group(1) if grade_match else _normalize_grade(grade_hint),
+        grade=_grade_from_match(grade_match) if grade_match else _normalize_grade(grade_hint),
         student_type=student_type or _normalize_student_type(student_type_hint),
         policy_topic=topic,
         time_ref=time_ref,
@@ -129,11 +137,21 @@ def extract_slots(
     )
 
 
+def _grade_from_match(match: re.Match[str]) -> str:
+    """四位年份优先；两位简称按 20xx 级归一，如 22级 -> 2022。"""
+
+    return match.group(1) or f"20{match.group(2)}"
+
+
 def _normalize_grade(grade: str | None) -> str | None:
     if not grade:
         return None
-    value = str(grade).strip()
-    return value if re.fullmatch(r"20\d{2}", value) else None
+    value = re.sub(r"\s*级$", "", str(grade).strip())
+    if re.fullmatch(r"20\d{2}", value):
+        return value
+    if re.fullmatch(r"\d{2}", value):
+        return f"20{value}"
+    return None
 
 
 def _normalize_student_type(student_type: str | None) -> str | None:
@@ -170,11 +188,17 @@ def _extract_time_ref(text: str) -> str | None:
 
 
 def _extract_intent(text: str, time_ref: str | None) -> Intent:
-    if any(keyword in text for keyword in VERSION_COMPARE_KEYWORDS):
+    if any(
+        keyword in text for keyword in VERSION_COMPARE_KEYWORDS
+    ) and VERSION_COMPARE_CONTEXT_RE.search(text):
         return "version_compare"
     if any(keyword in text for keyword in VERSION_CHECK_KEYWORDS):
         return "version_check"
-    if time_ref and (YEAR_VERSION_RE.search(text) or "版本" in text or "版" in text):
+    if time_ref and (
+        YEAR_VERSION_RE.search(text)
+        or "版本" in text
+        or VERSION_MARK_RE.search(text)
+    ):
         return "version_check"
     if any(keyword in text for keyword in NOTICE_KEYWORDS):
         return "notice_query"

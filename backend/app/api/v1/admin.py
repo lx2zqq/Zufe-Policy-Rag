@@ -526,7 +526,7 @@ async def list_feedbacks(
     if conditions:
         count_statement = count_statement.where(*conditions)
     total = int(await db.scalar(count_statement) or 0)
-    statement = select(Feedback, QaRecord.question).join(
+    statement = select(Feedback, QaRecord.question).outerjoin(
         QaRecord,
         QaRecord.id == Feedback.qa_record_id,
     )

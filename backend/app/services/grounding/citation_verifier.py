@@ -8,13 +8,24 @@ from typing import Any
 
 from app.services.retrieval.types import Evidence
 
-CITATION_RE = re.compile(r"\[(\d{1,3})\]")
+_CITATION_ITEM = r"\d{1,3}(?:\s*[-–—~]\s*\d{1,3})?"
+_CITATION_CONTENT = rf"{_CITATION_ITEM}(?:\s*[,、，]\s*{_CITATION_ITEM})*"
+CITATION_RE = re.compile(
+    rf"\[({_CITATION_CONTENT})\]|【({_CITATION_CONTENT})】"
+)
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])|\n+")
 FACT_HINT_RE = re.compile(
     r"规定|应当|可以|须|不得|申请|材料|时间|地点|标准|条件|期限|流程|办理|"
     r"要求|比例|金额|学分|成绩|资格|年级|学期|截止|有效|废止|办法|条款|第.{0,4}条"
 )
+NUMERIC_FACT_RE = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}\s*年|"
+    r"(?<!\d)\d{1,2}\s*月(?:份)?|"
+    r"(?<!\d)\d{1,2}\s*[日号]|"
+    r"\d+(?:\.\d+)?\s*(?:万元|元|%|％|学分|分|人|名|小时|天|周)"
+)
 SKIP_SENTENCE_RE = re.compile(r"仅供参考|请以|如有疑问|建议咨询|以上信息")
+MAX_CITATION_RANGE = 50
 
 
 @dataclass(slots=True)
@@ -47,17 +58,25 @@ def verify_citations(
     referenced: list[int] = []
     invalid: list[int] = []
 
-    for match in CITATION_RE.finditer(answer):
-        index = int(match.group(1))
-        if index not in evidence_by_index:
-            if index not in invalid:
-                invalid.append(index)
-        elif index not in referenced:
-            referenced.append(index)
+    def sanitize_match(match: re.Match[str]) -> str:
+        indices = _citation_indices(match)
+        valid_indices: list[int] = []
+        for index in indices:
+            if index not in evidence_by_index:
+                if index not in invalid:
+                    invalid.append(index)
+                continue
+            if index not in referenced:
+                referenced.append(index)
+            if index not in valid_indices:
+                valid_indices.append(index)
+        if not valid_indices:
+            return ""
+        if len(valid_indices) == len(indices):
+            return match.group(0)
+        return _format_citation(valid_indices, match.group(0))
 
-    sanitized = answer
-    for index in invalid:
-        sanitized = sanitized.replace(f"[{index}]", "")
+    sanitized = CITATION_RE.sub(sanitize_match, answer)
 
     warnings: list[str] = []
     if invalid:
@@ -99,9 +118,9 @@ def build_unverified_citations(
     evidence_by_index = {item.index: item for item in evidence}
     referenced: list[int] = []
     for match in CITATION_RE.finditer(answer):
-        index = int(match.group(1))
-        if index in evidence_by_index and index not in referenced:
-            referenced.append(index)
+        for index in _citation_indices(match):
+            if index in evidence_by_index and index not in referenced:
+                referenced.append(index)
     return [evidence_by_index[index].to_citation() for index in referenced]
 
 
@@ -117,6 +136,33 @@ def append_answer_limitations(
     return f"{answer.rstrip()}\n\n> 引用校验提示：\n{block}"
 
 
+def _citation_indices(match: re.Match[str]) -> list[int]:
+    content = match.group(1) or match.group(2) or ""
+    indices: list[int] = []
+    for part in re.split(r"[,、，]", content):
+        item = part.strip()
+        range_match = re.fullmatch(
+            r"(\d{1,3})\s*[-–—~]\s*(\d{1,3})",
+            item,
+        )
+        if range_match:
+            start = int(range_match.group(1))
+            end = int(range_match.group(2))
+            if start <= end and end - start <= MAX_CITATION_RANGE:
+                indices.extend(range(start, end + 1))
+            continue
+        if item.isdigit():
+            indices.append(int(item))
+    return indices
+
+
+def _format_citation(indices: list[int], original: str) -> str:
+    content = "、".join(str(index) for index in indices)
+    if original.startswith("【"):
+        return f"【{content}】"
+    return f"[{content}]"
+
+
 def _find_missing_citation_sentences(answer: str) -> list[str]:
     missing: list[str] = []
     for raw in SENTENCE_SPLIT_RE.split(answer):
@@ -125,6 +171,6 @@ def _find_missing_citation_sentences(answer: str) -> list[str]:
             continue
         if CITATION_RE.search(sentence):
             continue
-        if FACT_HINT_RE.search(sentence):
+        if FACT_HINT_RE.search(sentence) or NUMERIC_FACT_RE.search(sentence):
             missing.append(sentence[:200])
     return missing

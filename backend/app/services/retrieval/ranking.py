@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 from app.services.ingestion.chunker import estimate_token_count
 from app.services.retrieval.types import RetrievalCandidate
@@ -105,13 +106,37 @@ def trim_by_token_budget(
         return []
     selected: list[RetrievalCandidate] = []
     used = 0
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates):
         cost = estimate_token_count(candidate.content)
         if used + cost > budget:
+            # Top-1 证据即使超预算也截断保留，避免整条证据链为空。
+            if not selected and index == 0:
+                truncated = _truncate_candidate(candidate, budget - used)
+                if truncated is not None:
+                    selected.append(truncated)
+                    used += estimate_token_count(truncated.content)
             continue
         selected.append(candidate)
         used += cost
     return selected
+
+
+def _truncate_candidate(
+    candidate: RetrievalCandidate,
+    budget: int,
+) -> RetrievalCandidate | None:
+    content = candidate.content
+    if budget < 1 or not content:
+        return None
+
+    low, high = 1, len(content)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if estimate_token_count(content[:middle]) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    return replace(candidate, content=content[:low].rstrip())
 
 
 def _cosine(left: list[float], right: list[float] | None) -> float:

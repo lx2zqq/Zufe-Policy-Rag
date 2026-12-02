@@ -22,6 +22,7 @@ from app.services.agent.planner_executor import PlannerExecutor
 from app.services.agent.state import AgentState
 from app.services.agent.tools import ToolContext, build_default_registry
 from app.services.grounding.citation_verifier import (
+    CITATION_RE,
     append_answer_limitations,
     build_all_citations,
     build_unverified_citations,
@@ -379,6 +380,10 @@ class QAService:
                         started=started,
                     )
                 await queue.put(("__done__", result))
+            except asyncio.CancelledError:
+                with contextlib.suppress(Exception):
+                    await db.rollback()
+                raise
             except AppError as exc:
                 with contextlib.suppress(Exception):
                     await db.rollback()
@@ -392,7 +397,12 @@ class QAService:
         task = asyncio.create_task(runner())
         try:
             while True:
-                kind, data = await queue.get()
+                try:
+                    kind, data = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except TimeoutError:
+                    # SSE 注释帧：防止反向代理因空闲断开长连接。
+                    yield StreamEvent("__heartbeat__", {})
+                    continue
                 if kind == "__done__":
                     yield StreamEvent("done", _done_payload(data))
                     break
@@ -662,11 +672,14 @@ class QAService:
             summary="解析版本并检索证据",
             elapsed_ms=0,
         )
-        version_context = await self.version_resolver.resolve(
-            db,
-            slots,
-            question=question,
-        )
+        if config.disable_version_filter:
+            version_context = VersionContext()
+        else:
+            version_context = await self.version_resolver.resolve(
+                db,
+                slots,
+                question=question,
+            )
         trace["version"] = version_context.to_trace()
         await _emit_trace(
             hooks,
@@ -813,23 +826,34 @@ class QAService:
             summary="初始化 G3 Agent",
             elapsed_ms=0,
         )
-        try:
-            initial_version = await self.version_resolver.resolve(
-                db,
-                slots,
-                question=question,
-            )
+        if config.disable_version_filter:
+            initial_version = VersionContext()
             trace["version"] = initial_version.to_trace()
             await _emit_trace(
                 hooks,
                 stage="version",
                 status="completed",
-                summary=f"预解析有效文档 {len(initial_version.valid_doc_ids)} 个",
+                summary="版本过滤已消融",
                 elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
             )
-        except Exception:
-            initial_version = VersionContext()
-            logger.exception("G3 预解析版本失败")
+        else:
+            try:
+                initial_version = await self.version_resolver.resolve(
+                    db,
+                    slots,
+                    question=question,
+                )
+                trace["version"] = initial_version.to_trace()
+                await _emit_trace(
+                    hooks,
+                    stage="version",
+                    status="completed",
+                    summary=f"预解析有效文档 {len(initial_version.valid_doc_ids)} 个",
+                    elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+                )
+            except Exception:
+                initial_version = VersionContext()
+                logger.exception("G3 预解析版本失败")
 
         retriever = self._build_retriever(
             db,
@@ -840,6 +864,7 @@ class QAService:
             db=db,
             retriever=retriever,
             version_resolver=self.version_resolver,
+            disable_version_filter=config.disable_version_filter,
         )
         state = AgentState(
             question=question,
@@ -916,6 +941,11 @@ class QAService:
         process_context = agent_result.process_context
         evidence = agent_result.evidence
         warnings = list(version_context.warnings) if version_context else []
+        warnings.extend(
+            f"通知「{item.doc_title}」已过期，仅可作为历史参考。"
+            for item in evidence
+            if item.is_expired
+        )
         trace["version"] = version_context.to_trace() if version_context else {"enabled": False}
         if process_context:
             trace["process_checklists"] = process_context
@@ -1546,7 +1576,9 @@ def _build_degraded_answer(
         "未进行生成式归纳。"
     ]
     if version_context is not None:
-        lines.append("\n版本信息：\n" + format_version_context(version_context))
+        lines.append(
+            "\n版本信息：\n" + format_version_context(version_context, evidence)
+        )
     if process_context:
         lines.append(
             "\n预置流程清单（仅作办理参考）：\n"
@@ -1599,7 +1631,18 @@ def _format_process_context(process_context: list[dict[str, Any]]) -> str:
 def _looks_like_abstention(answer: str) -> bool:
     """识别回答开头的明确拒答/证据不足，避免把局部说明误判为整体拒答。"""
 
-    head = re.sub(r"[#*>`\s]+", "", answer)[:200]
+    compact = re.sub(r"[#*>`\s]+", "", answer)
+    head = compact[:200]
+    if len(compact) >= 80 and CITATION_RE.search(answer):
+        # 长回答已有有效引用时，只认开头的明确拒答；
+        # “未检索到某窗口”“证据不足”等更可能是局部限制说明。
+        return bool(
+            re.search(
+                r"^(?:根据现有证据.{0,20}(?:无法|不能|不足)|"
+                r"(?:无法|不能)(?:回答|提供|给出|确定|确认))",
+                head,
+            )
+        )
     pattern = re.compile(
         r"根据现有证据.{0,20}(无法|不能|不足)|"
         r"^(无法|不能)(回答|提供|给出|确定|确认)|"

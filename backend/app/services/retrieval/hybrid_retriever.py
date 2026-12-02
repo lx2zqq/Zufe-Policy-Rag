@@ -178,6 +178,7 @@ class HybridRetriever:
         *,
         slots: QuerySlots,
         include_expired: bool = False,
+        notice_type: str | None = None,
         top_k: int | None = None,
     ) -> RetrievalBundle:
         """供 G3 search_notices_and_calendar 工具调用的通知专用通道。"""
@@ -185,6 +186,7 @@ class HybridRetriever:
         trace: dict[str, Any] = {
             "channel": "notices_only",
             "include_expired": include_expired,
+            "notice_type": notice_type,
         }
         if not self.include_notices:
             trace["status"] = "disabled_by_ablation"
@@ -195,6 +197,7 @@ class HybridRetriever:
             query_embedding,
             slots=slots,
             include_expired=include_expired,
+            notice_type=notice_type,
         )
         trace["notices"] = notice_trace
         trace["rerank_fallback"] = bool(notice_trace.get("rerank_fallback"))
@@ -400,11 +403,13 @@ class HybridRetriever:
         *,
         slots: QuerySlots,
         include_expired: bool = False,
+        notice_type: str | None = None,
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         trace: dict[str, Any] = {
             "vector_status": "skipped",
             "bm25_status": "skipped",
             "include_expired": include_expired,
+            "notice_type": notice_type,
             "intent": slots.intent,
         }
         vector_result, bm25_result = await _gather_scored_calls(
@@ -412,12 +417,14 @@ class HybridRetriever:
                 query_embedding,
                 limit=NOTICE_VECTOR_TOP_K,
                 include_expired=include_expired,
+                notice_type=notice_type,
             ),
             asyncio.to_thread(
                 self.bm25.search_notices,
                 question,
                 top_k=NOTICE_BM25_TOP_K,
                 include_expired=include_expired,
+                notice_type=notice_type,
             ),
         )
 
@@ -585,19 +592,23 @@ class HybridRetriever:
             return []
         if valid_doc_ids is not None and not valid_doc_ids:
             return []
+        distance_expression = PolicyChunk.embedding.cosine_distance(query_embedding)
         statement = (
-            select(PolicyChunk, PolicyDocument)
+            select(
+                PolicyChunk,
+                PolicyDocument,
+                distance_expression.label("distance"),
+            )
             .join(PolicyDocument, PolicyChunk.document_id == PolicyDocument.id)
             .where(PolicyChunk.embedding.is_not(None))
-            .order_by(PolicyChunk.embedding.cosine_distance(query_embedding))
+            .order_by(distance_expression)
             .limit(limit)
         )
         if valid_doc_ids is not None:
             statement = statement.where(PolicyChunk.document_id.in_(valid_doc_ids))
         rows = (await self.session.execute(statement)).all()
         candidates: list[RetrievalCandidate] = []
-        for chunk, document in rows:
-            distance = getattr(chunk, "_distance", None)
+        for chunk, document, distance in rows:
             candidates.append(
                 RetrievalCandidate(
                     key=f"policy:{chunk.id}",
@@ -624,19 +635,29 @@ class HybridRetriever:
         *,
         limit: int,
         include_expired: bool = False,
+        notice_type: str | None = None,
     ) -> list[RetrievalCandidate]:
         if query_embedding is None:
             return []
+        distance_expression = NoticeSnapshot.embedding.cosine_distance(query_embedding)
         statement = (
-            select(NoticeSnapshot)
+            select(NoticeSnapshot, distance_expression.label("distance"))
             .where(NoticeSnapshot.embedding.is_not(None))
-            .order_by(NoticeSnapshot.embedding.cosine_distance(query_embedding))
+            .order_by(distance_expression)
             .limit(limit)
         )
         if not include_expired:
             statement = statement.where(NoticeSnapshot.is_expired.is_(False))
-        notices = list(await self.session.scalars(statement))
-        return [_candidate_from_notice(notice) for notice in notices]
+        if notice_type is not None:
+            statement = statement.where(NoticeSnapshot.notice_type == notice_type)
+        rows = (await self.session.execute(statement)).all()
+        candidates: list[RetrievalCandidate] = []
+        for notice, distance in rows:
+            candidate = _candidate_from_notice(notice)
+            if distance is not None:
+                candidate.vector_score = float(1.0 - distance)
+            candidates.append(candidate)
+        return candidates
 
 
 async def _gather_scored_calls(
@@ -664,7 +685,7 @@ async def rerank_candidates(
         trace["rerank_status"] = "empty"
         return [], trace
 
-    documents = [candidate.content for candidate in candidates]
+    documents = [_rerank_document_text(candidate) for candidate in candidates]
     primary_available = bool(primary and getattr(primary, "is_configured", False))
     if primary_available:
         try:
@@ -709,6 +730,21 @@ async def rerank_candidates(
         key=lambda candidate: (-candidate.rrf_score, candidate.key),
     )[:top_n]
     return ordered, trace
+
+
+def _rerank_document_text(candidate: RetrievalCandidate) -> str:
+    """补齐标题、章节与条款号，避免短条款脱离上下文被重排模型低估。"""
+
+    return "\n".join(
+        part
+        for part in (
+            candidate.doc_title,
+            candidate.section_title,
+            candidate.clause_number,
+            candidate.content,
+        )
+        if part
+    )
 
 
 def _apply_rerank(

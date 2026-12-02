@@ -33,12 +33,6 @@ from app.services.policy_diff import (
 from app.services.retrieval.slot_extractor import extract_slots
 from app.services.retrieval.types import Evidence, VersionContext
 
-NOTICE_TYPE_LABELS = {
-    "notice": "时效通知",
-    "guide": "办事指南",
-    "calendar": "校历",
-}
-
 
 class ToolValidationError(ValueError):
     """工具名称未知或参数不符合 Schema。"""
@@ -53,6 +47,7 @@ class ToolContext:
     db: AsyncSession
     retriever: Any
     version_resolver: Any
+    disable_version_filter: bool = False
 
 
 @dataclass(slots=True)
@@ -203,11 +198,14 @@ async def _search_policy(
     )
     if args.include_repealed:
         slots.intent = "version_check"
-    version_context = await context.version_resolver.resolve(
-        context.db,
-        slots,
-        question=args.query,
-    )
+    if context.disable_version_filter:
+        version_context = VersionContext()
+    else:
+        version_context = await context.version_resolver.resolve(
+            context.db,
+            slots,
+            question=args.query,
+        )
     bundle = await context.retriever.retrieve_policy_only(
         args.query,
         slots,
@@ -377,18 +375,14 @@ async def _search_notices_and_calendar(
         student_type_hint=state.slots.student_type,
     )
     slots.intent = "notice_query"
-    retrieval_top_k = args.top_k if args.notice_type is None else max(args.top_k * 2, 8)
     bundle = await context.retriever.retrieve_notices_only(
         args.query,
         slots=slots,
         include_expired=not args.only_active,
-        top_k=retrieval_top_k,
+        notice_type=args.notice_type,
+        top_k=args.top_k,
     )
-    evidence = bundle.notice_evidence
-    if args.notice_type:
-        expected_source = NOTICE_TYPE_LABELS[args.notice_type]
-        evidence = [item for item in evidence if item.source_type == expected_source]
-    evidence = evidence[: args.top_k]
+    evidence = bundle.notice_evidence[: args.top_k]
 
     notice_ids = [item.notice_id for item in evidence if item.notice_id is not None]
     attachments: dict[int, list[str]] = {}
@@ -563,41 +557,51 @@ def _diff_evidence(
     diff: dict[str, Any],
 ) -> list[Evidence]:
     evidence: list[Evidence] = []
-    for status, document in (
-        ("removed", old_document),
-        ("changed", old_document),
-        ("added", new_document),
-        ("changed", new_document),
-    ):
-        entries = diff.get(status if status != "changed" else "changed", [])
-        for entry in entries:
-            if status == "removed":
-                content = entry.get("old_content")
-            elif status == "added":
-                content = entry.get("new_content")
-            else:
-                content = (
-                    entry.get("old_content")
-                    if document.id == old_document.id
-                    else entry.get("new_content")
-                )
-            if not content:
-                continue
-            evidence.append(
-                Evidence(
-                    index=0,
-                    source_type="正式政策",
-                    content=content,
-                    doc_title=document.title,
-                    doc_number=document.doc_number,
-                    clause_number=entry.get("clause_number"),
-                    section_title=entry.get("section_title"),
-                    status=document.status,
-                    source_url=document.source_url,
-                    doc_id=document.id,
-                    source_portal=document.source_portal,
-                )
+    changed = diff.get("changed", [])
+    added = diff.get("added", [])
+    removed = diff.get("removed", [])
+
+    def append_entry(
+        document: PolicyDocument,
+        entry: dict[str, Any],
+        content: Any,
+    ) -> None:
+        if not content:
+            return
+        evidence.append(
+            Evidence(
+                index=0,
+                source_type="正式政策",
+                content=content,
+                doc_title=document.title,
+                doc_number=document.doc_number,
+                clause_number=entry.get("clause_number"),
+                section_title=entry.get("section_title"),
+                status=document.status,
+                source_url=document.source_url,
+                doc_id=document.id,
+                source_portal=document.source_portal,
             )
+        )
+
+    # 差异条按 old + new 成对交替入池，避免旧版条目占满 8 条上限。
+    for index in range(max(len(changed), len(added), len(removed))):
+        if index < len(changed):
+            entry = changed[index]
+            append_entry(old_document, entry, entry.get("old_content"))
+            if len(evidence) >= 8:
+                return evidence
+            append_entry(new_document, entry, entry.get("new_content"))
+            if len(evidence) >= 8:
+                return evidence
+        if index < len(added):
+            entry = added[index]
+            append_entry(new_document, entry, entry.get("new_content"))
+            if len(evidence) >= 8:
+                return evidence
+        if index < len(removed):
+            entry = removed[index]
+            append_entry(old_document, entry, entry.get("old_content"))
             if len(evidence) >= 8:
                 return evidence
     return evidence
@@ -798,18 +802,26 @@ def _clause_core(value: str) -> str:
 
 
 def _parse_clause_number(token: str) -> int | None:
+    token = token.strip().removeprefix("第").removesuffix("条")
     if token.isdigit():
         return int(token)
-    if "百" in token:
+    if not token:
         return None
-    if "十" in token:
-        parts = token.split("十", 1)
-        tens = _CHINESE_DIGITS.get(parts[0], 1) if parts[0] else 1
-        ones = _CHINESE_DIGITS.get(parts[1], 0) if len(parts) > 1 and parts[1] else 0
-        return tens * 10 + ones
-    if len(token) == 1:
-        return _CHINESE_DIGITS.get(token)
-    return None
+
+    total = 0
+    current = 0
+    for char in token:
+        if char in _CHINESE_DIGITS:
+            current = _CHINESE_DIGITS[char]
+        elif char == "十":
+            total += (current or 1) * 10
+            current = 0
+        elif char == "百":
+            total += (current or 1) * 100
+            current = 0
+        else:
+            return None
+    return total + current
 
 
 __all__ = [

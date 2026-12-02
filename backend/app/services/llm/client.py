@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -144,7 +145,12 @@ class BaseHTTPClient:
                     retryable=True,
                 )
                 if attempt < self.max_retries:
-                    await self._backoff(attempt)
+                    retry_after = (
+                        _parse_retry_after(response.headers.get("Retry-After"))
+                        if response.status_code == 429
+                        else None
+                    )
+                    await self._backoff(attempt, retry_after=retry_after)
                     continue
                 raise last_error
 
@@ -189,11 +195,31 @@ class BaseHTTPClient:
             retryable=True,
         )
 
-    async def _backoff(self, attempt: int) -> None:
-        delay = self.backoff_base_seconds * (2**attempt)
+    async def _backoff(
+        self,
+        attempt: int,
+        *,
+        retry_after: float | None = None,
+    ) -> None:
+        if retry_after is not None:
+            delay = max(0.0, retry_after)
+        else:
+            delay = self.backoff_base_seconds * (2**attempt)
+            # 指数退避加入随机抖动，避免多实例同时重试形成尖峰。
+            if delay > 0:
+                delay += random.uniform(0, self.backoff_base_seconds)
         if delay > 0:
             await self._sleep(delay)
 
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return None

@@ -37,8 +37,14 @@ GENERIC_TITLE_TOKENS = {
     "学生",
 }
 DOC_NUMBER_YEAR_RE = re.compile(r"[〔\[（(]\s*((?:19|20)\d{2})\s*[〕\]）)]")
-TITLE_VERSION_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*(?:年)?\s*(?:版|版本|修订版)")
+TITLE_VERSION_RE = re.compile(
+    r"(?<!\d)((?:19|20)\d{2})\s*(?:年)?\s*(?:修订版|修订|修正|版本|版)"
+)
 QUOTED_TITLE_RE = re.compile(r"《([^》]{2,100})》")
+VERSION_SUFFIX_RE = re.compile(
+    r"[（(][^）)]*(?:(?:19|20)\d{2}\s*年?\s*)?"
+    r"(?:修订版|修订|修正|试行|暂行|草案|版本|版)[^）)]*[）)]"
+)
 
 
 @dataclass(slots=True)
@@ -178,10 +184,15 @@ def _build_doc_info(document: PolicyDocument) -> _DocInfo:
 def normalize_policy_title(title: str) -> str:
     """去除年份、年级与修订标记，仅用于同一事项聚类。"""
 
-    text = re.sub(r"[（(][^）)]*(?:修订|修正|试行|暂行|草案)[^）)]*[）)]", "", title)
+    text = VERSION_SUFFIX_RE.sub("", title)
+    text = re.sub(
+        r"(?<!\d)(?:19|20)\d{2}\s*年?\s*(?:修订版|修订|修正|版本|版)",
+        "",
+        text,
+    )
     text = re.sub(r"(?<!\d)(?:19|20)\d{2}\s*级?", "", text)
     text = re.sub(r"[（(]\s*[）)]", "", text)
-    return re.sub(r"\s+", "", text)
+    return re.sub(r"\s+", "", text).strip("《》")
 
 
 def _version_year_from_document(document: PolicyDocument) -> str | None:
@@ -189,6 +200,9 @@ def _version_year_from_document(document: PolicyDocument) -> str | None:
         match = DOC_NUMBER_YEAR_RE.search(document.doc_number)
         if match:
             return match.group(1)
+    title_match = TITLE_VERSION_RE.search(document.title or "")
+    if title_match:
+        return title_match.group(1)
     if document.issue_date:
         return str(document.issue_date.year)
     return None
@@ -224,11 +238,12 @@ def _matching_document_ids(
     slots: QuerySlots,
     documents: list[PolicyDocument],
 ) -> set[int]:
-    quoted = QUOTED_TITLE_RE.search(question)
-    if quoted:
-        title_hint = quoted.group(1)
+    quoted_titles = QUOTED_TITLE_RE.findall(question)
+    if quoted_titles:
         matched = {
-            document.id for document in documents if title_hint in document.title
+            document.id
+            for document in documents
+            if any(title_hint in document.title for title_hint in quoted_titles)
         }
         if matched:
             return matched
@@ -279,11 +294,69 @@ def _detect_conflicts(infos: list[_DocInfo]) -> list[str]:
         if info.document.status != "effective":
             continue
         groups.setdefault(info.normalized_title, []).append(info.document)
-    return [
-        documents[0].title
-        for documents in groups.values()
-        if len(documents) > 1
-    ]
+
+    conflict_titles: list[str] = []
+    for documents in groups.values():
+        if len(documents) < 2:
+            continue
+        # 适用年级或学生类别互斥的文档通常是并行规则，而非版本冲突。
+        if any(
+            _scope_overlaps(left, right)
+            for index, left in enumerate(documents)
+            for right in documents[index + 1 :]
+        ):
+            conflict_titles.append(documents[0].title)
+    return conflict_titles
+
+
+def _scope_overlaps(left: PolicyDocument, right: PolicyDocument) -> bool:
+    return _grade_scopes_overlap(
+        left.applicable_grades,
+        right.applicable_grades,
+    ) and _student_type_scopes_overlap(
+        left.applicable_student_types,
+        right.applicable_student_types,
+    )
+
+
+def _grade_scopes_overlap(
+    left: list[str] | None,
+    right: list[str] | None,
+) -> bool:
+    if not left or not right or "all" in left or "all" in right:
+        return True
+    return any(
+        _grade_values_overlap(str(left_value), str(right_value))
+        for left_value in left
+        for right_value in right
+    )
+
+
+def _grade_values_overlap(left: str, right: str) -> bool:
+    left_value = left.strip().removesuffix("级")
+    right_value = right.strip().removesuffix("级")
+    if left_value == right_value:
+        return True
+    left_threshold = left_value.endswith("+")
+    right_threshold = right_value.endswith("+")
+    left_number = left_value[:-1] if left_threshold else left_value
+    right_number = right_value[:-1] if right_threshold else right_value
+    if left_threshold and right_threshold:
+        return True
+    if left_threshold and left_number.isdigit() and right_number.isdigit():
+        return int(right_number) >= int(left_number)
+    if right_threshold and left_number.isdigit() and right_number.isdigit():
+        return int(left_number) >= int(right_number)
+    return False
+
+
+def _student_type_scopes_overlap(
+    left: list[str] | None,
+    right: list[str] | None,
+) -> bool:
+    if not left or not right or "all" in left or "all" in right:
+        return True
+    return bool(set(left) & set(right))
 
 
 def _grade_matches(grades: list[str] | None, user_grade: str | None) -> bool:

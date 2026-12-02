@@ -87,7 +87,7 @@ async def list_policies(
         await db.scalars(
             base.order_by(
                 PolicyDocument.status,
-                PolicyDocument.issue_date.desc(),
+                PolicyDocument.issue_date.desc().nulls_last(),
                 PolicyDocument.id.desc(),
             )
             .offset((page - 1) * page_size)

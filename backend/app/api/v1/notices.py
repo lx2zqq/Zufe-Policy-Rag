@@ -69,7 +69,7 @@ async def list_notices(
         await db.scalars(
             base.order_by(
                 NoticeSnapshot.is_expired,
-                NoticeSnapshot.publish_date.desc(),
+                NoticeSnapshot.publish_date.desc().nulls_last(),
                 NoticeSnapshot.id.desc(),
             )
             .offset((page - 1) * page_size)

@@ -348,13 +348,18 @@ class FakeRetriever:
         *,
         slots: QuerySlots,
         include_expired: bool = False,
+        notice_type: str | None = None,
         top_k: int | None = None,
     ) -> RetrievalBundle:
         self.calls.append("retrieve_notices_only")
         evidence = self.notice_evidence[:top_k] if top_k else self.notice_evidence
         return RetrievalBundle(
             notice_evidence=evidence,
-            trace={"mode": "fake_notices_only", "include_expired": include_expired},
+            trace={
+                "mode": "fake_notices_only",
+                "include_expired": include_expired,
+                "notice_type": notice_type,
+            },
         )
 
     async def retrieve_vector_only(self, question: str, *, top_k: int = 15) -> RetrievalBundle:
