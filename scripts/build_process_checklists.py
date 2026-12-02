@@ -41,7 +41,10 @@ from app.services.qa.service import PROCESS_KEYWORDS  # noqa: E402
 logger = logging.getLogger("build_process_checklists")
 
 MAX_EVIDENCE = 8
-MAX_EVIDENCE_CHARS = 1200
+MAX_EVIDENCE_CHARS = 2000
+GUIDE_HEAD_CHARS = 1400
+GUIDE_TAIL_CHARS = 600
+MIN_CONTENT_SCORE = 3
 MAX_CHUNKS_PER_POLICY = 3
 
 SYSTEM_PROMPT = """你是浙江财经大学办事流程信息抽取器。必须严格遵守以下规则：
@@ -78,13 +81,22 @@ def _keywords_for(process_name: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(keywords))
 
 
-def _match_score(keywords: tuple[str, ...], title: str, content: str) -> int:
-    score = 0
-    for keyword in keywords:
-        if keyword in title:
-            score += 5
-        score += min(content.count(keyword), 3)
-    return score
+def _score_evidence(
+    keywords: tuple[str, ...],
+    title: str,
+    content: str,
+) -> tuple[int, int]:
+    """返回标题得分与正文得分；正文每个核心词最多累计 3 次。"""
+
+    title_score = sum(5 for keyword in keywords if keyword in title)
+    content_score = sum(min(content.count(keyword), 3) for keyword in keywords)
+    return title_score, content_score
+
+
+def _passes_relevance(title_score: int, content_score: int) -> bool:
+    """标题命中核心词，或正文达到最低命中次数，才允许作为证据。"""
+
+    return title_score > 0 or content_score >= MIN_CONTENT_SCORE
 
 
 def _collect_notice_evidence(
@@ -94,9 +106,10 @@ def _collect_notice_evidence(
     items: list[EvidenceItem] = []
     for notice in notices:
         content = (notice.content or "").strip() or notice.title
-        score = _match_score(keywords, notice.title, content)
-        if score <= 0:
+        title_score, content_score = _score_evidence(keywords, notice.title, content)
+        if not _passes_relevance(title_score, content_score):
             continue
+        score = title_score + content_score
         if notice.notice_type == "guide":
             score += 4
         elif notice.notice_type == "notice":
@@ -134,9 +147,10 @@ def _collect_policy_evidence(
             for part in (chunk.section_title or "", chunk.content or "")
             if part
         )
-        score = _match_score(keywords, document.title, content)
-        if score <= 0:
+        title_score, content_score = _score_evidence(keywords, document.title, content)
+        if not _passes_relevance(title_score, content_score):
             continue
+        score = title_score + content_score
         items.append(
             EvidenceItem(
                 kind="policy",
@@ -193,6 +207,20 @@ def _is_placeholder_checklist(checklist: ProcessChecklist) -> bool:
     return normalize_checklist_fields(checklist.steps_json) == missing_checklist_template()
 
 
+def _truncate_evidence_content(content: str, notice_type: str | None) -> str:
+    """指南超长时保留头尾，确保文末办理地点与截止时间不被截断。"""
+
+    if len(content) <= MAX_EVIDENCE_CHARS:
+        return content
+    if notice_type == "guide":
+        return (
+            f"{content[:GUIDE_HEAD_CHARS]}\n"
+            "……（中间内容省略，保留开头与文末办理信息）……\n"
+            f"{content[-GUIDE_TAIL_CHARS:]}"
+        )
+    return content[:MAX_EVIDENCE_CHARS]
+
+
 def _format_evidence(evidence: list[EvidenceItem]) -> str:
     lines: list[str] = []
     for index, item in enumerate(evidence, start=1):
@@ -206,7 +234,7 @@ def _format_evidence(evidence: list[EvidenceItem]) -> str:
         lines.append(
             f"[{index}] 类型：{type_label}｜标题：{item.title}\n"
             f"来源：{meta or '未标注'}\n"
-            f"原文：{item.content[:MAX_EVIDENCE_CHARS]}"
+            f"原文：{_truncate_evidence_content(item.content, item.notice_type)}"
         )
     return "\n\n".join(lines)
 
@@ -221,10 +249,13 @@ def _parse_json_object(content: str) -> dict[str, Any]:
         payload = json.loads(text)
     except json.JSONDecodeError:
         start = text.find("{")
-        end = text.rfind("}")
-        if start < 0 or end <= start:
+        if start < 0:
             raise ValueError("DeepSeek 未返回合法 JSON 对象") from None
-        payload = json.loads(text[start : end + 1])
+        try:
+            # raw_decode 只消费首个完整 JSON 对象，可忽略尾随解释文字。
+            payload, _end = json.JSONDecoder().raw_decode(text[start:])
+        except json.JSONDecodeError:
+            raise ValueError("DeepSeek 未返回合法 JSON 对象") from None
     if not isinstance(payload, dict):
         raise ValueError("DeepSeek 返回的 JSON 不是对象")
     return payload

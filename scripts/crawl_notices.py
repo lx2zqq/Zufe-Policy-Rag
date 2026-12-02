@@ -7,6 +7,7 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin
@@ -28,6 +29,7 @@ from _crawl_common import (
     save_raw_file,
     setup_script_logging,
 )
+from app.services.ingestion.ingestor import is_notice_expired
 from app.services.ingestion.parser import _decode_text, parse_document
 
 MANIFEST_PATH = PROJECT_ROOT / "data" / "manifests" / "notices_manifest.json"
@@ -70,6 +72,7 @@ ATTACHMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".txt"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 DYNAMIC_ATTACHMENT_MARKERS = ("download.jsp", "downloadattachurl", "wbfileid")
 NOTICE_TYPE_PRIORITY = {"calendar": 0, "guide": 1, "notice": 2}
+STALE_NOTICE_MAX_AGE_DAYS = 730
 
 
 @dataclass(slots=True)
@@ -108,6 +111,14 @@ def _is_navigation_title(title: str) -> bool:
     }
 
 
+def _is_stale_notice_candidate(notice_type: str, listing_date: date | None) -> bool:
+    """notice 类型列表日期超过 2 年时直接跳过，避免浪费抓取配额。"""
+
+    if notice_type != "notice" or listing_date is None:
+        return False
+    return (date.today() - listing_date).days > STALE_NOTICE_MAX_AGE_DAYS
+
+
 def _matches_notice_type(link_title: str, notice_type: str, title_filter: tuple[str, ...]) -> bool:
     if title_filter and not any(token in link_title for token in title_filter):
         return False
@@ -129,6 +140,8 @@ def _collect_candidates(
     queue = [seed.url]
     seen_pages: set[str] = set()
     page_count = 0
+    notice_type = seed.notice_type or "notice"
+    stale_skipped = 0
 
     while queue and page_count < seed.max_pages:
         page_url = queue.pop(0)
@@ -153,9 +166,12 @@ def _collect_candidates(
                 continue
             if not _matches_notice_type(
                 link.title,
-                seed.notice_type or "notice",
+                notice_type,
                 seed.title_filter,
             ):
+                continue
+            if _is_stale_notice_candidate(notice_type, link.listing_date):
+                stale_skipped += 1
                 continue
             candidates.setdefault(
                 link.url,
@@ -163,7 +179,7 @@ def _collect_candidates(
                     url=link.url,
                     title=link.title,
                     portal=seed.portal,
-                    notice_type=seed.notice_type or "notice",
+                    notice_type=notice_type,
                     category=seed.category,
                     kind=link.kind,
                     listing_date=link.listing_date.isoformat() if link.listing_date else None,
@@ -175,6 +191,12 @@ def _collect_candidates(
             if pagination_url not in seen_pages and pagination_url not in queue:
                 queue.append(pagination_url)
 
+    if stale_skipped:
+        logger.info(
+            "通知栏目「%s」跳过超过 2 年的陈旧通知 %s 条",
+            seed.category,
+            stale_skipped,
+        )
     if not candidates:
         logger.info("通知栏目「%s」未发现服务端渲染条目，可能为 JavaScript 动态页，已跳过", seed.category)
     else:
@@ -338,7 +360,12 @@ def _build_notice_item(
         "fetched_at": result.fetched_at.isoformat(timespec="seconds"),
         "content": content,
         "attachment_links": attachment_links,
-        "is_expired": False,
+        "is_expired": is_notice_expired(
+            candidate.notice_type,
+            title=candidate.title,
+            content=content,
+            publish_date=publish_date,
+        ),
         "discovered_from": candidate.discovered_from,
         "http_status": result.status_code,
         "content_type": result.content_type,

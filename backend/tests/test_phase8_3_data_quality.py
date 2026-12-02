@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from collections.abc import AsyncIterator
-from datetime import date
+from datetime import UTC, date, datetime
+from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -20,7 +24,7 @@ from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
 from app.schemas.admin import PolicyUpdateRequest, PolicyUploadMetadata
 from app.services.admin.policy_admin import update_policy_metadata, upload_policy_document
 from app.services.ingestion.chunker import chunk_document
-from app.services.ingestion.ingestor import ingest_corpus
+from app.services.ingestion.ingestor import ingest_corpus, is_notice_expired
 from app.services.ingestion.manifest_io import write_manifest_json
 from app.services.ingestion.metadata_extractor import (
     extract_applicable_grades,
@@ -37,6 +41,23 @@ from app.services.ingestion.relation_extractor import extract_relations
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ingestion"
 TITLE = "浙江财经大学本科学生勤工助学管理办法"
+
+
+@lru_cache(maxsize=1)
+def _checklist_module() -> ModuleType:
+    """scripts 不是 Python 包，按文件路径加载办事清单脚本供单测调用。"""
+
+    module_path = Path(__file__).resolve().parents[2] / "scripts" / "build_process_checklists.py"
+    spec = importlib.util.spec_from_file_location(
+        "phase83_build_process_checklists",
+        module_path,
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("无法加载 build_process_checklists.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest_asyncio.fixture
@@ -182,6 +203,79 @@ async def test_notice_title_or_content_change_clears_embedding(
         await session.refresh(notice)
 
         assert notice.embedding is None
+
+
+def test_notice_expiry_rules_cover_notice_calendar_and_guide() -> None:
+    today = date(2026, 12, 2)
+
+    assert is_notice_expired("notice", publish_date="2023-01-01", today=today) is True
+    assert is_notice_expired("notice", publish_date="2025-12-31", today=today) is False
+    assert is_notice_expired("calendar", title="2024-2025学年校历", today=today) is True
+    assert is_notice_expired("calendar", title="2026-2027学年校历", today=today) is False
+    assert is_notice_expired("guide", publish_date="2010-01-01", today=today) is False
+
+
+async def test_stale_notice_is_auto_expired_on_reingest(
+    ingestion_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    manifest = tmp_path / "notices_manifest.json"
+    notice_content = "2023 年奖学金评审结果公示。"
+    notice_item = {
+        "title": "2023 年奖学金评审结果公示",
+        "source_portal": "xsgl",
+        "notice_type": "notice",
+        "source_url": "https://xsgl.zufe.edu.cn/Website/Home/Detail?phase83-old-notice",
+        "publish_date": "2023-01-01",
+        "fetched_at": "2026-11-29T01:02:03+00:00",
+        "content": notice_content,
+        "attachment_links": [],
+        "is_expired": False,
+    }
+    guide_item = {
+        "title": "缓考申请办理指南",
+        "source_portal": "jwc",
+        "notice_type": "guide",
+        "source_url": "https://jwc.zufe.edu.cn/info/1051/phase83-guide.htm",
+        "publish_date": "2020-01-01",
+        "fetched_at": "2026-11-29T01:02:03+00:00",
+        "content": "缓考申请须在考试前向开课学院提交书面材料。",
+        "attachment_links": [],
+        "is_expired": False,
+    }
+    write_manifest_json(manifest, [notice_item, guide_item])
+
+    async with ingestion_db() as session:
+        existing = NoticeSnapshot(
+            title=notice_item["title"],
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url=notice_item["source_url"],
+            publish_date=date(2023, 1, 1),
+            fetched_at=datetime(2026, 11, 29, 1, 2, 3, tzinfo=UTC),
+            content=notice_content,
+            attachment_links=[],
+            is_expired=False,
+        )
+        session.add(existing)
+        await session.commit()
+
+        stats = await ingest_corpus(
+            session,
+            notices_manifest=manifest,
+            project_root=tmp_path,
+        )
+        await session.commit()
+        await session.refresh(existing)
+        guide = await session.scalar(
+            select(NoticeSnapshot).where(NoticeSnapshot.notice_type == "guide")
+        )
+
+        assert stats.notices_updated == 1
+        assert stats.notices_new == 1
+        assert existing.is_expired is True
+        assert guide is not None
+        assert guide.is_expired is False
 
 
 async def test_effective_status_survives_old_manifest_and_explicit_correction(
@@ -395,6 +489,67 @@ def test_normalize_checklist_fields_serializes_lists() -> None:
     assert fields["location"] == "学生处"
     assert fields["deadline"] == MISSING_VALUE
     assert fields["basis_clauses"] == MISSING_VALUE
+
+
+def test_weak_guide_evidence_is_filtered() -> None:
+    module = _checklist_module()
+    keywords = ("缓考申请", "缓考")
+    fetched_at = datetime(2026, 11, 29, 1, 2, 3, tzinfo=UTC)
+    weak_guide = NoticeSnapshot(
+        id=1,
+        title="校园网使用指南",
+        source_portal="jwc",
+        notice_type="guide",
+        source_url="https://jwc.zufe.edu.cn/info/phase83-weak-guide.htm",
+        fetched_at=fetched_at,
+        content="校园网办理说明：如遇缓考请咨询辅导员。",
+        attachment_links=[],
+        is_expired=False,
+    )
+    matched_guide = NoticeSnapshot(
+        id=2,
+        title="缓考申请办理指南",
+        source_portal="jwc",
+        notice_type="guide",
+        source_url="https://jwc.zufe.edu.cn/info/phase83-matched-guide.htm",
+        fetched_at=fetched_at,
+        content="学生须在考试前提交缓考申请。",
+        attachment_links=[],
+        is_expired=False,
+    )
+
+    items = module._collect_notice_evidence([weak_guide, matched_guide], keywords)
+
+    assert [item.record_id for item in items] == [2]
+
+
+def test_long_guide_evidence_keeps_tail_location_and_deadline() -> None:
+    module = _checklist_module()
+    head = "缓考申请说明：学生须在考试前提出申请。"
+    middle = "中间补充说明。" * 400
+    tail = "办理地点：行政楼 102 室；截止时间：考试前 3 个工作日；联系电话：0571-12345678。"
+    content = head + middle + tail
+    assert len(content) > module.MAX_EVIDENCE_CHARS
+
+    formatted = module._format_evidence(
+        [
+            module.EvidenceItem(
+                kind="notice",
+                record_id=1,
+                title="缓考申请办理指南",
+                content=content,
+                score=10,
+                notice_type="guide",
+                source_url="https://jwc.zufe.edu.cn/info/phase83-long-guide.htm",
+            )
+        ]
+    )
+
+    assert head in formatted
+    assert "办理地点：行政楼 102 室" in formatted
+    assert "截止时间：考试前 3 个工作日" in formatted
+    assert "……（中间内容省略，保留开头与文末办理信息）……" in formatted
+    assert formatted.endswith(tail)
 
 
 def test_policy_update_request_rejects_empty_lists() -> None:

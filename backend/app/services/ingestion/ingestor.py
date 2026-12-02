@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -46,6 +47,53 @@ PORTAL_BY_HOST = {
 VALID_STATUSES = {"effective", "repealed", "pending_review"}
 REVIEW_DOWNLOAD_STATUSES = {"failed", "error", "blocked", "auth_required", "skipped"}
 DEFAULT_MISSING = "未在公开材料中找到"
+NOTICE_MAX_AGE_DAYS = 365
+CALENDAR_YEAR_RANGE_RE = re.compile(
+    r"(?P<start_year>(?:19|20)\d{2})\s*[-—–－~～至]\s*(?P<end_year>(?:19|20)\d{2})"
+)
+
+
+def _coerce_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    return parse_date_value(value)
+
+
+def _calendar_end_years(title: str | None, content: str | None) -> list[int]:
+    text = "\n".join(part for part in (title, content) if part)
+    return [int(match.group("end_year")) for match in CALENDAR_YEAR_RANGE_RE.finditer(text)]
+
+
+def is_notice_expired(
+    notice_type: str | None,
+    *,
+    title: str | None = None,
+    content: str | None = None,
+    publish_date: date | datetime | str | None = None,
+    today: date | None = None,
+) -> bool:
+    """按通知类型自动判定时效，供采集脚本与入库流程共用。
+
+    - notice：发布日期超过 365 天，或年份早于当前年份 - 1；
+    - calendar：标题/正文中的学年结束年份早于当前年份；
+    - guide：长期办事指南默认不过期，人工显式标记仍由调用方保留。
+    """
+
+    normalized = (notice_type or "notice").strip().lower()
+    if normalized == "guide":
+        return False
+    current = today or date.today()
+    if normalized == "notice":
+        published = _coerce_date(publish_date)
+        if published is None:
+            return False
+        return (current - published).days > NOTICE_MAX_AGE_DAYS or (
+            published.year < current.year - 1
+        )
+    if normalized == "calendar":
+        end_years = _calendar_end_years(title, content)
+        return bool(end_years) and max(end_years) < current.year
+    return False
 
 
 @dataclass(slots=True)
@@ -511,7 +559,12 @@ async def _upsert_notice_item(
         fetched_at = datetime.now(UTC)
         stats.failures.append(f"通知缺少 fetched_at，已使用入库时间：{title}")
     publish_date = parse_date_value(item.get("publish_date"))
-    is_expired = bool(item.get("is_expired", False))
+    is_expired = bool(item.get("is_expired", False)) or is_notice_expired(
+        notice_type,
+        title=title,
+        content=content,
+        publish_date=publish_date,
+    )
 
     existing = await session.scalar(
         select(NoticeSnapshot).where(NoticeSnapshot.source_url == source_url).limit(1)
