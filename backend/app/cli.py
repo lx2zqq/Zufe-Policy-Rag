@@ -10,6 +10,7 @@
 
 import argparse
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -19,8 +20,11 @@ from app.core.errors import AppError
 from app.services.admin_seed import seed_admin
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_POLICY_MANIFEST = PROJECT_ROOT / "data" / "manifests" / "policies_manifest.json"
-DEFAULT_NOTICE_MANIFEST = PROJECT_ROOT / "data" / "manifests" / "notices_manifest.json"
+DATA_DIR = Path(
+    os.environ.get("APP_DATA_DIR") or PROJECT_ROOT / "data"
+).expanduser()
+DEFAULT_POLICY_MANIFEST = DATA_DIR / "manifests" / "policies_manifest.json"
+DEFAULT_NOTICE_MANIFEST = DATA_DIR / "manifests" / "notices_manifest.json"
 
 
 async def _run_seed_admin(username: str, password: str, force: bool) -> int:

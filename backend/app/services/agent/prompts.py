@@ -37,6 +37,7 @@ def build_planner_messages(
     evidence_summary = [
         {
             "index": item.index,
+            "doc_id": item.doc_id,
             "title": item.doc_title,
             "doc_number": item.doc_number,
             "clause": item.clause_number,
@@ -51,6 +52,8 @@ def build_planner_messages(
             "ok": item.get("ok"),
             "summary": item.get("summary"),
             "evidence_count": item.get("evidence_count"),
+            "data": item.get("data"),
+            "error": item.get("error"),
         }
         for item in state.observations[-8:]
     ]

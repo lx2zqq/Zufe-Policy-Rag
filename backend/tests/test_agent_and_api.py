@@ -34,6 +34,7 @@ from app.models.qa import QaRecord, QaSession
 from app.models.user import User
 from app.services.admin.notice_refresh import NoticeRefreshResult
 from app.services.agent.planner_executor import PlannerExecutor
+from app.services.agent.prompts import build_planner_messages
 from app.services.agent.state import AgentState
 from app.services.agent.tools import (
     ToolContext,
@@ -382,9 +383,15 @@ class ScriptedDeepSeek:
     def __init__(self, responses: list[str]) -> None:
         self.responses = list(responses)
         self.calls: list[list[dict[str, str]]] = []
+        self.call_kwargs: list[dict[str, Any]] = []
 
-    async def chat(self, messages: list[dict[str, str]], **_: Any) -> ChatResult:
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        **kwargs: Any,
+    ) -> ChatResult:
         self.calls.append(messages)
+        self.call_kwargs.append(kwargs)
         content = self.responses.pop(0) if self.responses else "[]"
         return ChatResult(
             content=content,
@@ -430,6 +437,27 @@ class StreamingDeepSeek:
 
     async def stream_chat(self, messages: list[dict[str, str]], **_: Any):
         for delta in ("2020版已废止", "[1]。"):
+            yield ChatStreamChunk(delta=delta)
+        yield ChatStreamChunk(
+            metadata=CallMetadata(
+                provider="deepseek",
+                model=self.model,
+                latency_ms=1,
+                prompt_tokens=10,
+                completion_tokens=5,
+            )
+        )
+
+
+class CitationCalibrationDeepSeek:
+    is_configured = True
+    model = "fake-citation-stream"
+
+    async def chat(self, messages: list[dict[str, str]], **_: Any) -> ChatResult:
+        raise AssertionError("流式路径不应回退到非流式生成")
+
+    async def stream_chat(self, messages: list[dict[str, str]], **_: Any):
+        for delta in ("2020版已废止[1]", "，另见[99]。",):
             yield ChatStreamChunk(delta=delta)
         yield ChatStreamChunk(
             metadata=CallMetadata(
@@ -658,6 +686,105 @@ async def test_six_tools_execute_and_normalize(api_db: async_sessionmaker[AsyncS
 
 
 @pytest.mark.asyncio
+async def test_tool_observations_expose_doc_id_and_compact_data(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+    state = AgentState(
+        question="勤工助学 2020 版还能用吗？",
+        slots=QuerySlots(student_type="本科生"),
+    )
+    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    notice_evidence = [_notice_evidence(ids["active_notice"])]
+    async with api_db() as session:
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever(policy_evidence, notice_evidence, []),
+            version_resolver=VersionResolver(),
+        )
+        await registry.execute(
+            "search_policy",
+            {"query": "勤工助学 2020 版", "include_repealed": True, "top_k": 3},
+            state=state,
+            context=context,
+        )
+        search_observation = state.observations[-1]
+        assert any(
+            document["id"] == ids["old"]
+            for document in search_observation["data"]["matched_documents"]
+        )
+
+        await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "勤工助学通知", "notice_type": "notice"},
+            state=state,
+            context=context,
+        )
+        notice_observation = state.observations[-1]
+        assert notice_observation["data"]["items"][0]["attachment_links"] == []
+
+        payload = json.loads(
+            build_planner_messages(state, registry)[1]["content"]
+        )
+        assert any(
+            item["doc_id"] == ids["old"] for item in payload["evidence_summary"]
+        )
+        assert payload["tool_observations"][-1]["data"]["items"]
+        assert "attachment_links" in payload["tool_observations"][-1]["data"]["items"][0]
+
+
+@pytest.mark.asyncio
+async def test_planner_records_json_and_tool_errors_for_next_round(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+    responses = [
+        json.dumps(
+            {
+                "thought": "参数故意越界",
+                "action": "tool",
+                "tool_name": "search_policy",
+                "tool_args": {"query": "勤工助学", "top_k": 99},
+            },
+            ensure_ascii=False,
+        ),
+        "这不是 JSON",
+        json.dumps(
+            {
+                "thought": "结束",
+                "action": "final",
+                "tool_name": None,
+                "tool_args": {},
+            },
+            ensure_ascii=False,
+        ),
+    ]
+    state = AgentState(
+        question="勤工助学 2020 版还能用吗？",
+        slots=QuerySlots(student_type="本科生"),
+    )
+    async with api_db() as session:
+        result = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(responses),
+            registry=registry,
+        ).run(
+            state,
+            context=ToolContext(
+                db=session,
+                retriever=FakeRetriever([_policy_evidence(ids["old"])], [], []),
+                version_resolver=VersionResolver(),
+            ),
+        )
+
+    errors = [item for item in result.state.observations if item["ok"] is False]
+    assert any("top_k" in item["error"] for item in errors)
+    assert any("JSON" in item["error"] for item in errors)
+    assert result.state.step_count == 1
+
+
+@pytest.mark.asyncio
 async def test_planner_multistep_trace_and_max_steps(
     api_db: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -742,9 +869,33 @@ async def test_planner_multistep_trace_and_max_steps(
             registry=registry,
             max_steps=4,
         ).run(max_state, context=context)
-        assert max_result.fallback_to_g2 is True
+        assert max_result.fallback_to_g2 is False
+        assert max_result.state.final_ready is True
         assert max_result.state.step_count == 4
+        assert max_result.evidence
         assert len(fake.calls) == 4
+        assert fake.call_kwargs[0]["response_format"] == {"type": "json_object"}
+
+        empty_state = AgentState(
+            question="不存在的政策",
+            slots=QuerySlots(student_type="本科生"),
+            max_steps=4,
+        )
+        empty_result = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(always_tool),
+            registry=registry,
+            max_steps=4,
+        ).run(
+            empty_state,
+            context=ToolContext(
+                db=session,
+                retriever=FakeRetriever([], [], []),
+                version_resolver=VersionResolver(),
+            ),
+        )
+        assert empty_result.fallback_to_g2 is True
+        assert empty_result.state.step_count == 4
+        assert empty_result.fallback_reason == "达到最大步数且未收集到有效证据"
 
 
 @pytest.mark.asyncio
@@ -860,6 +1011,51 @@ async def test_sse_event_order_and_persistence(
         records = list(await session.scalars(select(QaRecord)))
         assert len(records) == 3
         assert any(record.mode == "G2" for record in records)
+
+
+@pytest.mark.asyncio
+async def test_sse_reemits_verified_citations_and_done_answer(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    service = QAService(
+        deepseek=CitationCalibrationDeepSeek(),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(
+            [_policy_evidence(ids["old"], chunk_id=3)],
+            [_notice_evidence(ids["active_notice"])],
+            [],
+        ),
+    )
+    state = {"user": _user(1, "admin")}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "勤工助学 2020 版还能用吗？",
+                "mode": "G2",
+                "student_type": "本科生",
+            },
+        )
+
+    events = _parse_sse(response.text)
+    citation_payloads = [
+        data["citations"] for name, data in events if name == "citations"
+    ]
+    assert len(citation_payloads) >= 2
+    assert len(citation_payloads[0]) == 2
+    assert [item["index"] for item in citation_payloads[-1]] == [1]
+    done = events[-1][1]
+    assert "2020版已废止[1]，另见。" in done["answer"]
+    assert "引用校验提示" in done["answer"]
+    assert done["answer"].startswith("2020版已废止[1]")
+
+    async with api_db() as session:
+        record = await session.get(QaRecord, done["qa_record_id"])
+        assert record is not None
+        assert record.answer == done["answer"]
+        assert [item["index"] for item in record.citations_json] == [1]
 
 
 @pytest.mark.asyncio
@@ -1385,6 +1581,40 @@ async def test_admin_delete_policy_cascades_and_rebuilds_bm25(
             for relation in relations
         )
     assert fake_bm25.rebuild_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_upload_over_limit_is_rejected_before_full_read(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_corpus(api_db)
+    monkeypatch.setattr(admin_module, "MAX_UPLOAD_BYTES", 8)
+    fake_clients = SimpleNamespace(
+        embedding=SimpleNamespace(is_configured=False),
+    )
+    state = {"user": _user(1, "admin")}
+    async with _api_client(
+        api_db,
+        state,
+        llm_clients=fake_clients,
+    ) as client:
+        response = await client.post(
+            "/api/v1/admin/policies/upload",
+            files={
+                "file": (
+                    "too-large.txt",
+                    "第一条 这是一个明显超过限制的测试文件。",
+                    "text/plain",
+                )
+            },
+            data={"metadata": "{}"},
+        )
+
+    assert response.status_code == 413
+    assert response.json()["code"] == "FILE_TOO_LARGE"
+    async with api_db() as session:
+        assert int(await session.scalar(select(func.count(PolicyDocument.id))) or 0) == 3
 
 
 @pytest.mark.asyncio

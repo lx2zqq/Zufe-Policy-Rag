@@ -80,10 +80,19 @@ class PlannerExecutor:
                     messages,
                     temperature=0.0,
                     max_tokens=900,
+                    response_format={"type": "json_object"},
                 )
                 model_calls.append(chat_result.metadata)
             except Exception as exc:
                 logger.warning("G3 Planner 调用失败：%s", exc)
+                state.add_observation(
+                    {
+                        "tool_name": "planner",
+                        "ok": False,
+                        "summary": "Planner 模型调用失败",
+                        "error": _summarize_exception(exc),
+                    }
+                )
                 state.add_trace(
                     phase="planner",
                     status="error",
@@ -98,9 +107,20 @@ class PlannerExecutor:
             try:
                 payload = _extract_json_object(chat_result.content)
                 decision = PlannerDecision.model_validate(payload)
-            except (ValueError, ValidationError):
+            except (ValueError, ValidationError) as exc:
                 consecutive_invalid_json += 1
                 state.invalid_attempts += 1
+                state.add_observation(
+                    {
+                        "tool_name": "planner",
+                        "ok": False,
+                        "summary": (
+                            "Planner 输出不是合法 JSON 或不符合决策 Schema，"
+                            "请修正后重新规划"
+                        ),
+                        "error": _summarize_exception(exc),
+                    }
+                )
                 state.add_trace(
                     phase="planner",
                     status="error",
@@ -142,6 +162,14 @@ class PlannerExecutor:
             except (ToolValidationError, ToolExecutionError) as exc:
                 consecutive_tool_errors += 1
                 state.invalid_attempts += 1
+                state.add_observation(
+                    {
+                        "tool_name": decision.tool_name or "未知工具",
+                        "ok": False,
+                        "summary": "工具参数校验或执行失败，请根据错误原因修正后重试",
+                        "error": _summarize_exception(exc),
+                    }
+                )
                 state.add_trace(
                     phase="tool",
                     status="error",
@@ -160,9 +188,17 @@ class PlannerExecutor:
                     await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                     break
                 continue
-            except Exception:
+            except Exception as exc:
                 logger.exception("G3 工具执行异常：%s", decision.tool_name)
                 consecutive_tool_errors += 1
+                state.add_observation(
+                    {
+                        "tool_name": decision.tool_name or "未知工具",
+                        "ok": False,
+                        "summary": "工具执行异常，请根据错误原因调整参数或改用其他工具",
+                        "error": _summarize_exception(exc),
+                    }
+                )
                 state.add_trace(
                     phase="tool",
                     status="error",
@@ -198,8 +234,18 @@ class PlannerExecutor:
             return _build_result(state, model_calls)
 
         if not state.final_ready:
-            state.mark_fallback("达到最大步数仍未收敛")
-            await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+            if state.evidence_pool or state.process_context:
+                state.final_ready = True
+                state.add_trace(
+                    phase="planner",
+                    status="ok",
+                    elapsed_ms=0,
+                    summary="达到最大步数，保留已收集证据并进入最终生成",
+                )
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+            else:
+                state.mark_fallback("达到最大步数且未收集到有效证据")
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
         elif (
             not state.fallback_to_g2
             and not state.evidence_pool
@@ -249,6 +295,20 @@ async def _emit_agent_trace(
             "fallback_to_g2": state.fallback_to_g2,
         }
     )
+
+
+def _summarize_exception(exc: Exception, *, limit: int = 600) -> str:
+    """把校验错误压缩成 Planner 下一轮可直接修正的提示。"""
+
+    if isinstance(exc, ValidationError):
+        messages = []
+        for error in exc.errors():
+            location = ".".join(str(part) for part in error.get("loc", ())) or "决策"
+            messages.append(f"{location}：{error.get('msg', '取值不合法')}")
+        text = "；".join(messages) or str(exc)
+    else:
+        text = str(exc) or exc.__class__.__name__
+    return text[:limit]
 
 
 def _extract_json_object(content: str) -> dict[str, Any]:

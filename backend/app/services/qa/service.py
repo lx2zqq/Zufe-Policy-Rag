@@ -380,9 +380,13 @@ class QAService:
                     )
                 await queue.put(("__done__", result))
             except AppError as exc:
+                with contextlib.suppress(Exception):
+                    await db.rollback()
                 await queue.put(("__error__", (exc.code, exc.message)))
             except Exception:
                 logger.exception("SSE 问答流水线异常")
+                with contextlib.suppress(Exception):
+                    await db.rollback()
                 await queue.put(("__error__", ("STREAM_ERROR", "流式回答生成失败，请稍后重试")))
 
         task = asyncio.create_task(runner())
@@ -399,6 +403,7 @@ class QAService:
                         {
                             "qa_record_id": None,
                             "session_id": None,
+                            "answer": "",
                             "has_version_conflict": False,
                             "is_abstained": True,
                             "latency_ms": 0,
@@ -1021,6 +1026,8 @@ class QAService:
     ) -> tuple[str, list[dict[str, Any]], list[str], dict[str, Any], bool]:
         if not verify_citations_enabled:
             citations = build_unverified_citations(raw_answer, evidence)
+            if stream_tokens:
+                await _emit_citations_list(hooks, citations)
             return (
                 raw_answer.strip(),
                 citations,
@@ -1048,6 +1055,9 @@ class QAService:
         suffix = answer[len(verification.answer) :]
         if stream_tokens and suffix:
             await _emit_text_chunks(hooks, suffix)
+        if stream_tokens:
+            # 流式阶段先发过全量证据；这里用校验后的权威引用覆盖前端展示。
+            await _emit_citations_list(hooks, verification.citations)
         return (
             answer,
             verification.citations,
@@ -1374,9 +1384,16 @@ async def _emit_citations(
     hooks: PipelineHooks | None,
     evidence: list[Evidence],
 ) -> None:
+    await _emit_citations_list(hooks, build_all_citations(evidence))
+
+
+async def _emit_citations_list(
+    hooks: PipelineHooks | None,
+    citations: list[dict[str, Any]],
+) -> None:
     if hooks is None:
         return
-    await hooks.citations(build_all_citations(evidence))
+    await hooks.citations(citations)
 
 
 async def _emit_clarification(
@@ -1485,6 +1502,7 @@ def _done_payload(result: QAResult) -> dict[str, Any]:
         "record_id": result.record_id,
         "session_id": result.session_id,
         "mode": result.mode,
+        "answer": result.answer,
         "has_version_conflict": result.has_version_conflict,
         "is_abstained": result.is_abstained,
         "latency_ms": result.latency_ms,

@@ -1,11 +1,14 @@
 """统一错误类型与 FastAPI 异常处理器。"""
 
+import logging
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger(__name__)
 
 _STATUS_DEFAULT_CODES = {
     400: "BAD_REQUEST",
@@ -117,8 +120,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def handle_unexpected_error(_: Request, exc: Exception) -> JSONResponse:
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
         # 生产环境不向客户端暴露堆栈，详细错误由日志系统记录。
+        logger.exception(
+            "未处理异常：%s %s",
+            request.method,
+            request.url.path,
+        )
         return JSONResponse(
             status_code=500,
             content=_error_content("INTERNAL_ERROR", "服务器内部错误，请稍后重试", None),

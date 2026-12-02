@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -31,11 +33,12 @@ from app.services.llm.client import (
 from app.services.llm.deepseek import ChatResult, DeepSeekClient
 from app.services.qa.service import QAService
 from app.services.retrieval.bm25_index import (
+    Bm25Hit,
     BM25Index,
     Bm25NoticeEntry,
     Bm25PolicyEntry,
 )
-from app.services.retrieval.hybrid_retriever import rerank_candidates
+from app.services.retrieval.hybrid_retriever import HybridRetriever, rerank_candidates
 from app.services.retrieval.ranking import (
     reciprocal_rank_fusion,
     select_mmr,
@@ -47,6 +50,7 @@ from app.services.retrieval.types import (
     QuerySlots,
     RetrievalBundle,
     RetrievalCandidate,
+    VersionContext,
 )
 from app.services.retrieval.version_resolver import VersionResolver
 
@@ -558,6 +562,131 @@ def test_mmr_deduplicates_and_token_budget_trims() -> None:
     ]
     trimmed = trim_by_token_budget(long_candidates, budget=1000)
     assert len(trimmed) == 1
+
+
+@pytest.mark.asyncio
+async def test_bm25_only_candidates_hydrate_vectors_before_mmr() -> None:
+    entries = [
+        Bm25PolicyEntry(
+            chunk_id=101,
+            document_id=1,
+            title="勤工助学管理办法",
+            doc_number=None,
+            clause_number="第一条",
+            section_title=None,
+            content="勤工助学岗位申请需要提交材料。",
+            status="effective",
+            source_url="https://example.edu/1",
+            source_portal="xsgl",
+        ),
+        Bm25PolicyEntry(
+            chunk_id=102,
+            document_id=2,
+            title="奖学金评审办法",
+            doc_number=None,
+            clause_number="第二条",
+            section_title=None,
+            content="奖学金评审结果应当公示。",
+            status="effective",
+            source_url="https://example.edu/2",
+            source_portal="open",
+        ),
+    ]
+
+    class FakeBM25:
+        def search_policy(self, *_: Any, **__: Any) -> list[Bm25Hit]:
+            return [Bm25Hit(entry=entries[0], score=1.0), Bm25Hit(entry=entries[1], score=0.9)]
+
+    class FakeReranker:
+        is_configured = True
+
+        async def rerank(
+            self,
+            query: str,
+            documents: list[str],
+            *,
+            top_n: int,
+        ) -> RerankOutcome:
+            return RerankOutcome(
+                items=[
+                    RerankItem(index=index, score=1.0 - index * 0.1)
+                    for index in range(len(documents))
+                ],
+                metadata=CallMetadata(provider="fake", model="fake-reranker"),
+                fallback_used=False,
+            )
+
+    class FakeResult:
+        def all(self) -> list[tuple[int, Any]]:
+            return [
+                (101, np.array([1.0, 0.0])),
+                (102, np.array([0.0, 1.0])),
+            ]
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.statements: list[Any] = []
+
+        async def execute(self, statement: Any) -> FakeResult:
+            self.statements.append(statement)
+            return FakeResult()
+
+    session = FakeSession()
+    retriever = HybridRetriever(
+        session,  # type: ignore[arg-type]
+        embedding_client=None,
+        reranker=FakeReranker(),
+        deepseek=None,
+        bm25=FakeBM25(),
+    )
+    candidates, trace = await retriever._retrieve_policy(  # noqa: SLF001
+        "勤工助学",
+        None,
+        VersionContext(valid_doc_ids=[1, 2]),
+    )
+
+    assert len(session.statements) == 1
+    assert trace["mmr_embedding_hydrated"] == 2
+    assert candidates
+    assert all(candidate.embedding == expected for candidate, expected in zip(
+        candidates,
+        ([1.0, 0.0], [0.0, 1.0]),
+        strict=False,
+    ))
+
+
+@pytest.mark.asyncio
+async def test_bm25_rebuild_does_not_select_embedding_columns() -> None:
+    class EmptyResult:
+        def all(self) -> list[Any]:
+            return []
+
+    class RecordingSession:
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        async def execute(self, statement: Any) -> EmptyResult:
+            self.statements.append(str(statement))
+            return EmptyResult()
+
+    session = RecordingSession()
+    index = BM25Index()
+    await index.rebuild_from_db(session)  # type: ignore[arg-type]
+
+    assert len(session.statements) == 2
+    assert all("embedding" not in statement for statement in session.statements)
+
+
+def test_bm25_rebuild_lock_is_rebound_per_event_loop() -> None:
+    index = BM25Index()
+
+    async def get_lock() -> asyncio.Lock:
+        return index._get_rebuild_lock()  # noqa: SLF001
+
+    first = asyncio.run(get_lock())
+    second = asyncio.run(get_lock())
+
+    assert first is not second
 
 
 def test_citation_verifier_rejects_out_of_range_index() -> None:

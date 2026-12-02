@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from fastapi import APIRouter, Depends, Response, status
 from fastapi.responses import StreamingResponse
@@ -26,6 +27,8 @@ from app.schemas.qa import (
     QaSessionSummary,
 )
 from app.services.qa.service import QAService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/qa", tags=["问答"])
 
@@ -139,9 +142,12 @@ async def stream(
                 data = json.dumps(event.data, ensure_ascii=False, separators=(",", ":"))
                 yield f"event: {event.event}\ndata: {data}\n\n"
         except Exception:
+            logger.exception("SSE 流式响应异常")
+            await db.rollback()
             error = {
                 "qa_record_id": None,
                 "session_id": session_id,
+                "answer": "",
                 "has_version_conflict": False,
                 "is_abstained": True,
                 "latency_ms": 0,

@@ -131,6 +131,7 @@ class ToolRegistry:
                 "ok": result.ok,
                 "summary": result.summary,
                 "evidence_count": len(result.evidence),
+                "data": _compact_tool_data(result.data),
             }
         )
         return result
@@ -605,6 +606,8 @@ def _diff_evidence(
 def _evidence_summary(evidence: Evidence) -> dict[str, Any]:
     return {
         "index": evidence.index,
+        "doc_id": evidence.doc_id,
+        "notice_id": evidence.notice_id,
         "source_type": evidence.source_type,
         "doc_title": evidence.doc_title,
         "doc_number": evidence.doc_number,
@@ -618,6 +621,148 @@ def _evidence_summary(evidence: Evidence) -> dict[str, Any]:
 
 def _evidence_summaries(evidence: list[Evidence]) -> list[dict[str, Any]]:
     return [_evidence_summary(item) for item in evidence]
+
+
+def _compact_tool_data(data: dict[str, Any]) -> dict[str, Any]:
+    """保留 Planner 下一跳需要的 ID、附件与差异摘要，丢弃大块正文。"""
+
+    compact: dict[str, Any] = {}
+    scalar_keys = (
+        "query",
+        "doc_id",
+        "doc_number",
+        "topic_or_doc_number",
+        "process_name",
+        "category",
+        "notice_type",
+        "only_active",
+        "version_conflict",
+        "missing_slot",
+        "question_to_user",
+        "updated_at",
+        "materials",
+        "location",
+        "deadline",
+        "basis_clauses",
+    )
+    for key in scalar_keys:
+        value = data.get(key)
+        if value is not None:
+            compact[key] = _truncate_value(value)
+
+    if isinstance(data.get("options"), list):
+        compact["options"] = [str(item)[:120] for item in data["options"][:6]]
+    if isinstance(data.get("steps"), list):
+        compact["steps"] = [str(item)[:160] for item in data["steps"][:10]]
+    if isinstance(data.get("source_doc_ids"), list):
+        compact["source_doc_ids"] = list(data["source_doc_ids"][:10])
+    if isinstance(data.get("source_notice_ids"), list):
+        compact["source_notice_ids"] = list(data["source_notice_ids"][:10])
+    if isinstance(data.get("warnings"), list):
+        compact["warnings"] = [str(item)[:180] for item in data["warnings"][:6]]
+
+    for key in ("document", "old_document", "new_document"):
+        document = data.get(key)
+        if isinstance(document, dict):
+            compact[key] = _compact_document(document)
+
+    matched_documents = data.get("matched_documents")
+    if isinstance(matched_documents, list):
+        compact["matched_documents"] = [
+            _compact_document(item)
+            for item in matched_documents[:8]
+            if isinstance(item, dict)
+        ]
+
+    items = data.get("items")
+    if isinstance(items, list):
+        compact["items"] = [
+            _compact_notice_item(item)
+            for item in items[:8]
+            if isinstance(item, dict)
+        ]
+
+    diff = data.get("diff")
+    if isinstance(diff, dict):
+        compact["diff"] = _compact_diff(diff)
+
+    relations = data.get("relations")
+    if isinstance(relations, list):
+        compact["relations"] = [
+            {
+                "relation_type": item.get("relation_type"),
+                "evidence_clause": _truncate_value(item.get("evidence_clause")),
+            }
+            for item in relations[:6]
+            if isinstance(item, dict)
+        ]
+    return compact
+
+
+def _compact_document(document: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": document.get("id"),
+        "title": _truncate_value(document.get("title")),
+        "doc_number": document.get("doc_number"),
+        "status": document.get("status"),
+        "issue_date": document.get("issue_date"),
+        "source_url": document.get("source_url"),
+    }
+
+
+def _compact_notice_item(item: dict[str, Any]) -> dict[str, Any]:
+    links = item.get("attachment_links")
+    return {
+        "index": item.get("index"),
+        "title": _truncate_value(item.get("doc_title") or item.get("title")),
+        "source_type": item.get("source_type"),
+        "clause_number": item.get("clause_number"),
+        "source_url": item.get("source_url"),
+        "attachment_links": [str(link)[:500] for link in links[:5]]
+        if isinstance(links, list)
+        else [],
+        "is_expired": item.get("is_expired"),
+    }
+
+
+def _compact_diff(diff: dict[str, Any]) -> dict[str, Any]:
+    def entry(item: Any, content_key: str) -> dict[str, Any]:
+        if not isinstance(item, dict):
+            return {}
+        return {
+            "clause_number": item.get("clause_number"),
+            "section_title": _truncate_value(item.get("section_title")),
+            content_key: _truncate_value(item.get(content_key)),
+            "similarity": item.get("similarity"),
+        }
+
+    added = diff.get("added") if isinstance(diff.get("added"), list) else []
+    removed = diff.get("removed") if isinstance(diff.get("removed"), list) else []
+    changed = diff.get("changed") if isinstance(diff.get("changed"), list) else []
+    return {
+        "added_count": len(added),
+        "removed_count": len(removed),
+        "changed_count": len(changed),
+        "unchanged_count": diff.get("unchanged_count"),
+        "added": [entry(item, "new_content") for item in added[:5]],
+        "removed": [entry(item, "old_content") for item in removed[:5]],
+        "changed": [
+            {
+                **entry(item, "old_content"),
+                "new_content": _truncate_value(item.get("new_content")),
+            }
+            for item in changed[:5]
+            if isinstance(item, dict)
+        ],
+    }
+
+
+def _truncate_value(value: Any, *, limit: int = 240) -> Any:
+    if isinstance(value, str):
+        return value[:limit]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return str(value)[:limit]
 
 
 def _format_validation_error(exc: ValidationError) -> str:

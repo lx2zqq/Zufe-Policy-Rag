@@ -1,14 +1,39 @@
 """全局配置：统一从环境变量与根目录 .env 读取。"""
 
+from __future__ import annotations
+
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 仓库根目录：backend/app/core/config.py -> parents[3]
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 ENV_FILE = PROJECT_ROOT / ".env"
+
+_PLACEHOLDER_JWT_SECRETS = frozenset(
+    {
+        "",
+        "development-only-change-me",
+        "请替换为随机长字符串",
+        "change-me",
+        "changeme",
+        "your-secret-key",
+        "secret",
+    }
+)
+
+
+def jwt_secret_problem(config: Settings) -> str | None:
+    """非开发环境禁止使用默认或占位 JWT 密钥。"""
+
+    if config.app_env.strip().lower() == "development":
+        return None
+    secret = config.jwt_secret.strip()
+    if secret in _PLACEHOLDER_JWT_SECRETS:
+        return "APP_ENV 非 development 时必须替换默认或占位的 JWT_SECRET"
+    return None
 
 
 class Settings(BaseSettings):
@@ -19,10 +44,19 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        populate_by_name=True,
     )
 
     app_name: str = "浙江财经大学学生政策问答系统"
-    environment: str = "development"
+    app_env: str = Field(
+        default="development",
+        validation_alias=AliasChoices(
+            "APP_ENV",
+            "ENVIRONMENT",
+            "app_env",
+            "environment",
+        ),
+    )
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
 
@@ -56,6 +90,19 @@ class Settings(BaseSettings):
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
+
+    @property
+    def environment(self) -> str:
+        """兼容旧调用方读取 environment 的别名。"""
+
+        return self.app_env
+
+    @model_validator(mode="after")
+    def validate_jwt_secret(self) -> Settings:
+        problem = jwt_secret_problem(self)
+        if problem:
+            raise ValueError(problem)
+        return self
 
 
 @lru_cache

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from datetime import UTC, datetime
 
@@ -50,6 +51,7 @@ from app.schemas.notices import NoticeListItem, ProcessChecklistItem
 from app.schemas.policies import PolicyListItem, PolicyRelationLink
 from app.services.admin.notice_refresh import NoticeRefreshService
 from app.services.admin.policy_admin import (
+    MAX_UPLOAD_BYTES,
     update_policy_metadata,
     upload_policy_document,
     upsert_policy_relation,
@@ -63,7 +65,25 @@ from app.services.llm import LLMClients
 from app.services.llm.client import LLMError
 from app.services.retrieval.bm25_index import bm25_index
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/admin", tags=["管理端"])
+
+
+async def _read_upload_limited(file: UploadFile, *, limit: int) -> bytes:
+    """按 1MB 分块读取，超限立即中止，避免整文件进内存。"""
+
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise AppError(413, "FILE_TOO_LARGE", "上传文件超过大小限制")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _document_item(document: PolicyDocument) -> PolicyListItem:
@@ -142,7 +162,7 @@ async def upload_policy(
             detail=_validation_detail(exc),
         ) from exc
 
-    content = await file.read()
+    content = await _read_upload_limited(file, limit=MAX_UPLOAD_BYTES)
     result = await upload_policy_document(
         db,
         data=content,
@@ -170,9 +190,12 @@ async def upload_policy(
                 warnings.append(
                     f"自动向量化部分失败：{embedding_stats.failed} 个条款未写入向量。"
                 )
-        except Exception as exc:
+        except Exception:
             await db.rollback()
-            warnings.append(f"政策已入库，但自动向量化失败：{exc}")
+            logger.exception("政策上传后自动向量化失败 document_id=%s", document_id)
+            warnings.append(
+                "政策已入库，但自动向量化失败；请稍后通过索引重建重试。"
+            )
         document = await db.get(PolicyDocument, document_id)
         if document is None:
             raise AppError(500, "POLICY_UPLOAD_FAILED", "政策文档入库后读取失败")
@@ -403,7 +426,12 @@ async def rebuild_index(
         await db.commit()
     except LLMError as exc:
         await db.rollback()
-        raise AppError(503, "EMBEDDING_FAILED", str(exc)) from exc
+        logger.exception("管理端索引重建向量化失败")
+        raise AppError(
+            503,
+            "EMBEDDING_FAILED",
+            "向量化服务暂时不可用，请稍后重试",
+        ) from exc
     await bm25_index.rebuild_from_db(db)
     return IndexRebuildResponse(
         embedded_policy_chunks=stats.policy_embedded,

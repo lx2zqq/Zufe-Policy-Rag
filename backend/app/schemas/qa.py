@@ -15,7 +15,7 @@ SourceType = Literal["正式政策", "时效通知", "办事指南", "校历"]
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     session_id: int | None = Field(default=None, gt=0)
-    mode: QaMode = "G2"
+    mode: QaMode = "G3"
     grade: str | None = Field(default=None, pattern=r"^\d{4}$")
     student_type: str | None = Field(default=None, max_length=20)
     clarification_asked: bool = False

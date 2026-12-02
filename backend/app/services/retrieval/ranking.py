@@ -115,7 +115,7 @@ def trim_by_token_budget(
 
 
 def _cosine(left: list[float], right: list[float] | None) -> float:
-    if not right or len(left) != len(right):
+    if right is None or len(left) != len(right):
         return 0.0
     dot = sum(a * b for a, b in zip(left, right, strict=True))
     left_norm = math.sqrt(sum(a * a for a in left))

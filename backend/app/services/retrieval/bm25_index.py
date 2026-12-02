@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import logging
 import re
@@ -85,7 +84,6 @@ class Bm25PolicyEntry:
     status: str
     source_url: str | None
     source_portal: str
-    embedding: list[float] | None = None
 
 
 @dataclass(slots=True)
@@ -99,7 +97,6 @@ class Bm25NoticeEntry:
     publish_date: str | None
     fetched_at: str | None
     is_expired: bool
-    embedding: list[float] | None = None
 
 
 @dataclass(slots=True)
@@ -127,7 +124,8 @@ class BM25Index:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._rebuild_lock = asyncio.Lock()
+        self._rebuild_lock: asyncio.Lock | None = None
+        self._rebuild_lock_loop: asyncio.AbstractEventLoop | None = None
         self._policy_entries: list[Bm25PolicyEntry] = []
         self._notice_entries: list[Bm25NoticeEntry] = []
         self._policy_bm25: BM25Okapi | None = None
@@ -150,50 +148,97 @@ class BM25Index:
         with self._lock:
             return len(self._notice_entries)
 
+    def _get_rebuild_lock(self) -> asyncio.Lock:
+        """按当前 running loop 懒创建锁，避免跨事件循环复用报错。"""
+
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if self._rebuild_lock is None or self._rebuild_lock_loop is not loop:
+                self._rebuild_lock = asyncio.Lock()
+                self._rebuild_lock_loop = loop
+            return self._rebuild_lock
+
     async def rebuild_from_db(self, session: AsyncSession) -> None:
         """从 PostgreSQL 读取全部片段并在线程中构建，成功后原子替换。"""
 
-        async with self._rebuild_lock:
-            statement = select(PolicyChunk, PolicyDocument).join(
+        async with self._get_rebuild_lock():
+            statement = select(
+                PolicyChunk.id,
+                PolicyChunk.document_id,
+                PolicyDocument.title,
+                PolicyDocument.doc_number,
+                PolicyChunk.clause_number,
+                PolicyChunk.section_title,
+                PolicyChunk.content,
+                PolicyDocument.status,
+                PolicyDocument.source_url,
+                PolicyDocument.source_portal,
+            ).join(
                 PolicyDocument,
                 PolicyChunk.document_id == PolicyDocument.id,
             )
             rows = (await session.execute(statement)).all()
             policy_entries = [
                 Bm25PolicyEntry(
-                    chunk_id=chunk.id,
-                    document_id=document.id,
-                    title=document.title,
-                    doc_number=document.doc_number,
-                    clause_number=chunk.clause_number,
-                    section_title=chunk.section_title,
-                    content=chunk.content,
-                    status=document.status,
-                    source_url=document.source_url,
-                    source_portal=document.source_portal,
-                    embedding=_coerce_embedding(chunk.embedding),
+                    chunk_id=chunk_id,
+                    document_id=document_id,
+                    title=title,
+                    doc_number=doc_number,
+                    clause_number=clause_number,
+                    section_title=section_title,
+                    content=content,
+                    status=status,
+                    source_url=source_url,
+                    source_portal=source_portal,
                 )
-                for chunk, document in rows
+                for (
+                    chunk_id,
+                    document_id,
+                    title,
+                    doc_number,
+                    clause_number,
+                    section_title,
+                    content,
+                    status,
+                    source_url,
+                    source_portal,
+                ) in rows
             ]
-            notices = list(await session.scalars(select(NoticeSnapshot)))
+            notice_statement = select(
+                NoticeSnapshot.id,
+                NoticeSnapshot.title,
+                NoticeSnapshot.source_portal,
+                NoticeSnapshot.notice_type,
+                NoticeSnapshot.content,
+                NoticeSnapshot.source_url,
+                NoticeSnapshot.publish_date,
+                NoticeSnapshot.fetched_at,
+                NoticeSnapshot.is_expired,
+            )
+            notices = (await session.execute(notice_statement)).all()
             notice_entries = [
                 Bm25NoticeEntry(
-                    notice_id=notice.id,
-                    title=notice.title,
-                    source_portal=notice.source_portal,
-                    notice_type=notice.notice_type,
-                    content=(notice.content or notice.title).strip(),
-                    source_url=notice.source_url,
-                    publish_date=notice.publish_date.isoformat()
-                    if notice.publish_date
-                    else None,
-                    fetched_at=notice.fetched_at.isoformat()
-                    if notice.fetched_at
-                    else None,
-                    is_expired=notice.is_expired,
-                    embedding=_coerce_embedding(notice.embedding),
+                    notice_id=notice_id,
+                    title=title,
+                    source_portal=source_portal,
+                    notice_type=notice_type,
+                    content=(content or title).strip(),
+                    source_url=source_url,
+                    publish_date=publish_date.isoformat() if publish_date else None,
+                    fetched_at=fetched_at.isoformat() if fetched_at else None,
+                    is_expired=is_expired,
                 )
-                for notice in notices
+                for (
+                    notice_id,
+                    title,
+                    source_portal,
+                    notice_type,
+                    content,
+                    source_url,
+                    publish_date,
+                    fetched_at,
+                    is_expired,
+                ) in notices
             ]
 
             await asyncio.to_thread(self.load_entries, policy_entries, notice_entries)
@@ -318,21 +363,6 @@ def _entry_identity(entry: Bm25PolicyEntry | Bm25NoticeEntry) -> int:
     if isinstance(entry, Bm25PolicyEntry):
         return entry.chunk_id
     return entry.notice_id
-
-
-def _coerce_embedding(value: Any) -> list[float] | None:
-    if value is None:
-        return None
-    if isinstance(value, list):
-        return [float(item) for item in value]
-    if isinstance(value, str):
-        try:
-            parsed = ast.literal_eval(value)
-        except (SyntaxError, ValueError):
-            return None
-        if isinstance(parsed, list):
-            return [float(item) for item in parsed]
-    return None
 
 
 bm25_index = BM25Index()

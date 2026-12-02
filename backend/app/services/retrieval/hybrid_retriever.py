@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -344,6 +345,9 @@ class HybridRetriever:
             ]
             trace["low_score_filtered"] = before_filter - len(reranked)
 
+        trace["mmr_embedding_hydrated"] = await self._hydrate_missing_embeddings(
+            reranked
+        )
         relevance = [
             candidate.rerank_score
             if candidate.rerank_score is not None
@@ -488,6 +492,9 @@ class HybridRetriever:
             ]
             trace["notice_min_score"] = min_score
             trace["low_score_filtered"] = before_filter - len(reranked)
+        trace["mmr_embedding_hydrated"] = await self._hydrate_missing_embeddings(
+            reranked
+        )
         relevance = [
             candidate.rerank_score
             if candidate.rerank_score is not None
@@ -499,6 +506,73 @@ class HybridRetriever:
         trace["mmr_candidates"] = len(deduplicated)
         trace["final_candidates"] = len(trimmed)
         return trimmed, trace
+
+    async def _hydrate_missing_embeddings(
+        self,
+        candidates: list[RetrievalCandidate],
+    ) -> int:
+        """仅补查 BM25 独召回候选的向量，保证 MMR 与向量召回同口径。"""
+
+        policy_ids = sorted(
+            {
+                candidate.chunk_id
+                for candidate in candidates
+                if candidate.embedding is None and candidate.chunk_id is not None
+            }
+        )
+        notice_ids = sorted(
+            {
+                candidate.notice_id
+                for candidate in candidates
+                if candidate.embedding is None and candidate.notice_id is not None
+            }
+        )
+        if not policy_ids and not notice_ids:
+            return 0
+
+        hydrated = 0
+        try:
+            if policy_ids:
+                rows = (
+                    await self.session.execute(
+                        select(PolicyChunk.id, PolicyChunk.embedding).where(
+                            PolicyChunk.id.in_(policy_ids)
+                        )
+                    )
+                ).all()
+                policy_vectors = {
+                    chunk_id: _as_float_list(embedding)
+                    for chunk_id, embedding in rows
+                }
+                for candidate in candidates:
+                    if candidate.chunk_id in policy_vectors:
+                        vector = policy_vectors[candidate.chunk_id]
+                        if vector is not None:
+                            candidate.embedding = vector
+                            hydrated += 1
+
+            if notice_ids:
+                rows = (
+                    await self.session.execute(
+                        select(NoticeSnapshot.id, NoticeSnapshot.embedding).where(
+                            NoticeSnapshot.id.in_(notice_ids)
+                        )
+                    )
+                ).all()
+                notice_vectors = {
+                    notice_id: _as_float_list(embedding)
+                    for notice_id, embedding in rows
+                }
+                for candidate in candidates:
+                    if candidate.notice_id in notice_vectors:
+                        vector = notice_vectors[candidate.notice_id]
+                        if vector is not None:
+                            candidate.embedding = vector
+                            hydrated += 1
+        except Exception as exc:
+            logger.warning("MMR 候选向量补查失败，回退文本相似度：%s", exc)
+            return hydrated
+        return hydrated
 
     async def _vector_policy_candidates(
         self,
@@ -671,7 +745,6 @@ def _candidate_from_bm25_policy(entry: Bm25PolicyEntry) -> RetrievalCandidate:
         doc_id=entry.document_id,
         chunk_id=entry.chunk_id,
         source_portal=entry.source_portal,
-        embedding=entry.embedding,
     )
 
 
@@ -688,7 +761,6 @@ def _candidate_from_bm25_notice(entry: Bm25NoticeEntry) -> RetrievalCandidate:
         is_expired=entry.is_expired,
         notice_id=entry.notice_id,
         source_portal=entry.source_portal,
-        embedding=entry.embedding,
     )
 
 
@@ -720,6 +792,11 @@ def _notice_key(entry: Bm25NoticeEntry) -> str:
 def _as_float_list(value: Any) -> list[float] | None:
     if value is None:
         return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return None
     if isinstance(value, list):
         return [float(item) for item in value]
     if hasattr(value, "tolist"):
