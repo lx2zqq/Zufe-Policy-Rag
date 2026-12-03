@@ -840,6 +840,7 @@ function tokenTitle(message: ChatMessage): string {
                           {{ copiedId === message.localId ? '已复制' : '复制回答' }}
                         </button>
                         <button
+                          v-if="message.localId === lastAssistantId"
                           type="button"
                           class="text-action"
                           :disabled="chat.streaming"
@@ -995,6 +996,7 @@ function tokenTitle(message: ChatMessage): string {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  container-type: inline-size;
 }
 
 .chat-float-tools {
@@ -1755,7 +1757,7 @@ function tokenTitle(message: ChatMessage): string {
   }
 }
 
-@media (max-width: 1024px) {
+@container (max-width: 960px) {
   .conversation-head {
     padding-left: 84px;
   }

@@ -124,18 +124,6 @@ def build_unverified_citations(
     return [evidence_by_index[index].to_citation() for index in referenced]
 
 
-def append_answer_limitations(
-    answer: str,
-    *,
-    warnings: list[str],
-) -> str:
-    limitations = [warning for warning in warnings if warning]
-    if not limitations:
-        return answer
-    block = "\n".join(f"- {warning}" for warning in dict.fromkeys(limitations))
-    return f"{answer.rstrip()}\n\n> 引用校验提示：\n{block}"
-
-
 def _citation_indices(match: re.Match[str]) -> list[int]:
     content = match.group(1) or match.group(2) or ""
     indices: list[int] = []

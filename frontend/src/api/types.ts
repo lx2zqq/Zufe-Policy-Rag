@@ -36,27 +36,12 @@ export interface ApiErrorPayload {
 
 export type HealthState = 'ok' | 'error' | 'not_initialized'
 
-export interface ComponentHealth {
-  status: HealthState
-  detail: string
-}
-
 export interface Bm25Health {
   status: HealthState | 'ready'
   detail: string
   policy_chunks?: number | null
   notices?: number | null
   rebuilt_at?: string | null
-}
-
-export interface HealthResponse {
-  status: 'ok' | 'degraded'
-  service: string
-  version: string
-  timestamp: string
-  database: ComponentHealth
-  pgvector: ComponentHealth
-  bm25: Bm25Health
 }
 
 export interface PageQuery {
