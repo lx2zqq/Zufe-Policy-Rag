@@ -49,6 +49,18 @@ function resizeTextarea(): void {
   element.style.height = `${Math.min(element.scrollHeight, maxHeight)}px`
 }
 
+function focus(): void {
+  const element = textareaRef.value
+  if (!element) {
+    return
+  }
+  element.focus()
+  const end = element.value.length
+  element.setSelectionRange(end, end)
+}
+
+defineExpose({ focus })
+
 function handleInput(event: Event): void {
   const target = event.target as HTMLTextAreaElement
   emit('update:modelValue', target.value)

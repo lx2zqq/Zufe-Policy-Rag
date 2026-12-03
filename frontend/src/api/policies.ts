@@ -79,8 +79,18 @@ export interface PolicyCompareResponse {
   new_clause_count: number
 }
 
+export interface PolicyMetaResponse {
+  categories: string[]
+  compare_pairs: PolicyRelationLink[]
+}
+
 export async function listPolicies(query: PolicyListQuery = {}): Promise<PolicyListResponse> {
   const { data } = await http.get<PolicyListResponse>('/policies', { params: query })
+  return data
+}
+
+export async function getPolicyMeta(): Promise<PolicyMetaResponse> {
+  const { data } = await http.get<PolicyMetaResponse>('/policies/meta')
   return data
 }
 

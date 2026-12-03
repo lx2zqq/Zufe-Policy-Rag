@@ -150,7 +150,7 @@ function askAboutNotice(notice: NoticeListItem): void {
   void router.push({
     path: '/chat',
     query: {
-      q: `请说明《${notice.title}》的主要安排、适用对象和办理要求。`,
+      draft: `请说明《${notice.title}》的主要安排、适用对象和办理要求。`,
     },
   })
 }

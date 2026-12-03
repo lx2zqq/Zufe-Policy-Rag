@@ -78,6 +78,7 @@ const clarificationSlotLabels: Record<string, string> = {
 }
 
 const draft = ref('')
+const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
 const threadRef = ref<HTMLElement | null>(null)
 const sessionDrawer = ref(false)
 const sourcePanelOpen = ref(false)
@@ -91,7 +92,7 @@ const helpfulSubmittingId = ref<string | null>(null)
 const clarifyInputs = reactive<Record<string, string>>({})
 const stickToBottom = ref(true)
 const copiedId = ref<string | null>(null)
-const routeQuestionHandling = ref(false)
+const routeDraftHandling = ref(false)
 const overview = reactive({
   policies: 0,
   processes: 0,
@@ -198,7 +199,7 @@ onMounted(() => {
   )
   void chat.loadSessions()
   void loadOverview()
-  void consumeRouteQuestion()
+  void consumeRouteDraft()
 })
 
 onBeforeUnmount(() => {
@@ -208,9 +209,9 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => route.query.q,
+  () => [route.query.draft, route.query.q],
   () => {
-    void consumeRouteQuestion()
+    void consumeRouteDraft()
   },
 )
 
@@ -234,13 +235,14 @@ async function loadOverview(): Promise<void> {
   }
 }
 
-async function consumeRouteQuestion(): Promise<void> {
-  const raw = route.query.q
-  const question = typeof raw === 'string' ? raw.trim() : ''
-  if (!question || routeQuestionHandling.value) {
+async function consumeRouteDraft(): Promise<void> {
+  const raw = route.query.draft ?? route.query.q
+  const value = Array.isArray(raw) ? raw[0] : raw
+  const draftText = typeof value === 'string' ? value.trim() : ''
+  if (!draftText || routeDraftHandling.value) {
     return
   }
-  routeQuestionHandling.value = true
+  routeDraftHandling.value = true
   try {
     chat.newSession()
     selectedAssistantId.value = null
@@ -248,13 +250,15 @@ async function consumeRouteQuestion(): Promise<void> {
     sourcePanelOpen.value = false
     sourcePanelDismissed.value = false
     stickToBottom.value = true
-    const sendTask = chat.send(question)
+    draft.value = draftText
     const nextQuery = { ...route.query }
+    delete nextQuery.draft
     delete nextQuery.q
     await router.replace({ path: route.path, query: nextQuery })
-    await sendTask
+    await nextTick()
+    composerRef.value?.focus()
   } finally {
-    routeQuestionHandling.value = false
+    routeDraftHandling.value = false
   }
 }
 
@@ -588,6 +592,7 @@ function tokenTitle(message: ChatMessage): string {
             </div>
 
             <ChatComposer
+              ref="composerRef"
               class="empty-composer"
               :model-value="draft"
               :grade="chat.grade"
@@ -886,6 +891,7 @@ function tokenTitle(message: ChatMessage): string {
         <div v-if="chat.messages.length" class="composer-dock">
           <div class="composer-wrap">
             <ChatComposer
+              ref="composerRef"
               :model-value="draft"
               :grade="chat.grade"
               :student-type="chat.studentType"

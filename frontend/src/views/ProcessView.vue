@@ -131,7 +131,7 @@ function askAboutProcess(): void {
   void router.push({
     path: '/chat',
     query: {
-      q: `关于「${process.process_name}」怎么办理、需要准备哪些材料、办理地点和时限是什么？`,
+      draft: `关于「${process.process_name}」怎么办理、需要准备哪些材料、办理地点和时限是什么？`,
     },
   })
 }

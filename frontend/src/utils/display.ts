@@ -79,6 +79,13 @@ export const STAGE_LABELS: Record<string, string> = {
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/
 
+export function formatApplicableGrades(grades: string[]): string {
+  if (!grades.length) {
+    return '未标注'
+  }
+  return grades.map((grade) => (grade === 'all' ? '全体年级' : grade)).join('、')
+}
+
 export function formatDate(value?: string | null): string {
   if (!value) {
     return '未标注'

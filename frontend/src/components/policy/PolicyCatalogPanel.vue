@@ -15,14 +15,10 @@ defineProps<{
   page: number
   pages: number
   selectedId: number | null
-  oldId: number | null
-  newId: number | null
 }>()
 
 const emit = defineEmits<{
   open: [docId: number]
-  'set-old': [policy: PolicyListItem]
-  'set-new': [policy: PolicyListItem]
   'page-change': [page: number]
 }>()
 
@@ -60,6 +56,12 @@ function changePage(page: number): void {
         :key="policy.id"
         class="policy-row"
         :class="{ 'is-selected': selectedId === policy.id }"
+        role="button"
+        tabindex="0"
+        :aria-label="`阅读政策：${policy.title}`"
+        @click="emit('open', policy.id)"
+        @keydown.enter.prevent="emit('open', policy.id)"
+        @keydown.space.prevent="emit('open', policy.id)"
       >
         <div class="policy-main">
           <div class="policy-eyebrow">
@@ -68,31 +70,12 @@ function changePage(page: number): void {
               {{ POLICY_STATUS_LABELS[policy.status] ?? policy.status }}
             </span>
           </div>
-          <button type="button" class="policy-title" @click="emit('open', policy.id)">
-            {{ policy.title }}
-          </button>
+          <span class="policy-title">{{ policy.title }}</span>
           <p class="policy-meta">
             <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] ?? policy.source_portal }}</span>
             <span v-if="policy.category">{{ policy.category }}</span>
             <span>{{ formatDate(policy.issue_date) }}</span>
           </p>
-        </div>
-        <div class="policy-actions">
-          <button
-            type="button"
-            :class="{ active: oldId === policy.id }"
-            @click="emit('set-old', policy)"
-          >
-            设为旧版
-          </button>
-          <button
-            type="button"
-            :class="{ active: newId === policy.id }"
-            @click="emit('set-new', policy)"
-          >
-            设为新版
-          </button>
-          <button type="button" @click="emit('open', policy.id)">阅读</button>
         </div>
       </article>
     </div>
@@ -171,20 +154,25 @@ function changePage(page: number): void {
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  justify-content: space-between;
   padding: 13px 14px;
   border-radius: 14px;
+  cursor: pointer;
   transition:
     background-color var(--dur) var(--ease),
     box-shadow var(--dur) var(--ease);
 }
 
 .policy-row:hover,
-.policy-row:focus-within {
+.policy-row:focus-visible {
   background: #fbfaf6;
   box-shadow:
     inset 0 0 0 1px rgba(16, 24, 40, 0.04),
     0 6px 16px -16px rgba(30, 58, 95, 0.3);
+}
+
+.policy-row:focus-visible {
+  outline: 2px solid rgba(30, 58, 95, 0.32);
+  outline-offset: -2px;
 }
 
 .policy-row.is-selected {
@@ -216,20 +204,15 @@ function changePage(page: number): void {
 
 .policy-title {
   display: block;
-  padding: 0;
   color: var(--ink);
   font-family: var(--font-serif);
   font-size: 16px;
   font-weight: 600;
   line-height: 1.5;
-  text-align: left;
-  background: transparent;
-  border: 0;
-  cursor: pointer;
   transition: color var(--dur-fast) var(--ease);
 }
 
-.policy-title:hover {
+.policy-row:hover .policy-title {
   color: var(--indigo);
 }
 
@@ -249,47 +232,9 @@ function changePage(page: number): void {
   content: '·';
 }
 
-.policy-actions {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  gap: 3px;
-  padding-top: 1px;
-}
-
-.policy-actions button {
-  height: 26px;
-  padding: 0 8px;
-  color: var(--ink-faint);
-  white-space: nowrap;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font-size: 13px;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
-}
-
-.policy-actions button:hover,
-.policy-actions button.active {
-  color: var(--indigo);
-  background: var(--indigo-faint);
-  border-color: rgba(30, 58, 95, 0.16);
-}
-
-@media (max-width: 760px) {
-  .policy-row {
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .policy-actions {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-self: flex-start;
+@media (max-width: 1100px) {
+  .policy-panel {
+    max-height: 52vh;
   }
 }
 </style>

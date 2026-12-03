@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { ElMessage } from 'element-plus'
 import {
   computed,
   nextTick,
@@ -14,6 +13,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   comparePolicies,
   getPolicy,
+  getPolicyMeta,
   listPolicies,
 } from '@/api/policies'
 import type {
@@ -61,7 +61,8 @@ const router = useRouter()
 const loading = ref(false)
 const listError = ref('')
 
-const allPolicies = ref<PolicyListItem[]>([])
+const policyCategories = ref<string[]>([])
+const comparePairs = ref<PolicyRelationLink[]>([])
 
 const compareOldOptions = ref<PolicyListItem[]>([])
 const compareNewOptions = ref<PolicyListItem[]>([])
@@ -85,6 +86,7 @@ let loadingDocId: number | null = null
 // 递增请求序号：筛选与详情快速切换时，只接受最后一次请求的响应。
 let listRequestSeq = 0
 let detailRequestSeq = 0
+let compareRequestSeq = 0
 
 const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -105,15 +107,7 @@ const viewModeOptions = [
   { value: 'compare', label: '对比' },
 ]
 
-const categoryOptions = computed(() =>
-  Array.from(
-    new Set(
-      allPolicies.value
-        .map((policy) => policy.category)
-        .filter((category): category is string => Boolean(category)),
-    ),
-  ).sort(),
-)
+const categoryOptions = computed(() => policyCategories.value)
 
 const oldSelectOptions = computed(() =>
   withSelectedPolicy(compareOldOptions.value, compareOldId.value),
@@ -140,7 +134,7 @@ function rememberPolicies(policies: PolicyListItem[]): void {
 }
 
 onMounted(() => {
-  void loadAllPolicies()
+  void loadPolicyMeta()
   void loadPolicies()
   void openRouteDocument()
 })
@@ -158,19 +152,14 @@ watch(
   },
 )
 
-async function loadAllPolicies(): Promise<void> {
+async function loadPolicyMeta(): Promise<void> {
   try {
-    const response = await listPolicies({ page: 1, page_size: 100 })
-    allPolicies.value = response.items
-    rememberPolicies(response.items)
-    // 首屏这批政策同时用于对比下拉框，避免再发两次重复的 /policies 请求。
-    if (!compareOldOptions.value.length && !compareNewOptions.value.length) {
-      const initialOptions = response.items.slice(0, 50)
-      compareOldOptions.value = [...initialOptions]
-      compareNewOptions.value = [...initialOptions]
-    }
+    const response = await getPolicyMeta()
+    policyCategories.value = response.categories
+    comparePairs.value = response.compare_pairs
   } catch {
-    allPolicies.value = []
+    policyCategories.value = []
+    comparePairs.value = []
   }
 }
 
@@ -255,6 +244,19 @@ async function loadPolicies(): Promise<void> {
       return
     }
     result.value = response
+    // 首屏列表同时作为自由对比下拉框的初始候选，避免展开后空白。
+    if (
+      !compareOldOptions.value.length &&
+      !compareNewOptions.value.length &&
+      response.items.length
+    ) {
+      compareOldOptions.value = [...response.items]
+      compareNewOptions.value = [...response.items]
+    }
+    // 首次进入且 URL 未指定文档时，列表加载完成后自动打开第一份政策。
+    if (!routeDocId() && !detail.value && !loadingDocId && response.items.length) {
+      void openDetail(response.items[0].id)
+    }
   } catch (error) {
     if (requestId !== listRequestSeq) {
       return
@@ -324,20 +326,29 @@ function goToPage(page: number): void {
   void loadPolicies()
 }
 
-function setAsOld(policy: PolicyListItem): void {
-  compareOldId.value = policy.id
+function resetComparison(): void {
+  // 递增序号让仍在飞行中的对比请求失效，避免旧结果覆盖新选择。
+  compareRequestSeq += 1
   comparison.value = null
   compareError.value = ''
-  rememberPolicies([policy])
-  ElMessage.info(`已将「${policy.title}」设为旧版`)
+  compareLoading.value = false
 }
 
-function setAsNew(policy: PolicyListItem): void {
-  compareNewId.value = policy.id
-  comparison.value = null
-  compareError.value = ''
-  rememberPolicies([policy])
-  ElMessage.info(`已将「${policy.title}」设为新版`)
+function changeCompareOldId(value: number | null): void {
+  compareOldId.value = value
+  resetComparison()
+}
+
+function changeCompareNewId(value: number | null): void {
+  compareNewId.value = value
+  resetComparison()
+}
+
+function swapCompareSides(): void {
+  const previousOldId = compareOldId.value
+  compareOldId.value = compareNewId.value
+  compareNewId.value = previousOldId
+  resetComparison()
 }
 
 async function openDetail(
@@ -404,25 +415,41 @@ async function runCompare(): Promise<void> {
     compareError.value = '旧版与新版不能相同'
     return
   }
+  const requestId = ++compareRequestSeq
   compareLoading.value = true
   compareError.value = ''
   comparison.value = null
   try {
-    comparison.value = await comparePolicies(compareOldId.value, compareNewId.value)
-    rememberPolicies([
-      comparison.value.old_document,
-      comparison.value.new_document,
-    ])
+    const response = await comparePolicies(compareOldId.value, compareNewId.value)
+    if (requestId !== compareRequestSeq) {
+      return
+    }
+    comparison.value = response
+    rememberPolicies([response.old_document, response.new_document])
     await nextTick()
-    workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (requestId === compareRequestSeq) {
+      workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
   } catch (error) {
+    if (requestId !== compareRequestSeq) {
+      return
+    }
     compareError.value = errorMessage(error, '版本对比失败')
   } finally {
-    compareLoading.value = false
+    if (requestId === compareRequestSeq) {
+      compareLoading.value = false
+    }
   }
 }
 
 function compareFromRelation(relation: PolicyRelationLink): void {
+  compareOldId.value = relation.old_doc_id
+  compareNewId.value = relation.new_doc_id
+  viewMode.value = 'compare'
+  void runCompare()
+}
+
+function compareFromPair(relation: PolicyRelationLink): void {
   compareOldId.value = relation.old_doc_id
   compareNewId.value = relation.new_doc_id
   viewMode.value = 'compare'
@@ -438,7 +465,7 @@ function askAboutPolicy(): void {
   void router.push({
     path: '/chat',
     query: {
-      q: `请说明《${document.title}》${number}的核心规定、适用对象和注意事项。`,
+      draft: `关于《${document.title}》${number}，`,
     },
   })
 }
@@ -460,7 +487,6 @@ function askAboutPolicy(): void {
       @source-portal-change="setSourcePortal"
       @category-change="setCategory"
       @reset="resetFilters"
-      @compare="openCompareMode"
     />
 
     <div class="catalog-layout">
@@ -471,11 +497,7 @@ function askAboutPolicy(): void {
         :page="result.page"
         :pages="result.pages"
         :selected-id="detail?.document.id ?? null"
-        :old-id="compareOldId"
-        :new-id="compareNewId"
         @open="openDetail"
-        @set-old="setAsOld"
-        @set-new="setAsNew"
         @page-change="goToPage"
       />
 
@@ -508,14 +530,17 @@ function askAboutPolicy(): void {
             :comparison="comparison"
             :old-id="compareOldId"
             :new-id="compareNewId"
+            :compare-pairs="comparePairs"
             :old-select-options="oldSelectOptions"
             :new-select-options="newSelectOptions"
             :old-options-loading="oldOptionsLoading"
             :new-options-loading="newOptionsLoading"
             :loading="compareLoading"
             :error="compareError"
-            @old-id-change="compareOldId = $event"
-            @new-id-change="compareNewId = $event"
+            @old-id-change="changeCompareOldId"
+            @new-id-change="changeCompareNewId"
+            @select-pair="compareFromPair"
+            @swap="swapCompareSides"
             @compare="runCompare"
             @search-old="searchOldPolicies"
             @search-new="searchNewPolicies"
@@ -584,10 +609,6 @@ function askAboutPolicy(): void {
     display: block;
   }
 
-  .policy-panel {
-    max-height: 52vh;
-  }
-
   .workspace {
     margin-top: 12px;
     scroll-margin-top: calc(var(--nav-height) + 12px);
@@ -597,10 +618,6 @@ function askAboutPolicy(): void {
 @media (max-width: 760px) {
   .version-page {
     padding: 10px 12px 24px;
-  }
-
-  .policy-panel {
-    max-height: 52vh;
   }
 }
 </style>

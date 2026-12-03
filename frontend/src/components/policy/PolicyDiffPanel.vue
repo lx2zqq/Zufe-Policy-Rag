@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import type {
   ClauseDiffItem,
   PolicyCompareResponse,
   PolicyListItem,
+  PolicyRelationLink,
 } from '@/api/policies'
 import { RELATION_TYPE_LABELS } from '@/utils/display'
 
@@ -15,10 +16,21 @@ interface DiffRow {
   newItem?: ClauseDiffItem
 }
 
+interface DiffSegment {
+  text: string
+  changed: boolean
+}
+
+interface DiffResult {
+  oldSegments: DiffSegment[]
+  newSegments: DiffSegment[]
+}
+
 const props = defineProps<{
   comparison: PolicyCompareResponse | null
   oldId: number | null
   newId: number | null
+  comparePairs: PolicyRelationLink[]
   oldSelectOptions: PolicyListItem[]
   newSelectOptions: PolicyListItem[]
   oldOptionsLoading: boolean
@@ -30,10 +42,21 @@ const props = defineProps<{
 const emit = defineEmits<{
   'old-id-change': [value: number | null]
   'new-id-change': [value: number | null]
+  'select-pair': [relation: PolicyRelationLink]
+  swap: []
   compare: []
   'search-old': [keyword: string]
   'search-new': [keyword: string]
 }>()
+
+const customOpen = ref(false)
+
+const activePairId = computed(() => {
+  const pair = props.comparePairs.find(
+    (item) => item.old_doc_id === props.oldId && item.new_doc_id === props.newId,
+  )
+  return pair?.id ?? null
+})
 
 const diffRows = computed<DiffRow[]>(() => {
   if (!props.comparison) {
@@ -56,6 +79,107 @@ const diffRows = computed<DiffRow[]>(() => {
   })
   return rows
 })
+
+const rowDiffs = computed<Record<string, DiffResult>>(() => {
+  const result: Record<string, DiffResult> = {}
+  for (const row of diffRows.value) {
+    if (row.kind !== 'changed') {
+      continue
+    }
+    result[row.key] = buildDiff(
+      row.oldItem?.old_content ?? '',
+      row.newItem?.new_content ?? '',
+    )
+  }
+  return result
+})
+
+/**
+ * 字符级 LCS 分片：只给改动片段打标，公共片段保持原文。
+ * 超长条款退化为整段高亮，避免 O(n*m) 内存失控。
+ */
+function buildDiff(oldText: string, newText: string): DiffResult {
+  const oldChars = Array.from(oldText)
+  const newChars = Array.from(newText)
+  if (oldChars.length * newChars.length > 250_000) {
+    return {
+      oldSegments: [{ text: oldText, changed: true }],
+      newSegments: [{ text: newText, changed: true }],
+    }
+  }
+
+  const rows = oldChars.length + 1
+  const cols = newChars.length + 1
+  const lcs = new Uint32Array(rows * cols)
+  for (let i = oldChars.length - 1; i >= 0; i -= 1) {
+    for (let j = newChars.length - 1; j >= 0; j -= 1) {
+      lcs[i * cols + j] =
+        oldChars[i] === newChars[j]
+          ? lcs[(i + 1) * cols + j + 1] + 1
+          : Math.max(lcs[(i + 1) * cols + j], lcs[i * cols + j + 1])
+    }
+  }
+
+  const oldSegments: DiffSegment[] = []
+  const newSegments: DiffSegment[] = []
+  function push(segments: DiffSegment[], text: string, changed: boolean): void {
+    if (!text) {
+      return
+    }
+    const last = segments[segments.length - 1]
+    if (last && last.changed === changed) {
+      last.text += text
+    } else {
+      segments.push({ text, changed })
+    }
+  }
+
+  let i = 0
+  let j = 0
+  while (i < oldChars.length && j < newChars.length) {
+    if (oldChars[i] === newChars[j]) {
+      push(oldSegments, oldChars[i], false)
+      push(newSegments, newChars[j], false)
+      i += 1
+      j += 1
+      continue
+    }
+    if (lcs[(i + 1) * cols + j] >= lcs[i * cols + j + 1]) {
+      push(oldSegments, oldChars[i], true)
+      i += 1
+    } else {
+      push(newSegments, newChars[j], true)
+      j += 1
+    }
+  }
+  while (i < oldChars.length) {
+    push(oldSegments, oldChars[i], true)
+    i += 1
+  }
+  while (j < newChars.length) {
+    push(newSegments, newChars[j], true)
+    j += 1
+  }
+  return { oldSegments, newSegments }
+}
+
+function pairLabel(pair: PolicyRelationLink): string {
+  const oldNumber = pair.old_doc_number ?? '未标注文号'
+  const newNumber = pair.new_doc_number ?? '未标注文号'
+  const relation = RELATION_TYPE_LABELS[pair.relation_type] ?? pair.relation_type
+  return `《${pair.new_title}》：${oldNumber} → ${newNumber} · ${relation}`
+}
+
+function selectPair(pairId: number | null): void {
+  const pair = props.comparePairs.find((item) => item.id === pairId)
+  if (pair) {
+    emit('select-pair', pair)
+  }
+}
+
+function toggleCustom(): void {
+  customOpen.value = !customOpen.value
+}
 
 function policyLabel(policy: PolicyListItem): string {
   return policy.doc_number ? `${policy.title} · ${policy.doc_number}` : policy.title
@@ -97,7 +221,52 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
 <template>
   <div class="diff-panel">
-    <div class="compare-bar">
+    <div v-if="comparePairs.length" class="pair-bar">
+      <div class="pair-field">
+        <span>已关联版本对</span>
+        <el-select
+          :model-value="activePairId"
+          class="pair-select"
+          filterable
+          fit-input-width
+          placement="bottom-start"
+          placeholder="选择系统内的新旧版本对"
+          @update:model-value="selectPair"
+        >
+          <el-option
+            v-for="pair in comparePairs"
+            :key="pair.id"
+            :label="pairLabel(pair)"
+            :value="pair.id"
+          />
+        </el-select>
+      </div>
+      <button
+        type="button"
+        class="custom-toggle"
+        :class="{ 'is-open': customOpen }"
+        :aria-expanded="customOpen"
+        @click="toggleCustom"
+      >
+        自由对比其它政策
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <path
+            d="m2.5 4.5 3.5 3 3.5-3"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.2"
+          />
+        </svg>
+      </button>
+    </div>
+
+    <p v-if="!comparePairs.length" class="pair-empty">
+      暂未录入可对比的新旧版本关系，可在下方自由选择两份政策进行对比。
+    </p>
+
+    <div v-if="customOpen || !comparePairs.length" class="compare-bar">
       <div class="compare-field">
         <span>旧版</span>
         <el-select
@@ -106,6 +275,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
           remote
           reserve-keyword
           clearable
+          fit-input-width
+          placement="bottom-start"
           placeholder="搜索并选择旧版"
           :remote-method="searchOld"
           :loading="oldOptionsLoading"
@@ -119,7 +290,24 @@ function similarityLabel(item?: ClauseDiffItem): string {
           />
         </el-select>
       </div>
-      <span class="compare-arrow" aria-hidden="true">→</span>
+      <button
+        type="button"
+        class="swap-button"
+        title="互换新旧版"
+        aria-label="互换新旧版"
+        @click="emit('swap')"
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M4 5h8M9.5 2.5 12 5 9.5 7.5M12 11H4M6.5 8.5 4 11l2.5 2.5"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.3"
+          />
+        </svg>
+      </button>
       <div class="compare-field">
         <span>新版</span>
         <el-select
@@ -128,6 +316,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
           remote
           reserve-keyword
           clearable
+          fit-input-width
+          placement="bottom-start"
           placeholder="搜索并选择新版"
           :remote-method="searchNew"
           :loading="newOptionsLoading"
@@ -149,7 +339,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
     <p v-if="error" class="compare-error">{{ error }}</p>
 
     <div v-if="!comparison" class="workspace-empty">
-      选择新旧版本进行对比
+      选择已关联版本对，或展开自由对比
     </div>
 
     <div v-else class="diff">
@@ -202,7 +392,19 @@ function similarityLabel(item?: ClauseDiffItem): string {
               <span class="diff-gutter">
                 {{ row.oldItem.clause_number ?? '未编号' }}
               </span>
-              <p class="diff-content">{{ row.oldItem.old_content ?? '—' }}</p>
+              <p class="diff-content">
+                <template v-if="row.kind === 'changed'">
+                  <template v-if="rowDiffs[row.key]?.oldSegments.length">
+                    <span
+                      v-for="(segment, segmentIndex) in (rowDiffs[row.key]?.oldSegments ?? [])"
+                      :key="segmentIndex"
+                      :class="{ 'diff-removed': segment.changed }"
+                    >{{ segment.text }}</span>
+                  </template>
+                  <template v-else>—</template>
+                </template>
+                <template v-else>{{ row.oldItem.old_content ?? '—' }}</template>
+              </p>
             </template>
             <span v-else class="empty-side">—</span>
           </div>
@@ -218,7 +420,19 @@ function similarityLabel(item?: ClauseDiffItem): string {
               <span class="diff-gutter">
                 {{ row.newItem.clause_number ?? '未编号' }}
               </span>
-              <p class="diff-content">{{ row.newItem.new_content ?? '—' }}</p>
+              <p class="diff-content">
+                <template v-if="row.kind === 'changed'">
+                  <template v-if="rowDiffs[row.key]?.newSegments.length">
+                    <span
+                      v-for="(segment, segmentIndex) in (rowDiffs[row.key]?.newSegments ?? [])"
+                      :key="segmentIndex"
+                      :class="{ 'diff-added': segment.changed }"
+                    >{{ segment.text }}</span>
+                  </template>
+                  <template v-else>—</template>
+                </template>
+                <template v-else>{{ row.newItem.new_content ?? '—' }}</template>
+              </p>
             </template>
             <span v-else class="empty-side">—</span>
           </div>
@@ -236,6 +450,79 @@ function similarityLabel(item?: ClauseDiffItem): string {
   font-size: 13px;
   text-align: center;
   place-items: center;
+}
+
+.pair-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  padding: 16px 18px;
+  background: linear-gradient(180deg, #fbfaf6, #f8f6f0);
+  border-bottom: 1px solid var(--line);
+}
+
+.pair-field {
+  display: flex;
+  flex: 1 1 380px;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 240px;
+}
+
+.pair-field > span {
+  color: var(--ink-faint);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.pair-select {
+  width: 100%;
+}
+
+.custom-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+  height: 36px;
+  padding: 0 11px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.custom-toggle:hover,
+.custom-toggle.is-open {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.08);
+}
+
+.custom-toggle svg {
+  width: 11px;
+  height: 11px;
+  transition: transform var(--dur) var(--ease);
+}
+
+.custom-toggle.is-open svg {
+  transform: rotate(180deg);
+}
+
+.pair-empty {
+  padding: 12px 18px;
+  margin: 0;
+  color: var(--ink-muted);
+  background: #fbfaf6;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
 }
 
 .compare-bar {
@@ -262,17 +549,34 @@ function similarityLabel(item?: ClauseDiffItem): string {
   font-weight: 500;
 }
 
-.compare-arrow {
+.swap-button {
   display: grid;
-  width: 26px;
-  height: 26px;
-  margin-bottom: 5px;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  margin-bottom: 3px;
+  padding: 0;
   color: var(--ink-muted);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 50%;
-  font-size: 12px;
+  cursor: pointer;
   place-items: center;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.swap-button:hover {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.16);
+}
+
+.swap-button svg {
+  width: 13px;
+  height: 13px;
 }
 
 .compare-error {
@@ -486,6 +790,21 @@ function similarityLabel(item?: ClauseDiffItem): string {
   font-size: 14px;
   line-height: 1.8;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.diff-content .diff-removed {
+  color: #8a3527;
+  background: rgba(178, 58, 43, 0.16);
+  border-radius: 2px;
+  box-decoration-break: clone;
+}
+
+.diff-content .diff-added {
+  color: #256b47;
+  background: rgba(47, 125, 91, 0.16);
+  border-radius: 2px;
+  box-decoration-break: clone;
 }
 
 .diff-row.is-removed .diff-side.is-old,
@@ -570,13 +889,20 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 @media (max-width: 760px) {
+  .pair-bar,
   .compare-bar {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .compare-arrow {
-    display: none;
+  .custom-toggle {
+    align-self: flex-start;
+  }
+
+  .swap-button {
+    align-self: center;
+    margin-bottom: 0;
+    transform: rotate(90deg);
   }
 
   .diff {

@@ -1,15 +1,22 @@
 <script setup lang="ts">
-import type { PolicyDetailResponse, PolicyRelationLink } from '@/api/policies'
+import type {
+  PolicyChunkItem,
+  PolicyDetailResponse,
+  PolicyRelationLink,
+} from '@/api/policies'
+import { computed } from 'vue'
+
 import {
   POLICY_STATUS_LABELS,
   RELATION_TYPE_LABELS,
   SOURCE_PORTAL_LABELS,
+  formatApplicableGrades,
   formatDate,
   safeExternalUrl,
   statusToneClass,
 } from '@/utils/display'
 
-defineProps<{
+const props = defineProps<{
   detail: PolicyDetailResponse | null
   loading: boolean
   error: string
@@ -20,6 +27,31 @@ const emit = defineEmits<{
   'open-document': [docId: number]
   'compare-relation': [relation: PolicyRelationLink]
 }>()
+
+interface ChunkGroup {
+  key: string
+  sectionTitle: string | null
+  items: PolicyChunkItem[]
+}
+
+const chunkGroups = computed<ChunkGroup[]>(() => {
+  const groups: ChunkGroup[] = []
+  for (const chunk of props.detail?.chunks ?? []) {
+    const sectionTitle = chunk.section_title?.trim() || null
+    const lastGroup = groups[groups.length - 1]
+    // 相邻条款同属一个章节时合并，章节标题只渲染一次。
+    if (lastGroup && lastGroup.sectionTitle === sectionTitle) {
+      lastGroup.items.push(chunk)
+    } else {
+      groups.push({
+        key: `${chunk.id}`,
+        sectionTitle,
+        items: [chunk],
+      })
+    }
+  }
+  return groups
+})
 
 function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): string {
   return side === 'old'
@@ -68,6 +100,25 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
               />
             </svg>
           </a>
+          <a
+            v-if="safeExternalUrl(detail.document.attachment_url)"
+            class="reader-source-link is-attachment"
+            :href="safeExternalUrl(detail.document.attachment_url) ?? undefined"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>原始附件</span>
+            <svg viewBox="0 0 12 12" aria-hidden="true">
+              <path
+                d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.1"
+              />
+            </svg>
+          </a>
         </div>
         <h2>{{ detail.document.title }}</h2>
         <div class="reader-meta">
@@ -75,11 +126,21 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
           <span v-if="detail.document.category">{{ detail.document.category }}</span>
           <span>发文 {{ formatDate(detail.document.issue_date) }}</span>
           <span>生效 {{ formatDate(detail.document.effective_date) }}</span>
-          <span>适用 {{ detail.document.applicable_grades.join('、') || '未标注' }}</span>
+          <span>适用 {{ formatApplicableGrades(detail.document.applicable_grades) }}</span>
         </div>
-        <button type="button" class="reader-ask" @click="emit('ask')">
-          针对此政策提问
-        </button>
+        <div class="reader-actions">
+          <button type="button" class="reader-ask" @click="emit('ask')">
+            针对此政策提问
+          </button>
+          <button
+            v-if="detail.relations.length"
+            type="button"
+            class="reader-compare"
+            @click="emit('compare-relation', detail.relations[0])"
+          >
+            对比历史版本
+          </button>
+        </div>
       </header>
 
       <section v-if="detail.relations.length" class="reader-section">
@@ -102,17 +163,19 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
 
       <section class="reader-section">
         <h3>条款 {{ detail.chunks.length }}</h3>
-        <article v-for="chunk in detail.chunks" :key="chunk.id" class="clause-row">
-          <span>{{ chunk.clause_number ?? '—' }}</span>
-          <div>
-            <h4 v-if="chunk.section_title">{{ chunk.section_title }}</h4>
+        <div v-for="group in chunkGroups" :key="group.key" class="clause-group">
+          <h4 v-if="group.sectionTitle" class="clause-group-title">
+            {{ group.sectionTitle }}
+          </h4>
+          <article v-for="chunk in group.items" :key="chunk.id" class="clause-row">
+            <span>{{ chunk.clause_number ?? '—' }}</span>
             <p>{{ chunk.content }}</p>
-          </div>
-        </article>
+          </article>
+        </div>
       </section>
 
       <section v-if="detail.version_chain.length > 1" class="reader-section">
-        <h3>版本</h3>
+        <h3>相关版本链</h3>
         <div class="version-list">
           <button
             v-for="item in detail.version_chain"
@@ -216,6 +279,16 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
   background: var(--indigo-soft);
 }
 
+.reader-source-link.is-attachment {
+  color: var(--moss);
+  background: var(--success-faint);
+}
+
+.reader-source-link.is-attachment:hover {
+  color: #fff;
+  background: var(--moss);
+}
+
 .reader-head h2 {
   margin: 0;
   color: var(--ink);
@@ -244,25 +317,48 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
   font-variant-numeric: tabular-nums;
 }
 
-.reader-ask {
+.reader-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.reader-actions button {
   height: 31px;
   padding: 0 13px;
-  margin-top: 12px;
-  color: var(--indigo);
-  background: var(--indigo-faint);
-  border: 1px solid rgba(30, 58, 95, 0.12);
   border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.reader-ask {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.12);
 }
 
 .reader-ask:hover {
   color: #fff;
   background: var(--indigo);
+  border-color: var(--indigo);
+}
+
+.reader-compare {
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.reader-compare:hover {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.16);
 }
 
 .reader-section {
@@ -364,12 +460,20 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
   line-height: 1.7;
 }
 
-.clause-row h4 {
-  margin: 0 0 5px;
+.clause-group + .clause-group {
+  margin-top: 10px;
+}
+
+.clause-group-title {
+  margin: 18px 0 2px;
   color: var(--ink-soft);
   font-family: var(--font-serif);
   font-size: 14px;
   font-weight: 600;
+}
+
+.clause-group:first-child .clause-group-title {
+  margin-top: 0;
 }
 
 .clause-row p {

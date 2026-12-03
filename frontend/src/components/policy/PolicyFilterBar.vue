@@ -36,7 +36,6 @@ const emit = defineEmits<{
   'source-portal-change': [value: string]
   'category-change': [value: string]
   reset: []
-  compare: []
 }>()
 </script>
 
@@ -44,7 +43,7 @@ const emit = defineEmits<{
   <div class="toolbar">
     <SearchInput
       :model-value="filters.keyword"
-      placeholder="搜索政策"
+      placeholder="搜索政策标题或文号"
       @update:model-value="emit('keyword-change', $event)"
       @input="emit('input')"
       @search="emit('search')"
@@ -91,12 +90,6 @@ const emit = defineEmits<{
 
     <button type="button" class="reset-button" @click="emit('reset')">重置</button>
     <span class="toolbar-count">{{ total }} 份</span>
-    <button type="button" class="compare-entry" @click="emit('compare')">
-      <svg viewBox="0 0 18 18" aria-hidden="true">
-        <path d="M6 4.5h8M6 9h8M6 13.5h8M3 4.5h.01M3 9h.01M3 13.5h.01" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
-      </svg>
-      版本对比
-    </button>
   </div>
 </template>
 
@@ -153,35 +146,6 @@ const emit = defineEmits<{
   font-variant-numeric: tabular-nums;
 }
 
-.compare-entry {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  padding: 8px 13px;
-  color: var(--indigo);
-  background: linear-gradient(180deg, #f4f7fa, var(--indigo-faint));
-  border: 1px solid rgba(30, 58, 95, 0.08);
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
-}
-
-.compare-entry:hover {
-  background: var(--indigo-soft);
-  border-color: rgba(30, 58, 95, 0.14);
-  box-shadow: 0 4px 10px -8px rgba(30, 58, 95, 0.35);
-}
-
-.compare-entry svg {
-  width: 14px;
-  height: 14px;
-}
-
 @media (max-width: 760px) {
   .toolbar {
     gap: 6px;
@@ -195,15 +159,6 @@ const emit = defineEmits<{
 
   .reset-button {
     order: 2;
-  }
-
-  .toolbar-count {
-    display: none;
-  }
-
-  .compare-entry {
-    order: 3;
-    margin-left: auto;
   }
 }
 </style>
