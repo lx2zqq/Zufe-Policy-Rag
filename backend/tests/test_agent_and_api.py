@@ -1132,6 +1132,48 @@ async def test_sessions_feedback_policies_notices_and_processes(
         assert missing.status_code == 404
 
 
+@pytest.mark.asyncio
+async def test_policy_meta_categories_and_compare_pairs(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    async with api_db() as session:
+        session.add(
+            PolicyDocument(
+                title="未分类测试政策",
+                source_portal="open",
+                category=None,
+                status="effective",
+                raw_text="第一条 未分类政策。",
+                content_hash="e" * 64,
+            )
+        )
+        await session.commit()
+
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state) as client:
+        meta = await client.get("/api/v1/policies/meta")
+        assert meta.status_code == 200, meta.text
+        body = meta.json()
+        # 重复的“学校规章”需要去重，空分类不进入列表，结果按字符序排序。
+        assert body["categories"] == ["学校规章", "本科生管理类"]
+        assert len(body["compare_pairs"]) == 1
+        pair = body["compare_pairs"][0]
+        assert pair["id"] == ids["relation"]
+        assert pair["relation_type"] == "repeals"
+        assert pair["new_doc_id"] == ids["new"]
+        assert pair["new_title"] == TITLE
+        assert pair["old_doc_id"] == ids["old"]
+        assert pair["old_title"] == TITLE
+        assert pair["evidence_clause"]
+
+        # /meta 必须注册在 /{doc_id} 之前，否则会被当作 doc_id 解析而返回 422。
+        detail = await client.get(f"/api/v1/policies/{ids['old']}")
+        assert detail.status_code == 200
+        missing = await client.get("/api/v1/policies/999999")
+        assert missing.status_code == 404
+
+
 def _parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
     events: list[tuple[str, dict[str, Any]]] = []
     for block in text.strip().split("\n\n"):
@@ -1886,14 +1928,14 @@ async def test_stream_invalid_session_returns_unified_error(
     assert response.json()["code"] == "SESSION_NOT_FOUND"
 
 
-def test_openapi_contains_all_28_operations() -> None:
+def test_openapi_contains_all_29_operations() -> None:
     spec = create_app().openapi()
     operations = {
         (method.upper(), path)
         for path, methods in spec["paths"].items()
         for method in methods
     }
-    assert len(operations) == 28
+    assert len(operations) == 29
     expected = {
         ("POST", "/api/v1/qa/ask"),
         ("POST", "/api/v1/qa/stream"),
@@ -1902,6 +1944,7 @@ def test_openapi_contains_all_28_operations() -> None:
         ("DELETE", "/api/v1/qa/sessions/{session_id}"),
         ("POST", "/api/v1/feedback"),
         ("GET", "/api/v1/policies"),
+        ("GET", "/api/v1/policies/meta"),
         ("GET", "/api/v1/policies/{doc_id}"),
         ("GET", "/api/v1/policies/compare"),
         ("GET", "/api/v1/notices"),

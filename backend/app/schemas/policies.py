@@ -57,6 +57,13 @@ class PolicyRelationLink(BaseModel):
     evidence_clause: str | None = None
 
 
+class PolicyMetaResponse(BaseModel):
+    """政策库轻量元数据：分类全集与可对比的新旧版本对。"""
+
+    categories: list[str] = Field(default_factory=list)
+    compare_pairs: list[PolicyRelationLink] = Field(default_factory=list)
+
+
 class PolicyDetailResponse(BaseModel):
     document: PolicyListItem
     chunks: list[PolicyChunkItem]

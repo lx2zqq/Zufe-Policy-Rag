@@ -6,7 +6,7 @@ import math
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -22,6 +22,7 @@ from app.schemas.policies import (
     PolicyDetailResponse,
     PolicyListItem,
     PolicyListResponse,
+    PolicyMetaResponse,
     PolicyRelationLink,
 )
 from app.services.policy_diff import (
@@ -34,6 +35,14 @@ router = APIRouter(prefix="/policies", tags=["政策库"])
 
 PolicyStatus = Literal["effective", "repealed", "pending_review"]
 SourcePortal = Literal["open", "xsgl", "jwc"]
+
+# 显式状态权重，避免字符串字母序把 repealed 排在 pending_review/effective 之前。
+_STATUS_ORDER = case(
+    (PolicyDocument.status == "effective", 0),
+    (PolicyDocument.status == "pending_review", 1),
+    (PolicyDocument.status == "repealed", 2),
+    else_=3,
+)
 
 
 def _policy_item(document: PolicyDocument) -> PolicyListItem:
@@ -91,7 +100,7 @@ async def list_policies(
     documents = list(
         await db.scalars(
             base.order_by(
-                PolicyDocument.status,
+                _STATUS_ORDER,
                 PolicyDocument.issue_date.desc().nulls_last(),
                 PolicyDocument.id.desc(),
             )
@@ -105,6 +114,57 @@ async def list_policies(
         page_size=page_size,
         total=total,
         pages=math.ceil(total / page_size) if total else 0,
+    )
+
+
+@router.get(
+    "/meta",
+    response_model=PolicyMetaResponse,
+    summary="获取政策库分类全集与版本对比清单",
+)
+async def get_policy_meta(
+    db: AsyncSession = Depends(get_db),
+    _current_user: User | None = Depends(get_optional_current_user),
+) -> PolicyMetaResponse:
+    # 分类必须基于全表去重，不能依赖列表接口的分页结果，否则会截断。
+    category_values = await db.scalars(
+        select(PolicyDocument.category)
+        .where(
+            PolicyDocument.category.is_not(None),
+            PolicyDocument.category != "",
+        )
+        .distinct()
+        .order_by(PolicyDocument.category)
+    )
+    categories = [category for category in category_values if category]
+
+    relations = list(
+        await db.scalars(
+            select(PolicyRelation).order_by(
+                PolicyRelation.new_doc_id.desc(),
+                PolicyRelation.id.desc(),
+            )
+        )
+    )
+    document_ids = {
+        doc_id
+        for relation in relations
+        for doc_id in (relation.new_doc_id, relation.old_doc_id)
+    }
+    # 只取元数据字段，避免把整表 raw_text 拉进内存。
+    documents = list(
+        await db.scalars(
+            select(PolicyDocument)
+            .options(defer(PolicyDocument.raw_text))
+            .where(PolicyDocument.id.in_(document_ids))
+        )
+    )
+    document_map = {document.id: document for document in documents}
+
+    return PolicyMetaResponse(
+        categories=categories,
+        # _relation_links 会自动跳过任一端文档已不存在的失效关系。
+        compare_pairs=_relation_links(relations, document_map),
     )
 
 
