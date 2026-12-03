@@ -128,6 +128,33 @@
         ],
         "createdAt": "2026-12-01T11:35:59.112Z",
         "reason": "Claude: downloaded raw site HTML snapshot, not project UI"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/*.html"
+        ],
+        "createdAt": "2026-12-03T12:51:50.570Z",
+        "reason": "Agent: raw crawled third-party HTML snapshot under gitignored data/, not a design artifact"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/*.html"
+        ],
+        "createdAt": "2026-12-03T12:51:50.675Z",
+        "reason": "Agent: raw crawled third-party HTML snapshot under gitignored data/, not a design artifact"
+      },
+      {
+        "rule": "monotonous-spacing",
+        "value": "*",
+        "files": [
+          "data/raw/notices/jwc/*.html"
+        ],
+        "createdAt": "2026-12-03T12:51:50.774Z",
+        "reason": "Agent: raw crawled third-party HTML snapshot under gitignored data/, not a design artifact"
       }
     ]
   }
