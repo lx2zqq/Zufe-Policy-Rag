@@ -18,18 +18,19 @@ CONSTRAINT_NAME = "ck_notice_snapshots_source_portal"
 
 
 def upgrade() -> None:
-    op.drop_constraint(CONSTRAINT_NAME, "notice_snapshots", type_="check")
+    # op.f() 阻止 Alembic 命名约定对已带前缀的约束名再次拼接。
+    op.drop_constraint(op.f(CONSTRAINT_NAME), "notice_snapshots", type_="check")
     op.create_check_constraint(
-        CONSTRAINT_NAME,
+        op.f(CONSTRAINT_NAME),
         "notice_snapshots",
         "source_portal IN ('xsgl', 'jwc', 'zufe')",
     )
 
 
 def downgrade() -> None:
-    op.drop_constraint(CONSTRAINT_NAME, "notice_snapshots", type_="check")
+    op.drop_constraint(op.f(CONSTRAINT_NAME), "notice_snapshots", type_="check")
     op.create_check_constraint(
-        CONSTRAINT_NAME,
+        op.f(CONSTRAINT_NAME),
         "notice_snapshots",
         "source_portal IN ('xsgl', 'jwc')",
     )
