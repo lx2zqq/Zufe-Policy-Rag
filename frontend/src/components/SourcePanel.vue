@@ -67,6 +67,31 @@ function clearPulseTimer(): void {
   }
 }
 
+function waitForFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => resolve())
+  })
+}
+
+function scrollCardIntoView(card: HTMLElement): void {
+  // 仅滚动面板自身的滚动容器，避免 scrollIntoView 连带移动外层页面。
+  const container = card.closest<HTMLElement>('.source-panel-body')
+  if (!container) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    return
+  }
+  const cardRect = card.getBoundingClientRect()
+  const containerRect = container.getBoundingClientRect()
+  const targetTop =
+    container.scrollTop +
+    (cardRect.top - containerRect.top) -
+    (container.clientHeight - cardRect.height) / 2
+  container.scrollTo({
+    top: Math.max(0, targetTop),
+    behavior: 'smooth',
+  })
+}
+
 function isLongExcerpt(citation: Citation): boolean {
   return citation.excerpt.length > 240
 }
@@ -84,6 +109,14 @@ function toggleExcerpt(index: number): void {
 }
 
 watch(
+  () => props.citations,
+  () => {
+    // 切换到另一轮回答时，清空上一轮卡片的“展开全文”状态。
+    expandedIndices.value = []
+  },
+)
+
+watch(
   () => [props.activeIndex, props.pulseToken ?? 0] as const,
   async ([index]) => {
     // 重触发前先取消上一帧，避免两个脉冲动画叠加或卸载后仍写入状态。
@@ -95,10 +128,15 @@ watch(
       return
     }
     await nextTick()
+    // 面板展开动画期间等待一帧，确保卡片布局已完成再计算滚动位置。
+    await waitForFrame()
     if (disposed || runId !== pulseSeq) {
       return
     }
-    cardRefs.get(index)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const card = cardRefs.get(index)
+    if (card) {
+      scrollCardIntoView(card)
+    }
 
     pulseIndex.value = null
     pulseFrame = window.requestAnimationFrame(() => {

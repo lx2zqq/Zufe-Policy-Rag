@@ -81,6 +81,7 @@ const draft = ref('')
 const threadRef = ref<HTMLElement | null>(null)
 const sessionDrawer = ref(false)
 const sourcePanelOpen = ref(false)
+const sourcePanelDismissed = ref(false)
 const selectedAssistantId = ref<string | null>(null)
 const activeCitationIndex = ref<number | null>(null)
 const citationPulse = ref(0)
@@ -122,6 +123,17 @@ const sourceCitations = computed(() =>
   ),
 )
 
+const assistantMessages = computed(() =>
+  chat.messages.filter((message) => message.role === 'assistant'),
+)
+
+const selectedAssistantRound = computed(() => {
+  const index = assistantMessages.value.findIndex(
+    (message) => message.localId === selectedAssistantId.value,
+  )
+  return index >= 0 ? index + 1 : null
+})
+
 const activeSessionTitle = computed(() => {
   if (!chat.currentSessionId) {
     return '新对话'
@@ -149,6 +161,10 @@ watch(
       activeCitationIndex.value = null
       return
     }
+    // 用户手动收起后，切换同会话内的消息不再强制弹开面板。
+    if (sourcePanelDismissed.value) {
+      return
+    }
     // 窄屏不自动覆盖阅读区，用户点击 [n] 或“原文依据”时再展开。
     if (window.matchMedia('(min-width: 1101px)').matches) {
       sourcePanelOpen.value = true
@@ -169,16 +185,7 @@ watch(
   () => {
     const last = chat.messages[chat.messages.length - 1]
     if (last?.status === 'streaming') {
-      scrollToBottom(true)
-    }
-  },
-)
-
-watch(
-  () => chat.messages[chat.messages.length - 1]?.status,
-  (status, previous) => {
-    if (status === 'complete' && previous === 'streaming' && stickToBottom.value) {
-      scrollToLatestAnswer()
+      scrollToBottom(false)
     }
   },
 )
@@ -239,6 +246,7 @@ async function consumeRouteQuestion(): Promise<void> {
     selectedAssistantId.value = null
     activeCitationIndex.value = null
     sourcePanelOpen.value = false
+    sourcePanelDismissed.value = false
     stickToBottom.value = true
     const sendTask = chat.send(question)
     const nextQuery = { ...route.query }
@@ -327,6 +335,7 @@ function handleCite(message: ChatMessage, index: number): void {
   selectMessage(message)
   activeCitationIndex.value = index
   citationPulse.value += 1
+  sourcePanelDismissed.value = false
   sourcePanelOpen.value = true
 }
 
@@ -337,8 +346,14 @@ function selectCitationFromPanel(index: number): void {
 function openSourcePanel(message: ChatMessage): void {
   selectMessage(message)
   if (sourceCitations.value.length) {
+    sourcePanelDismissed.value = false
     sourcePanelOpen.value = true
   }
+}
+
+function closeSourcePanel(): void {
+  sourcePanelOpen.value = false
+  sourcePanelDismissed.value = true
 }
 
 async function requireLogin(message: string): Promise<boolean> {
@@ -405,18 +420,8 @@ function regenerate(message: ChatMessage): void {
   if (chat.streaming) {
     return
   }
-  const index = chat.messages.findIndex((item) => item.localId === message.localId)
-  if (index < 0) {
-    return
-  }
-  const question = [...chat.messages.slice(0, index)]
-    .reverse()
-    .find((item) => item.role === 'user')?.content
-  if (!question) {
-    return
-  }
   stickToBottom.value = true
-  void chat.send(question)
+  void chat.retryAssistant(message)
 }
 
 function clarificationResolved(message: ChatMessage): boolean {
@@ -455,6 +460,7 @@ async function createSession(): Promise<void> {
   selectedAssistantId.value = null
   activeCitationIndex.value = null
   sourcePanelOpen.value = false
+  sourcePanelDismissed.value = false
   await nextTick()
 }
 
@@ -799,22 +805,19 @@ function tokenTitle(message: ChatMessage): string {
                       </div>
                     </div>
 
-                    <details v-if="message.warnings.length" class="warning-note">
-                      <summary>提示 {{ message.warnings.length }}</summary>
-                      <ul>
+                    <div v-if="message.warnings.length" class="warning-note">
+                      <span class="warning-title">提示</span>
+                      <ul class="warning-list">
                         <li v-for="(warning, warningIndex) in message.warnings" :key="warningIndex">
                           {{ warning }}
                         </li>
                       </ul>
-                    </details>
+                    </div>
 
                     <footer v-if="message.status === 'complete'" class="answer-foot">
-                      <div class="answer-meta">
+                      <div v-if="auth.isAdmin" class="answer-meta">
                         <span :title="tokenTitle(message)">
                           {{ formatLatency(message.latencyMs) }}
-                        </span>
-                        <span v-if="message.hasVersionConflict" class="meta-warn">
-                          版本冲突
                         </span>
                         <span v-if="message.isAbstained" class="meta-muted">已拒答</span>
                         <span v-if="message.degraded" class="meta-muted">降级</span>
@@ -906,30 +909,38 @@ function tokenTitle(message: ChatMessage): string {
         :class="{ open: sourcePanelOpen && sourceCitations.length > 0 }"
         aria-label="原文依据"
       >
-        <header class="source-panel-head">
-          <div class="source-panel-heading">
-            <span class="source-panel-title">原文依据</span>
-            <span class="source-panel-count">{{ sourceCitations.length }}</span>
+        <div class="source-panel-inner">
+          <header class="source-panel-head">
+            <div class="source-panel-heading">
+              <span class="source-panel-title">原文依据</span>
+              <span class="source-panel-count">{{ sourceCitations.length }}</span>
+              <span
+                v-if="assistantMessages.length > 1 && selectedAssistantRound"
+                class="source-panel-round"
+              >
+                第 {{ selectedAssistantRound }} 轮
+              </span>
+            </div>
+            <button
+              type="button"
+              class="close-button"
+              title="收起"
+              aria-label="收起原文依据"
+              @click="closeSourcePanel"
+            >
+              <svg viewBox="0 0 12 12" aria-hidden="true">
+                <path d="m3 3 6 6M9 3 3 9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.2" />
+              </svg>
+            </button>
+          </header>
+          <div class="source-panel-body">
+            <SourcePanel
+              :citations="sourceCitations"
+              :active-index="activeCitationIndex"
+              :pulse-token="citationPulse"
+              @select="selectCitationFromPanel"
+            />
           </div>
-          <button
-            type="button"
-            class="close-button"
-            title="收起"
-            aria-label="收起原文依据"
-            @click="sourcePanelOpen = false"
-          >
-            <svg viewBox="0 0 12 12" aria-hidden="true">
-              <path d="m3 3 6 6M9 3 3 9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.2" />
-            </svg>
-          </button>
-        </header>
-        <div class="source-panel-body">
-          <SourcePanel
-            :citations="sourceCitations"
-            :active-index="activeCitationIndex"
-            :pulse-token="citationPulse"
-            @select="selectCitationFromPanel"
-          />
         </div>
       </aside>
     </div>
@@ -1289,7 +1300,7 @@ function tokenTitle(message: ChatMessage): string {
   align-items: center;
   justify-content: space-between;
   min-height: 32px;
-  padding: 0 8px 12px 96px;
+  padding: 0 8px 12px 0;
 }
 
 .conversation-title {
@@ -1488,19 +1499,29 @@ function tokenTitle(message: ChatMessage): string {
 }
 
 .warning-note {
-  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  margin-top: 14px;
+  background: linear-gradient(180deg, #fff, #fbfaf6);
+  border: 1px solid rgba(30, 58, 95, 0.09);
+  border-radius: 12px;
+  box-shadow: 0 4px 14px -14px rgba(30, 58, 95, 0.3);
+}
+
+.warning-title {
   color: var(--ink-faint);
   font-size: 13px;
+  font-weight: 600;
 }
 
-.warning-note summary {
-  cursor: pointer;
-}
-
-.warning-note ul {
+.warning-list {
   padding-left: 17px;
-  margin: 6px 0 0;
-  line-height: 1.7;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.75;
 }
 
 .answer-foot {
@@ -1530,16 +1551,13 @@ function tokenTitle(message: ChatMessage): string {
   letter-spacing: 0.01em;
 }
 
-.meta-warn {
-  color: var(--cinnabar);
-}
-
 .meta-muted {
   color: var(--ink-muted);
 }
 
 .answer-actions {
   gap: 2px;
+  margin-left: auto;
 }
 
 .text-action {
@@ -1608,6 +1626,7 @@ function tokenTitle(message: ChatMessage): string {
   flex: 0 0 0;
   flex-direction: column;
   width: 0;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: linear-gradient(180deg, #fbfaf6 0%, #ffffff 150px);
@@ -1625,6 +1644,15 @@ function tokenTitle(message: ChatMessage): string {
   border-left-color: var(--line);
   box-shadow: inset 10px 0 24px -26px rgba(30, 58, 95, 0.4);
   opacity: 1;
+}
+
+.source-panel-inner {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 372px;
+  min-width: 372px;
+  min-height: 0;
 }
 
 .source-panel-head {
@@ -1664,6 +1692,13 @@ function tokenTitle(message: ChatMessage): string {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 1.7;
+}
+
+.source-panel-round {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .close-button {
@@ -1720,7 +1755,18 @@ function tokenTitle(message: ChatMessage): string {
   }
 }
 
+@media (max-width: 1024px) {
+  .conversation-head {
+    padding-left: 84px;
+  }
+}
+
 @media (max-width: 1100px) {
+  .source-panel-inner {
+    width: 100%;
+    min-width: 0;
+  }
+
   .source-panel {
     position: fixed;
     top: var(--nav-height);

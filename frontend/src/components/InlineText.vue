@@ -17,25 +17,64 @@ const emit = defineEmits<{
   cite: [index: number]
 }>()
 
+const MAX_CITATION_RANGE = 50
+const CITATION_ITEM = '\\d{1,3}(?:\\s*[-–—~]\\s*\\d{1,3})?'
+const CITATION_CONTENT = `${CITATION_ITEM}(?:\\s*[,、，]\\s*${CITATION_ITEM})*`
+const TOKEN_PATTERN = new RegExp(
+  '(\\*\\*.+?\\*\\*|`[^`]+`|' +
+    `\\[${CITATION_CONTENT}\\]|【${CITATION_CONTENT}】` +
+    '|\\*[^*\\n]+\\*)',
+  'g',
+)
+
 const known = computed(() => new Set(props.knownIndices))
 const tokens = computed<InlineToken[]>(() => tokenize(props.text))
 
+function parseCitationIndices(raw: string): number[] | null {
+  const content = raw.slice(1, -1)
+  const indices: number[] = []
+  for (const part of content.split(/[,、，]/)) {
+    const item = part.trim()
+    const range = /^(\d{1,3})\s*[-–—~]\s*(\d{1,3})$/.exec(item)
+    if (range) {
+      const start = Number(range[1])
+      const end = Number(range[2])
+      // 与后端一致：倒序或跨度异常的范围不展开，按普通文本保留。
+      if (start > end || end - start > MAX_CITATION_RANGE) {
+        return null
+      }
+      for (let index = start; index <= end; index += 1) {
+        indices.push(index)
+      }
+      continue
+    }
+    if (!/^\d{1,3}$/.test(item)) {
+      return null
+    }
+    indices.push(Number(item))
+  }
+  return indices.length ? indices : null
+}
+
 function tokenize(text: string): InlineToken[] {
   const result: InlineToken[] = []
-  const pattern = /(\*\*(.+?)\*\*|`[^`]+`|\[\d{1,3}\]|\*[^*\n]+\*)/g
   let lastIndex = 0
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(TOKEN_PATTERN)) {
     const start = match.index ?? 0
     if (start > lastIndex) {
       result.push({ kind: 'text', text: text.slice(lastIndex, start) })
     }
     const raw = match[0]
-    if (/^\[\d{1,3}\]$/.test(raw)) {
-      result.push({
-        kind: 'citation',
-        text: raw,
-        index: Number(raw.slice(1, -1)),
-      })
+    if (raw.startsWith('[') || raw.startsWith('【')) {
+      const indices = parseCitationIndices(raw)
+      if (indices) {
+        // 复合角标拆成逐个独立可点击的 [n]，与后端解析规则保持一致。
+        for (const index of indices) {
+          result.push({ kind: 'citation', text: `[${index}]`, index })
+        }
+      } else {
+        result.push({ kind: 'text', text: raw })
+      }
     } else if (raw.startsWith('**')) {
       result.push({ kind: 'strong', text: raw.slice(2, -2) })
     } else if (raw.startsWith('*')) {
@@ -74,7 +113,7 @@ function tokenize(text: string): InlineToken[] {
       type="button"
       class="cite-badge"
       :aria-label="`定位第 ${token.index} 条原文证据`"
-      @click="emit('cite', token.index)"
+      @click.stop="emit('cite', token.index)"
     >
       {{ token.text }}
     </button>

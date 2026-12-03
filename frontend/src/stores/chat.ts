@@ -242,6 +242,26 @@ export const useChatStore = defineStore('chat', () => {
     await runStream(normalized, false, assistant)
   }
 
+  async function retryAssistant(message: ChatMessage): Promise<void> {
+    if (streaming.value || message.role !== 'assistant') {
+      return
+    }
+    const index = messages.value.findIndex((item) => item.localId === message.localId)
+    if (index < 0) {
+      return
+    }
+    const question = [...messages.value.slice(0, index)]
+      .reverse()
+      .find((item) => item.role === 'user')?.content
+    if (!question) {
+      return
+    }
+    // 原位复用该条助手消息，避免追加重复的用户提问气泡。
+    const target = messages.value[index]
+    resetAssistantMessage(target)
+    await runStream(question, false, target)
+  }
+
   async function answerClarification(message: ChatMessage, option: string): Promise<void> {
     if (streaming.value || !message.clarification) {
       return
@@ -480,10 +500,11 @@ export const useChatStore = defineStore('chat', () => {
       })
       const clarification = parseClarification(readTraceValue(record.trace, 'clarification'))
       const trace = record.trace
+      const warnings = parseWarnings(trace.warnings)
       result.push({
         localId: nextId('assistant'),
         role: 'assistant',
-        content: record.answer,
+        content: stripLegacyWarningSuffix(record.answer, warnings),
         mode: record.mode,
         recordId: record.id,
         sessionId: currentSessionId.value ?? undefined,
@@ -498,7 +519,7 @@ export const useChatStore = defineStore('chat', () => {
         latencyMs: record.latency_ms,
         promptTokens: record.prompt_tokens,
         completionTokens: record.completion_tokens,
-        warnings: parseWarnings(trace.warnings),
+        warnings,
         status: 'complete',
         feedback: record.user_feedback ?? null,
         fallbackReason: traceHasFallback(trace) ? traceFallbackReason(trace) : null,
@@ -532,6 +553,7 @@ export const useChatStore = defineStore('chat', () => {
     openSession,
     removeSession,
     send,
+    retryAssistant,
     answerClarification,
     stop,
     submitFeedback,
@@ -563,6 +585,37 @@ function parseClarification(value: unknown): Clarification | null {
     question: record.question,
     options,
   }
+}
+
+function resetAssistantMessage(message: ChatMessage): void {
+  message.content = ''
+  message.citations = []
+  message.traceSteps = []
+  message.clarification = null
+  message.clarificationOrigin = undefined
+  message.clarificationSlot = undefined
+  message.hasVersionConflict = false
+  message.isAbstained = false
+  message.degraded = false
+  message.latencyMs = null
+  message.promptTokens = null
+  message.completionTokens = null
+  message.warnings = []
+  message.status = 'streaming'
+  message.error = undefined
+  message.feedback = null
+  message.fallbackReason = null
+  message.recordId = undefined
+}
+
+const LEGACY_WARNING_SUFFIX = /\r?\n\r?\n> 引用校验提示：\r?\n- [\s\S]*$/
+
+function stripLegacyWarningSuffix(answer: string, warnings: string[]): string {
+  if (!warnings.length) {
+    return answer
+  }
+  // 旧版本把 warnings 拼进正文末尾，历史会话展示前剥离，避免与提示卡片重复。
+  return answer.replace(LEGACY_WARNING_SUFFIX, '')
 }
 
 function parseWarnings(value: unknown): string[] {
