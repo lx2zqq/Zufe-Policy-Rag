@@ -4,6 +4,13 @@ import type { PageQuery, PaginatedResponse } from './types'
 export type NoticeType = 'notice' | 'guide' | 'calendar'
 export type NoticeSourcePortal = 'xsgl' | 'jwc'
 
+export interface NoticeAttachment {
+  name: string
+  url: string
+}
+
+export type NoticeAttachmentLink = string | NoticeAttachment
+
 export interface NoticeListItem {
   id: number
   title: string
@@ -13,12 +20,13 @@ export interface NoticeListItem {
   publish_date: string | null
   fetched_at: string
   content: string | null
-  attachment_links: string[]
+  attachment_links: NoticeAttachmentLink[]
   is_expired: boolean
 }
 
 export interface NoticeListQuery extends PageQuery {
   notice_type?: NoticeType
+  exclude_calendar?: boolean
   only_active?: boolean
   source_portal?: NoticeSourcePortal
   keyword?: string

@@ -48,7 +48,7 @@ from app.schemas.admin import (
     ProcessChecklistCreate,
     ProcessChecklistUpdate,
 )
-from app.schemas.notices import NoticeListItem, ProcessChecklistItem
+from app.schemas.notices import NoticeAttachment, NoticeListItem, ProcessChecklistItem
 from app.schemas.policies import PolicyListItem, PolicyRelationLink
 from app.services.admin.notice_refresh import NoticeRefreshService
 from app.services.admin.policy_admin import (
@@ -510,6 +510,12 @@ async def patch_notice(
         if field_name in {"title", "notice_type", "attachment_links", "is_expired"}:
             if value is None:
                 raise AppError(422, "INVALID_NOTICE_FIELD", f"{field_name} 不能置空")
+        if field_name == "attachment_links":
+            # JSON 列只接受原生 dict/list，不能直接写入 Pydantic 模型对象。
+            value = [
+                link.model_dump() if isinstance(link, NoticeAttachment) else link
+                for link in value
+            ]
         if field_name == "content" and value != notice.content:
             notice.embedding = None
             embedding_cleared = True

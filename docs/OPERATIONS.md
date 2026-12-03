@@ -230,7 +230,7 @@ python .\scripts\crawl_policies.py --smoke
 python .\scripts\crawl_notices.py --smoke
 ```
 
-生成 `data/manifests/notices_manifest.json`，每条记录包含 `publish_date` 与精确的 `fetched_at`。图片型正文会保留正文图片链接到 `attachment_links` 并标记待核对。
+生成 `data/manifests/notices_manifest.json`，每条记录包含 `publish_date` 与精确的 `fetched_at`。图片型正文会保留图片链接到 `attachment_links` 并标记待核对；配置 `DEEPSEEK_API_KEY` 后，采集与入库阶段都会尝试多模态转写为正文，失败则降级保留标题。
 
 全量采集可执行：
 
@@ -323,7 +323,19 @@ python -m app.cli embed --batch-size 16
 - 真实 smoke 基线实测：政策切片 402 条、通知 14 条，共 416 条写入成功，26 次 Embedding 请求，消耗 50,504 Token，耗时约 6.9 秒。
 - 通知正文为空时使用“标题 + 附件链接”兜底；仍无内容则跳过并报告。
 
-### 6.2 启动后端与索引
+### 6.2 图片通知/校历多模态补解析
+
+`.env` 同时配置 `DEEPSEEK_API_KEY` 与 `ZHIPU_API_KEY` 后执行：
+
+```powershell
+python -m app.cli parse-image-notices --limit 50
+```
+
+- 默认只处理正文为空、仅剩标题或校历短正文的图片通知；`--force` 可重新转写全部含图片通知。
+- 图片会下载并转为 base64 data URI 后交给 DeepSeek Vision，避免校园网图片无法被公网直接拉取。
+- 转写成功后立即重算该批通知的 Embedding；单条失败只记录日志，不阻塞其余记录。
+
+### 6.3 启动后端与索引
 
 ```powershell
 uvicorn app.main:app --reload --port 8000

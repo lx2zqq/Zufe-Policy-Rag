@@ -26,7 +26,7 @@
 | 中文稀疏检索 | FastAPI 内存级 `jieba` + `rank-bm25` | 适配 2000–3000 片段规模，支持校内专词词典与毫秒级重建 |
 | 前端框架 | Vue 3 + TypeScript + Vite + Pinia + Vue Router + Element Plus | 学生端与管理端 SPA，严格类型检查 |
 | 容器部署 | Docker Compose | 一键编排 PostgreSQL/pgvector、Backend、Frontend |
-| 对话模型 | DeepSeek Chat API | 查询理解、Agent 规划、基于证据生成与重排降级 |
+| 对话模型 | DeepSeek Chat API（默认 `deepseek-flash`，支持 Vision） | 查询理解、Agent 规划、基于证据生成、重排降级与校历/图片通知转写 |
 | 向量模型 | 智谱 Embedding API（默认 1024 维，可配置） | 政策条款与时效通知向量化 |
 | 重排模型 | `bge-reranker-v2-m3`（中文 Cross-encoder API） | 精排候选片段；不可用时自动降级为 DeepSeek 列表式重排 |
 
@@ -114,7 +114,7 @@ zufe-policy-rag/
 | `policy_documents` | `id`, `title`, `doc_number` (文号), `source_portal` (`open`/`xsgl`/`jwc`), `category`, `source_url`, `attachment_url`, `issue_date`, `effective_date`, `status` (`effective`/`repealed`/`pending_review`), `applicable_grades` (`JSONB`, 如 `["all"]` 或 `["2023","2024"]`), `applicable_student_types` (`JSONB`), `raw_text`, `content_hash`, `created_at`, `updated_at` | `INDEX(status)`, `INDEX(doc_number)`, `UNIQUE(content_hash)` |
 | `policy_relations` | `id`, `new_doc_id` (FK), `old_doc_id` (FK), `relation_type` (`repeals`/`amends`/`supersedes`), `evidence_clause` (废止条款原文), `created_at` | `UNIQUE(new_doc_id, old_doc_id, relation_type)` |
 | `policy_chunks` | `id`, `document_id` (FK), `clause_number`, `section_title`, `content`, `token_count`, `chunk_index`, `embedding` (`VECTOR(1024)`), `metadata_json` (`JSONB`), `created_at` | `INDEX(document_id)`, HNSW 向量索引 (`vector_cosine_ops`) |
-| `notice_snapshots` | `id`, `title`, `source_portal` (`xsgl`/`jwc`), `notice_type` (`notice`/`guide`/`calendar`), `source_url`, `publish_date`, `fetched_at`, `content`, `attachment_links` (`JSONB`), `is_expired` (`BOOLEAN`), `embedding` (`VECTOR(1024)`) | `INDEX(notice_type, is_expired)`, HNSW 向量索引 |
+| `notice_snapshots` | `id`, `title`, `source_portal` (`xsgl`/`jwc`), `notice_type` (`notice`/`guide`/`calendar`), `source_url`, `publish_date`, `fetched_at`, `content`, `attachment_links` (`JSONB`，兼容旧 `["url"]` 与新 `[{"name","url"}]`), `is_expired` (`BOOLEAN`), `embedding` (`VECTOR(1024)`) | `INDEX(notice_type, is_expired)`, HNSW 向量索引 |
 | `process_checklists` | `id`, `process_name` (如 `缓考申请`/`勤工助学申请`), `category`, `steps_json` (`JSONB`: 步骤/材料/地点/时限/依据条款), `source_doc_ids` (`JSONB`), `source_notice_ids` (`JSONB`), `updated_at` | `UNIQUE(process_name)`（支持流程查询工具及降级模式） |
 | `qa_sessions` | `id`, `user_id` (FK, 可空), `title`, `created_at`, `updated_at` | `INDEX(user_id, updated_at)` |
 | `qa_records` | `id`, `session_id` (FK), `question`, `answer`, `mode` (`G0`/`G1`/`G2`/`G3`), `slots_json` (`JSONB`), `citations_json` (`JSONB`), `trace_json` (`JSONB`), `has_version_conflict` (`BOOLEAN`), `is_abstained` (`BOOLEAN`), `latency_ms`, `prompt_tokens`, `completion_tokens`, `created_at` | `INDEX(session_id, created_at)`, `INDEX(mode)` |
@@ -194,7 +194,7 @@ zufe-policy-rag/
 | `GET` | `/policies` | 分页浏览/搜索政策文档（支持按分类、效力状态、来源过滤） |
 | `GET` | `/policies/{doc_id}` | 查看单份政策详情、条款列表与版本关系链 |
 | `GET` | `/policies/compare` | 对比两份政策版本（`old_doc_id`, `new_doc_id`），返回条款差异 |
-| `GET` | `/notices` | 查询时效通知、办事指南与校历快照列表 |
+| `GET` | `/notices` | 查询时效通知、办事指南与校历快照列表；`exclude_calendar=true` 可排除右侧常驻校历 |
 | `GET` | `/processes` | 查询办事流程结构化清单 |
 
 ### 8.3 管理端业务接口（13 个，需 `role == 'admin'`）

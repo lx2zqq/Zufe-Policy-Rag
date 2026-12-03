@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import logging
 import re
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urljoin
+from urllib.parse import unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -29,8 +30,15 @@ from _crawl_common import (
     save_raw_file,
     setup_script_logging,
 )
+from app.core.config import settings
+from app.services.ingestion.image_notices import (
+    image_bytes_to_data_uri,
+    is_dynamic_attachment_url,
+    is_image_attachment,
+)
 from app.services.ingestion.ingestor import is_notice_expired
 from app.services.ingestion.parser import _decode_text, parse_document
+from app.services.llm.deepseek import DeepSeekClient
 
 MANIFEST_PATH = PROJECT_ROOT / "data" / "manifests" / "notices_manifest.json"
 RAW_ROOT = PROJECT_ROOT / "data" / "raw" / "notices"
@@ -294,7 +302,30 @@ def _extract_publish_date(html: bytes) -> str | None:
     return None
 
 
-def _extract_attachment_urls(html: bytes, base_url: str) -> list[str]:
+def _clean_attachment_name(value: Any) -> str:
+    return " ".join(str(value or "").replace("　", " ").split()).strip()
+
+
+def _fallback_attachment_name(url: str) -> str:
+    """URL 无可见文本时，仅从有意义的静态文件名兜底。"""
+
+    if is_dynamic_attachment_url(url):
+        return ""
+    name = unquote(Path(urlparse(url).path).name)
+    if not name or name.lower().endswith((".jsp", ".do", ".action")):
+        return ""
+    return _clean_attachment_name(name)
+
+
+def _extract_attachment_urls(
+    html: bytes,
+    base_url: str,
+    *,
+    notice_type: str = "notice",
+    title: str = "",
+) -> list[dict[str, str]]:
+    """提取附件 URL，并优先使用可见文本或 title 作为真实文件名。"""
+
     soup = BeautifulSoup(html, "lxml")
     container = None
     for selector in ("#vsb_content", ".v_news_content", "article", ".article", "#content"):
@@ -303,25 +334,112 @@ def _extract_attachment_urls(html: bytes, base_url: str) -> list[str]:
             break
     scope = container or soup
 
-    urls: list[str] = []
+    urls: list[dict[str, str]] = []
+    seen: set[str] = set()
+    image_index = 0
 
-    def add(url: str, suffixes: set[str], *, allow_dynamic: bool = False) -> None:
+    def add(
+        url: str,
+        suffixes: set[str],
+        *,
+        allow_dynamic: bool = False,
+        name: str = "",
+        is_image: bool = False,
+    ) -> None:
+        nonlocal image_index
         absolute = urljoin(base_url, url.strip())
-        if not is_allowed_url(absolute) or absolute in urls:
+        if not is_allowed_url(absolute) or absolute in seen:
             return
         suffix = Path(absolute.split("?", 1)[0]).suffix.lower()
         lowered = unquote(absolute).lower()
         is_dynamic = allow_dynamic and any(
             marker in lowered for marker in DYNAMIC_ATTACHMENT_MARKERS
         )
-        if suffix in suffixes or is_dynamic:
-            urls.append(absolute)
+        if suffix not in suffixes and not is_dynamic:
+            return
+        seen.add(absolute)
+        if is_image:
+            image_index += 1
+            base_name = "校历原图" if notice_type == "calendar" else "通知原图"
+            resolved_name = base_name if image_index == 1 else f"{base_name} {image_index}"
+        else:
+            resolved_name = _clean_attachment_name(name) or _fallback_attachment_name(
+                absolute
+            )
+        urls.append({"name": resolved_name, "url": absolute})
 
     for anchor in scope.find_all("a", href=True):
-        add(str(anchor["href"]), ATTACHMENT_SUFFIXES, allow_dynamic=True)
+        visible = _clean_attachment_name(anchor.get_text(" ", strip=True))
+        attr_title = _clean_attachment_name(anchor.get("title"))
+        add(
+            str(anchor["href"]),
+            ATTACHMENT_SUFFIXES,
+            allow_dynamic=True,
+            name=visible or attr_title,
+        )
     for image in scope.find_all("img", src=True):
-        add(str(image["src"]), IMAGE_SUFFIXES)
+        alt_text = _clean_attachment_name(image.get("alt"))
+        add(
+            str(image["src"]),
+            IMAGE_SUFFIXES,
+            name=alt_text,
+            is_image=True,
+        )
     return urls
+
+
+def _image_urls(attachment_links: list[dict[str, str]]) -> list[str]:
+    return [
+        str(link["url"])
+        for link in attachment_links
+        if is_image_attachment(link) and link.get("url")
+    ]
+
+
+async def _extract_image_text_async(title: str, data_uri: str) -> str:
+    client = DeepSeekClient()
+    try:
+        return await client.extract_image_text(data_uri, title=title)
+    finally:
+        await client.aclose()
+
+
+def _apply_image_transcription(
+    candidate: NoticeCandidate,
+    item: dict[str, Any],
+    image_urls: list[str],
+    fetcher: PoliteFetcher | None,
+    logger: logging.Logger,
+) -> None:
+    """图片正文多模态转写；任何失败都降级为标题并记录复核原因。"""
+
+    reasons = item["review_reasons"]
+    if not settings.deepseek_api_key:
+        reasons.append("未配置 DEEPSEEK_API_KEY，保留标题，需人工核对图片内容")
+        return
+    if fetcher is None or not image_urls:
+        reasons.append("未找到可读取的图片附件，保留标题")
+        return
+
+    try:
+        result = fetcher.fetch(image_urls[0])
+        data_uri = image_bytes_to_data_uri(
+            result.content,
+            content_type=result.content_type,
+            source_url=image_urls[0],
+        )
+        text = asyncio.run(_extract_image_text_async(candidate.title, data_uri))
+    except Exception as exc:  # 单条图片解析失败不得阻塞整批抓取
+        logger.warning("图片多模态解析失败 %s：%s", candidate.title, exc)
+        reasons.append(f"图片多模态解析失败：{exc}")
+        return
+
+    if not text.strip():
+        reasons.append("图片多模态解析返回空内容，保留标题")
+        return
+    item["content"] = text.strip()
+    reasons.append("正文由图片多模态转写，请核对关键日期与安排")
+    logger.info("图片多模态解析成功：%s", candidate.title)
 
 
 def _build_notice_item(
@@ -329,27 +447,38 @@ def _build_notice_item(
     result: Any,
     parsed: Any,
     raw_relative: Path | None,
+    *,
+    fetcher: PoliteFetcher | None = None,
+    logger: logging.Logger | None = None,
 ) -> dict[str, Any]:
     content = parsed.text if parsed.ok else None
     publish_date = _extract_publish_date(result.content) or candidate.listing_date
-    attachment_links = _extract_attachment_urls(result.content, result.final_url)
+    attachment_links = _extract_attachment_urls(
+        result.content,
+        result.final_url,
+        notice_type=candidate.notice_type,
+        title=candidate.title,
+    )
+    image_urls = _image_urls(attachment_links)
     reasons: list[str] = []
     if result.status_code != 200:
         reasons.append(f"HTTP 状态码异常：{result.status_code}")
-    image_only = (
-        not parsed.ok
-        and "清洗后为空" in (parsed.parse_error or "")
-        and bool(attachment_links)
+    stripped_content = (content or "").strip()
+    image_only = bool(image_urls) and (
+        not stripped_content
+        or "清洗后为空" in (parsed.parse_error or "")
+        or (candidate.notice_type == "calendar" and len(stripped_content) < 200)
     )
     if image_only:
-        content = candidate.title
-        reasons.append("正文以图片或附件形式发布，请核对附件内容")
+        # 正文完全为空时用标题兜底；校历短正文则保留原文作为转写失败的回退。
+        content = stripped_content or candidate.title
+        reasons.append("正文以图片形式发布，正在尝试多模态转写")
     elif parsed.parse_error:
         reasons.append(parsed.parse_error)
     if not content:
         reasons.append("未提取到通知正文")
 
-    return {
+    item: dict[str, Any] = {
         "id": hashlib.sha1(candidate.url.encode("utf-8")).hexdigest()[:16],
         "title": candidate.title,
         "source_portal": candidate.portal,
@@ -360,12 +489,7 @@ def _build_notice_item(
         "fetched_at": result.fetched_at.isoformat(timespec="seconds"),
         "content": content,
         "attachment_links": attachment_links,
-        "is_expired": is_notice_expired(
-            candidate.notice_type,
-            title=candidate.title,
-            content=content,
-            publish_date=publish_date,
-        ),
+        "is_expired": False,
         "discovered_from": candidate.discovered_from,
         "http_status": result.status_code,
         "content_type": result.content_type,
@@ -375,6 +499,23 @@ def _build_notice_item(
         "review_required": bool(reasons),
         "review_reasons": reasons,
     }
+    if image_only:
+        _apply_image_transcription(
+            candidate,
+            item,
+            image_urls,
+            fetcher,
+            logger or logging.getLogger(__name__),
+        )
+
+    item["is_expired"] = is_notice_expired(
+        candidate.notice_type,
+        title=candidate.title,
+        content=item["content"],
+        publish_date=publish_date,
+    )
+    item["review_required"] = bool(item["review_reasons"])
+    return item
 
 
 def _already_downloaded(existing: dict[str, Any] | None) -> bool:
@@ -451,7 +592,14 @@ def run(mode: str) -> int:
                     content_type=result.content_type,
                     source_url=candidate.url,
                 )
-                item = _build_notice_item(candidate, result, parsed, None)
+                item = _build_notice_item(
+                    candidate,
+                    result,
+                    parsed,
+                    None,
+                    fetcher=fetcher,
+                    logger=logger,
+                )
                 store.upsert(item)
                 store.save(mode=mode)
                 continue
@@ -470,7 +618,14 @@ def run(mode: str) -> int:
                 content_type=result.content_type,
                 source_url=candidate.url,
             )
-            item = _build_notice_item(candidate, result, parsed, relative_path)
+            item = _build_notice_item(
+                candidate,
+                result,
+                parsed,
+                relative_path,
+                fetcher=fetcher,
+                logger=logger,
+            )
             store.upsert(item)
             store.save(mode=mode)
     finally:

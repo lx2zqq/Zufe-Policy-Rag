@@ -13,9 +13,14 @@ from urllib.parse import urlparse
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
 from app.services.ingestion.chunker import chunk_document
+from app.services.ingestion.image_notices import (
+    image_attachment_urls,
+    transcribe_image_links,
+)
 from app.services.ingestion.manifest_io import read_manifest
 from app.services.ingestion.metadata_extractor import (
     extract_metadata,
@@ -34,6 +39,7 @@ from app.services.ingestion.types import (
     IngestionStats,
     ParsedDocument,
 )
+from app.services.llm.deepseek import DeepSeekClient
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +131,31 @@ def _list_of_text(value: Any) -> list[str]:
     if isinstance(value, str) and value.strip():
         return [value.strip()]
     return []
+
+
+def _attachment_links(value: Any) -> list[Any]:
+    """兼容旧 list[str] 与新 [{name, url}]，保留原格式以便渐进迁移。"""
+
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    links: list[Any] = []
+    seen: set[str] = set()
+    for entry in value:
+        if isinstance(entry, dict):
+            url = _text(entry.get("url"))
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            links.append({"name": _text(entry.get("name")) or "", "url": url})
+            continue
+        url = _text(entry)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        links.append(url)
+    return links
 
 
 def _portal_from_url(source_url: str | None) -> str | None:
@@ -528,6 +559,32 @@ async def _upsert_policy_item(
     stats.policies_updated += 1
 
 
+async def _transcribe_image_notice(
+    title: str,
+    attachment_links: list[Any],
+    project_root: Path,
+) -> str | None:
+    """入库阶段补解析纯图片通知；失败时保持原文并记录日志。"""
+
+    if not settings.deepseek_api_key:
+        return None
+    client = DeepSeekClient()
+    try:
+        text, _source = await transcribe_image_links(
+            title,
+            attachment_links,
+            client=client,
+            base_dir=project_root,
+        )
+        logger.info("入库阶段图片多模态解析成功：%s", title)
+        return text
+    except Exception as exc:  # 图片解析失败不得阻塞整批入库
+        logger.warning("入库阶段图片多模态解析失败 %s：%s", title, exc)
+        return None
+    finally:
+        await client.aclose()
+
+
 async def _upsert_notice_item(
     session: AsyncSession,
     item: dict[str, Any],
@@ -553,7 +610,19 @@ async def _upsert_notice_item(
     if not content and file_path:
         parsed = parse_file(file_path, source_url=source_url)
         content = parsed.text if parsed.ok else None
-    attachment_links = _list_of_text(item.get("attachment_links"))
+    attachment_links = _attachment_links(item.get("attachment_links"))
+    stripped_content = (content or "").strip()
+    image_content_missing = (
+        not stripped_content
+        or stripped_content == title
+        or (notice_type == "calendar" and len(stripped_content) < 120)
+    )
+    if image_content_missing and image_attachment_urls(attachment_links):
+        content = await _transcribe_image_notice(
+            title,
+            attachment_links,
+            project_root,
+        ) or content
     fetched_at = _parse_datetime_value(item.get("fetched_at"))
     if fetched_at is None:
         fetched_at = datetime.now(UTC)

@@ -11,9 +11,9 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { listNotices } from '@/api/notices'
 import PaginationBar from '@/components/common/PaginationBar.vue'
-import PillTabs from '@/components/common/PillTabs.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import type {
+  NoticeAttachmentLink,
   NoticeListItem,
   NoticeSourcePortal,
   NoticeType,
@@ -28,17 +28,13 @@ import {
   truncate,
 } from '@/utils/display'
 
-interface TypeOption {
-  value: NoticeType | ''
-  label: string
+interface ResolvedAttachment {
+  name: string
+  url: string
 }
 
-const typeOptions: TypeOption[] = [
-  { value: '', label: '全部' },
-  { value: 'notice', label: '通知' },
-  { value: 'guide', label: '指南' },
-  { value: 'calendar', label: '校历' },
-]
+const DYNAMIC_ATTACHMENT_RE = /download\.jsp|downloadattachurl|wbfileid/i
+const IMAGE_EXTENSION_RE = /\.(?:jpe?g|png|gif|webp|bmp)$/i
 
 const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = [
   { value: '', label: '全部来源' },
@@ -47,12 +43,10 @@ const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = 
 ]
 
 const filters = reactive<{
-  type: NoticeType | ''
   source: NoticeSourcePortal | ''
   onlyActive: boolean
   keyword: string
 }>({
-  type: '',
   source: '',
   onlyActive: true,
   keyword: '',
@@ -150,7 +144,7 @@ function askAboutNotice(notice: NoticeListItem): void {
   void router.push({
     path: '/chat',
     query: {
-      draft: `请说明《${notice.title}》的主要安排、适用对象和办理要求。`,
+      draft: `关于《${notice.title}》，`,
     },
   })
 }
@@ -163,7 +157,7 @@ async function loadNotices(): Promise<void> {
     const response = await listNotices({
       page: result.value.page,
       page_size: result.value.page_size,
-      notice_type: filters.type || undefined,
+      exclude_calendar: true,
       source_portal: filters.source || undefined,
       only_active: filters.onlyActive,
       keyword: filters.keyword.trim() || undefined,
@@ -202,16 +196,6 @@ async function loadCalendar(): Promise<void> {
   }
 }
 
-function setType(type: NoticeType | ''): void {
-  filters.type = type
-  result.value.page = 1
-  void loadNotices()
-}
-
-function setTypeFromTab(value: string): void {
-  setType(value as NoticeType | '')
-}
-
 function applyFilters(): void {
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
@@ -226,7 +210,6 @@ function resetFilters(): void {
     window.clearTimeout(searchTimer)
     searchTimer = undefined
   }
-  filters.type = ''
   filters.source = ''
   filters.onlyActive = true
   filters.keyword = ''
@@ -267,19 +250,62 @@ function contentText(notice: NoticeListItem): string {
   return isExpanded(notice.id) ? content : truncate(content, 240)
 }
 
-function attachmentName(url: string): string {
+function rawAttachment(link: NoticeAttachmentLink): ResolvedAttachment {
+  if (typeof link === 'string') {
+    return { name: '', url: link }
+  }
+  return { name: link.name?.trim() ?? '', url: link.url }
+}
+
+function isImageAttachment(url: string): boolean {
   try {
-    const path = decodeURIComponent(new URL(url).pathname)
-    return path.split('/').filter(Boolean).pop() || url
+    const parsed = new URL(url)
+    return IMAGE_EXTENSION_RE.test(decodeURIComponent(parsed.pathname))
   } catch {
-    return url
+    return IMAGE_EXTENSION_RE.test(url.split('?')[0] ?? url)
   }
 }
 
-function safeAttachmentLinks(notice: NoticeListItem): string[] {
-  return notice.attachment_links
-    .map((link) => safeExternalUrl(link))
-    .filter((link): link is string => link !== null)
+function attachmentName(
+  notice: NoticeListItem,
+  link: ResolvedAttachment,
+  index: number,
+): string {
+  if (link.name) {
+    return link.name
+  }
+  const fallback = `附件 ${index + 1}`
+  if (DYNAMIC_ATTACHMENT_RE.test(link.url)) {
+    return fallback
+  }
+  try {
+    const path = decodeURIComponent(new URL(link.url).pathname)
+    const basename = path.split('/').filter(Boolean).pop() ?? ''
+    if (!basename || basename.toLowerCase().endsWith('.jsp')) {
+      return fallback
+    }
+    if (isImageAttachment(link.url) && notice.notice_type === 'calendar') {
+      return '校历原图'
+    }
+    return basename
+  } catch {
+    return fallback
+  }
+}
+
+function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
+  const seen = new Set<string>()
+  const items: ResolvedAttachment[] = []
+  for (const link of notice.attachment_links) {
+    const resolved = rawAttachment(link)
+    const safeUrl = safeExternalUrl(resolved.url)
+    if (!safeUrl || seen.has(safeUrl)) {
+      continue
+    }
+    seen.add(safeUrl)
+    items.push({ name: resolved.name, url: safeUrl })
+  }
+  return items
 }
 
 function typeClass(type: NoticeType): string {
@@ -290,17 +316,10 @@ function typeClass(type: NoticeType): string {
 <template>
   <section class="page-shell notice-page">
     <div class="filter-bar">
-      <PillTabs
-        :model-value="filters.type"
-        :options="typeOptions"
-        aria-label="通知类型"
-        @change="setTypeFromTab"
-      />
-
       <SearchInput
         v-model="filters.keyword"
         width="290px"
-        placeholder="搜索通知"
+        placeholder="搜索通知与指南"
         @input="scheduleSearch"
         @search="applyFilters"
         @clear="clearSearch"
@@ -334,7 +353,7 @@ function typeClass(type: NoticeType): string {
     <div class="notice-layout">
       <section class="notice-panel surface">
         <div class="list-head">
-          <span>通知</span>
+          <span>通知与指南</span>
           <span>{{ result.page }} / {{ result.pages || 1 }}</span>
         </div>
 
@@ -440,14 +459,14 @@ function typeClass(type: NoticeType): string {
                 {{ isExpanded(notice.id) ? '收起' : '展开' }}
               </button>
 
-              <div v-if="safeAttachmentLinks(notice).length" class="attachment-list">
+              <div v-if="safeAttachments(notice).length" class="attachment-list">
                 <a
-                  v-for="link in safeAttachmentLinks(notice)"
-                  :key="link"
+                  v-for="(link, index) in safeAttachments(notice)"
+                  :key="link.url"
                   class="attachment-chip"
-                  :href="link"
-                  :title="attachmentName(link)"
-                  :aria-label="`附件：${attachmentName(link)}`"
+                  :href="link.url"
+                  :title="attachmentName(notice, link, index)"
+                  :aria-label="`附件：${attachmentName(notice, link, index)}`"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -460,7 +479,7 @@ function typeClass(type: NoticeType): string {
                       stroke-width="1.2"
                     />
                   </svg>
-                  <span class="attachment-name">{{ attachmentName(link) }}</span>
+                  <span class="attachment-name">{{ attachmentName(notice, link, index) }}</span>
                 </a>
               </div>
             </div>
@@ -537,28 +556,44 @@ function typeClass(type: NoticeType): string {
             >
               针对此校历提问
             </button>
-            <div v-if="safeAttachmentLinks(notice).length" class="calendar-attachments">
-              <a
-                v-for="link in safeAttachmentLinks(notice)"
-                :key="link"
-                class="attachment-chip is-mini"
-                :href="link"
-                :title="attachmentName(link)"
-                :aria-label="`附件：${attachmentName(link)}`"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <svg viewBox="0 0 20 20" aria-hidden="true">
-                  <path
-                    d="M14.3 8.6 8.8 14.1a3.1 3.1 0 0 1-4.4-4.4l6-6a2.2 2.2 0 0 1 3.1 3.1L7.6 12.7a1.2 1.2 0 0 1-1.7-1.7l5.4-5.4"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-linecap="round"
-                    stroke-width="1.2"
+            <div v-if="safeAttachments(notice).length" class="calendar-attachments">
+              <template v-for="(link, index) in safeAttachments(notice)" :key="link.url">
+                <a
+                  v-if="isImageAttachment(link.url)"
+                  class="calendar-thumb"
+                  :href="link.url"
+                  :title="attachmentName(notice, link, index)"
+                  :aria-label="`查看大图：${attachmentName(notice, link, index)}`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <img
+                    :src="link.url"
+                    :alt="attachmentName(notice, link, index)"
+                    loading="lazy"
                   />
-                </svg>
-                <span class="attachment-name">{{ attachmentName(link) }}</span>
-              </a>
+                </a>
+                <a
+                  v-else
+                  class="attachment-chip is-mini"
+                  :href="link.url"
+                  :title="attachmentName(notice, link, index)"
+                  :aria-label="`附件：${attachmentName(notice, link, index)}`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path
+                      d="M14.3 8.6 8.8 14.1a3.1 3.1 0 0 1-4.4-4.4l6-6a2.2 2.2 0 0 1 3.1 3.1L7.6 12.7a1.2 1.2 0 0 1-1.7-1.7l5.4-5.4"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-width="1.2"
+                    />
+                  </svg>
+                  <span class="attachment-name">{{ attachmentName(notice, link, index) }}</span>
+                </a>
+              </template>
             </div>
           </article>
         </div>
@@ -1131,6 +1166,31 @@ function typeClass(type: NoticeType): string {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+
+.calendar-thumb {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  background: #f4f2ec;
+  border: 1px solid rgba(180, 83, 9, 0.14);
+  border-radius: 10px;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+.calendar-thumb:hover {
+  border-color: rgba(180, 83, 9, 0.34);
+  box-shadow: 0 8px 22px -16px rgba(180, 83, 9, 0.55);
+}
+
+.calendar-thumb img {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  object-fit: cover;
+  object-position: top center;
 }
 
 .attachment-chip.is-mini {

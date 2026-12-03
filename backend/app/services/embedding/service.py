@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -196,6 +197,64 @@ async def embed_document_chunks(
     return stats
 
 
+async def embed_notice_snapshots(
+    session: AsyncSession,
+    *,
+    client: ZhipuEmbeddingClient,
+    notice_ids: Sequence[int] | None = None,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+) -> EmbeddingStats:
+    """仅重算指定通知快照的向量，供图片通知补解析后立即使用。"""
+
+    if batch_size < 1:
+        raise ValueError("batch_size 必须大于 0")
+    if not client.is_configured:
+        raise LLMError("智谱 Embedding 未配置 API Key", provider="zhipu")
+
+    started = time.perf_counter()
+    stats = EmbeddingStats()
+    statement = select(NoticeSnapshot).order_by(NoticeSnapshot.id)
+    if notice_ids is not None:
+        if not notice_ids:
+            return stats
+        statement = statement.where(NoticeSnapshot.id.in_(list(notice_ids)))
+    notices = list(await session.scalars(statement))
+    stats.notice_candidates = len(notices)
+
+    tasks: list[tuple[NoticeSnapshot, str]] = []
+    for notice in notices:
+        text = _notice_embedding_text(notice)
+        if not text:
+            stats.skipped_empty += 1
+            continue
+        tasks.append((notice, text))
+
+    for start in range(0, len(tasks), batch_size):
+        batch = tasks[start : start + batch_size]
+        try:
+            outcome = await client.embed_texts(
+                [text for _, text in batch],
+                batch_size=len(batch),
+            )
+            if len(outcome.vectors) != len(batch):
+                raise LLMError("Embedding 返回数量与批次不一致", provider="zhipu")
+            for (notice, _), vector in zip(batch, outcome.vectors, strict=True):
+                _store_embedding(session, notice, vector)
+            await session.commit()
+            stats.embedded += len(batch)
+            stats.notice_embedded += len(batch)
+            stats.prompt_tokens += outcome.metadata.prompt_tokens
+            stats.request_count += outcome.request_count
+        except Exception as exc:
+            await session.rollback()
+            stats.failed += len(batch)
+            if len(stats.errors) < 5:
+                stats.errors.append(f"通知向量第 {start // batch_size + 1} 批失败：{exc}")
+
+    stats.elapsed_seconds = time.perf_counter() - started
+    return stats
+
+
 def _store_embedding(session: AsyncSession, record: Any, vector: list[float]) -> None:
     """SQLite 离线测试使用 Text 变体，写入 JSON 字符串；生产环境写入向量列表。"""
 
@@ -213,7 +272,17 @@ def _notice_embedding_text(notice: NoticeSnapshot) -> str:
         return content
 
     parts = [notice.title.strip()]
-    attachment_links = [link for link in (notice.attachment_links or []) if link]
-    if attachment_links:
-        parts.append("附件：" + " ".join(attachment_links))
+    attachment_labels: list[str] = []
+    for link in notice.attachment_links or []:
+        if isinstance(link, str):
+            attachment_labels.append(link)
+        elif isinstance(link, dict):
+            url = str(link.get("url") or "").strip()
+            name = str(link.get("name") or "").strip()
+            if name:
+                attachment_labels.append(name)
+            elif url:
+                attachment_labels.append(url)
+    if attachment_labels:
+        parts.append("附件：" + " ".join(attachment_labels))
     return "\n".join(part for part in parts if part)

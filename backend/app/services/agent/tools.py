@@ -385,7 +385,7 @@ async def _search_notices_and_calendar(
     evidence = bundle.notice_evidence[: args.top_k]
 
     notice_ids = [item.notice_id for item in evidence if item.notice_id is not None]
-    attachments: dict[int, list[str]] = {}
+    attachments: dict[int, list[Any]] = {}
     if notice_ids:
         notices = list(
             await context.db.scalars(
@@ -722,11 +722,26 @@ def _compact_notice_item(item: dict[str, Any]) -> dict[str, Any]:
         "source_type": item.get("source_type"),
         "clause_number": item.get("clause_number"),
         "source_url": item.get("source_url"),
-        "attachment_links": [str(link)[:500] for link in links[:5]]
-        if isinstance(links, list)
-        else [],
+        "attachment_links": _compact_attachment_links(links),
         "is_expired": item.get("is_expired"),
     }
+
+
+def _compact_attachment_links(links: Any) -> list[Any]:
+    if not isinstance(links, list):
+        return []
+    compact: list[Any] = []
+    for link in links[:5]:
+        if isinstance(link, dict):
+            compact.append(
+                {
+                    "name": _truncate_value(link.get("name")) or "",
+                    "url": str(link.get("url") or "")[:500],
+                }
+            )
+        else:
+            compact.append(str(link)[:500])
+    return compact
 
 
 def _compact_diff(diff: dict[str, Any]) -> dict[str, Any]:

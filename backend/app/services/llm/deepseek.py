@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, TypedDict
 
 import httpx
 from pydantic import BaseModel
@@ -24,6 +24,24 @@ from app.services.llm.client import (
 )
 
 logger = logging.getLogger(__name__)
+
+ChatContent = str | list[dict[str, Any]]
+
+
+class ChatMessage(TypedDict):
+    """OpenAI 兼容消息；content 支持纯文本或多模态 content blocks。"""
+
+    role: str
+    content: ChatContent
+
+
+VISION_SYSTEM_PROMPT = """你是浙江财经大学官方材料的图片转写助手。
+请把图片中的中文内容完整、准确地转写为结构化纯文本，不得编造图片中不存在的信息。
+要求：
+1. 保留原文标题、日期、周次、节假日、考试周、寒暑假等关键信息；
+2. 表格内容按“时间/事项/说明”逐行整理，不要遗漏行或合并不同事项；
+3. 若图片模糊导致无法确认，明确写“图片不清晰，无法确认”，不要猜测；
+4. 只输出转写结果，不要输出解释或 Markdown 代码块。"""
 
 
 class ChatResult(BaseModel):
@@ -76,7 +94,7 @@ class DeepSeekClient(BaseHTTPClient):
 
     async def chat(
         self,
-        messages: list[dict[str, str]],
+        messages: list[ChatMessage],
         *,
         temperature: float = 0.1,
         max_tokens: int = 1200,
@@ -114,9 +132,45 @@ class DeepSeekClient(BaseHTTPClient):
         )
         return ChatResult(content=content.strip(), metadata=metadata)
 
+    async def extract_image_text(
+        self,
+        image_url_or_data_uri: str,
+        *,
+        title: str,
+    ) -> str:
+        """调用 DeepSeek Vision 将校历/纯图片通知转写为结构化中文文本。"""
+
+        image = image_url_or_data_uri.strip()
+        if not image:
+            raise LLMError("图片地址为空，无法调用多模态解析", provider=self.provider)
+
+        messages: list[ChatMessage] = [
+            {"role": "system", "content": VISION_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"材料标题：{title}\n"
+                            "请完整转写图片内容。若为校历，必须提取学期起止日期、"
+                            "法定节假日、期中/期末考试周、寒暑假等关键日期。"
+                        ),
+                    },
+                    {"type": "image_url", "image_url": {"url": image}},
+                ],
+            },
+        ]
+        result = await self.chat(
+            messages,
+            temperature=0.0,
+            max_tokens=3000,
+        )
+        return result.content
+
     async def stream_chat(
         self,
-        messages: list[dict[str, str]],
+        messages: list[ChatMessage],
         *,
         temperature: float = 0.1,
         max_tokens: int = 1200,
@@ -137,7 +191,7 @@ class DeepSeekClient(BaseHTTPClient):
         url = self._resolve_url("chat/completions")
         started = time.perf_counter()
         prompt_estimate = _estimate_text_tokens(
-            "\n".join(message.get("content", "") for message in messages)
+            "\n".join(_message_text(message.get("content", "")) for message in messages)
         )
         last_error: Exception | None = None
 
@@ -325,6 +379,20 @@ class DeepSeekClient(BaseHTTPClient):
             metadata=metadata,
             fallback_used=fallback_used,
         )
+
+
+def _message_text(content: ChatContent) -> str:
+    """从纯文本或多模态 content blocks 中提取可估算的文字。"""
+
+    if isinstance(content, str):
+        return content
+    parts: list[str] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            parts.append(block["text"])
+    return "\n".join(parts)
 
 
 def _estimate_text_tokens(text: str) -> int:

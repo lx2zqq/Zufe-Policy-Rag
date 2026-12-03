@@ -47,7 +47,7 @@ class NoticeSnapshot(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     content: Mapped[str | None] = mapped_column(Text, nullable=True)
-    attachment_links: Mapped[list[str]] = mapped_column(
+    attachment_links: Mapped[list[Any]] = mapped_column(
         JSON_TYPE,
         nullable=False,
         default=list,

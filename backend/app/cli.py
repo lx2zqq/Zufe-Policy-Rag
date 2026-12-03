@@ -5,6 +5,7 @@
     python -m app.cli ingest --policies data/manifests/policies_manifest.json
     python -m app.cli ingest --policies ... --notices ...
     python -m app.cli embed --batch-size 16 [--force]
+    python -m app.cli parse-image-notices [--limit 50] [--force]
     zufe-seed-admin
 """
 
@@ -97,6 +98,61 @@ async def _run_embed(batch_size: int, force: bool) -> int:
         await client.aclose()
 
 
+async def _run_parse_image_notices(limit: int, force: bool) -> int:
+    from app.services.embedding.service import embed_notice_snapshots
+    from app.services.ingestion.image_notices import parse_image_notices
+    from app.services.llm.deepseek import DeepSeekClient
+    from app.services.llm.zhipu import ZhipuEmbeddingClient
+
+    if not settings.deepseek_api_key:
+        print("图片解析失败：请在 .env 中设置 DEEPSEEK_API_KEY", file=sys.stderr)
+        return 1
+
+    deepseek = DeepSeekClient()
+    embed_client = ZhipuEmbeddingClient() if settings.zhipu_api_key else None
+    try:
+        async with AsyncSessionLocal() as db:
+            try:
+                stats = await parse_image_notices(
+                    db,
+                    client=deepseek,
+                    limit=limit,
+                    force=force,
+                    base_dir=PROJECT_ROOT,
+                )
+                await db.commit()
+            except Exception as exc:
+                await db.rollback()
+                print(f"图片解析异常：{exc}", file=sys.stderr)
+                return 1
+
+            print(stats.render_report())
+            if not stats.updated_ids:
+                return 0
+            if embed_client is None:
+                print(
+                    "提示：未设置 ZHIPU_API_KEY，已补全正文但未重算 embedding",
+                    file=sys.stderr,
+                )
+                return 0
+
+            try:
+                embed_stats = await embed_notice_snapshots(
+                    db,
+                    client=embed_client,
+                    notice_ids=stats.updated_ids,
+                )
+            except Exception as exc:
+                print(f"通知向量重算失败：{exc}", file=sys.stderr)
+                return 1
+            print(embed_stats.render_report())
+            return 0 if embed_stats.failed == 0 else 1
+    finally:
+        await deepseek.aclose()
+        if embed_client is not None:
+            await embed_client.aclose()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ZUFE Policy RAG 后端维护命令")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -135,6 +191,22 @@ def main() -> None:
         help="忽略已有向量，全量重新计算",
     )
 
+    image_parser = subparsers.add_parser(
+        "parse-image-notices",
+        help="多模态补解析纯图片通知/校历并重算向量",
+    )
+    image_parser.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="单次最多处理的图片通知数量，默认 50",
+    )
+    image_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="忽略已有正文，重新转写所有含图片的通知",
+    )
+
     args = parser.parse_args()
     if args.command == "seed-admin":
         if not args.password:
@@ -162,6 +234,14 @@ def main() -> None:
             print("向量化失败：--batch-size 必须大于 0", file=sys.stderr)
             raise SystemExit(1)
         raise SystemExit(asyncio.run(_run_embed(args.batch_size, args.force)))
+
+    if args.command == "parse-image-notices":
+        if args.limit < 1:
+            print("图片解析失败：--limit 必须大于 0", file=sys.stderr)
+            raise SystemExit(1)
+        raise SystemExit(
+            asyncio.run(_run_parse_image_notices(args.limit, args.force))
+        )
 
 
 if __name__ == "__main__":

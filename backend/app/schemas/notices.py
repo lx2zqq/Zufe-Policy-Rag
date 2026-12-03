@@ -8,6 +8,16 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+class NoticeAttachment(BaseModel):
+    """附件新结构；历史数据仍可能是纯 URL 字符串。"""
+
+    name: str = ""
+    url: str
+
+
+AttachmentLink = str | NoticeAttachment
+
+
 class NoticeListItem(BaseModel):
     id: int
     title: str
@@ -17,7 +27,7 @@ class NoticeListItem(BaseModel):
     publish_date: date | None = None
     fetched_at: datetime
     content: str | None = None
-    attachment_links: list[str] = Field(default_factory=list)
+    attachment_links: list[AttachmentLink] = Field(default_factory=list)
     is_expired: bool
 
 

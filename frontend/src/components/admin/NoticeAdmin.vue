@@ -5,7 +5,11 @@ import { onMounted, reactive, ref, watch } from 'vue'
 import { patchNotice } from '@/api/admin'
 import type { NoticeUpdateRequest } from '@/api/admin'
 import { listNotices } from '@/api/notices'
-import type { NoticeListItem, NoticeType } from '@/api/notices'
+import type {
+  NoticeAttachmentLink,
+  NoticeListItem,
+  NoticeType,
+} from '@/api/notices'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import {
   NOTICE_TYPE_LABELS,
@@ -148,13 +152,30 @@ async function toggleExpired(notice: NoticeListItem): Promise<void> {
   }
 }
 
+function attachmentLine(link: NoticeAttachmentLink): string {
+  if (typeof link === 'string') {
+    return link
+  }
+  return link.name.trim() ? `${link.name.trim()} | ${link.url}` : link.url
+}
+
+function parseAttachmentLine(line: string): NoticeAttachmentLink {
+  const separator = line.indexOf('|')
+  if (separator < 0) {
+    return line
+  }
+  const name = line.slice(0, separator).trim()
+  const url = line.slice(separator + 1).trim()
+  return url ? { name, url } : line
+}
+
 function openEdit(notice: NoticeListItem): void {
   editTarget.value = notice
   editForm.title = notice.title
   editForm.notice_type = notice.notice_type
   editForm.publish_date = notice.publish_date ?? ''
   editForm.content = notice.content ?? ''
-  editForm.attachment_text = notice.attachment_links.join('\n')
+  editForm.attachment_text = notice.attachment_links.map(attachmentLine).join('\n')
   editForm.is_expired = notice.is_expired
   editError.value = ''
   editVisible.value = true
@@ -172,10 +193,11 @@ function buildPatch(): NoticeUpdateRequest {
   const patch: NoticeUpdateRequest = {}
   const title = editForm.title.trim()
   const content = editForm.content.trim()
-  const attachments = editForm.attachment_text
+  const attachmentLines = editForm.attachment_text
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
+  const targetAttachmentLines = target.attachment_links.map(attachmentLine)
 
   if (title && title !== target.title) {
     patch.title = title
@@ -190,8 +212,8 @@ function buildPatch(): NoticeUpdateRequest {
   if ((content || null) !== (target.content?.trim() || null)) {
     patch.content = content || null
   }
-  if (!arraysEqual(attachments, target.attachment_links)) {
-    patch.attachment_links = attachments
+  if (!arraysEqual(attachmentLines, targetAttachmentLines)) {
+    patch.attachment_links = attachmentLines.map(parseAttachmentLine)
   }
   if (editForm.is_expired !== target.is_expired) {
     patch.is_expired = editForm.is_expired
@@ -375,13 +397,13 @@ function replaceNotice(notice: NoticeListItem): void {
           />
         </label>
         <label class="form-field is-wide">
-          <span>附件链接（每行一个）</span>
+          <span>附件链接（每行一个，可写“名称 | URL”）</span>
           <el-input
             v-model="editForm.attachment_text"
             type="textarea"
             :rows="4"
             resize="none"
-            placeholder="https://..."
+            placeholder="https://...&#10;校历原图 | https://..."
           />
         </label>
         <label class="expired-check is-wide">

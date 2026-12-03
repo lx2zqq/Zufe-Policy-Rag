@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.feedback import AdminStatus, IssueTag, Rating
-from app.schemas.notices import NoticeListItem
+from app.schemas.notices import AttachmentLink, NoticeListItem
 from app.schemas.policies import (
     PolicyListItem,
     PolicyRelationLink,
@@ -173,7 +173,7 @@ class NoticeUpdateRequest(BaseModel):
     notice_type: NoticeType | None = None
     publish_date: date | None = None
     content: str | None = None
-    attachment_links: list[str] | None = None
+    attachment_links: list[AttachmentLink] | None = None
     is_expired: bool | None = None
 
     @model_validator(mode="after")

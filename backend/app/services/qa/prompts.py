@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from app.services.retrieval.types import Evidence, QuerySlots, VersionContext
+from app.services.retrieval.version_resolver import normalize_policy_title
 
 G0_SYSTEM_PROMPT = """你是浙江财经大学学生政策咨询助手。
 本轮没有提供任何检索证据，请仅依据你已有的通识回答，并明确说明：
@@ -144,6 +145,10 @@ def format_version_context(
     anchor_ids.update(
         document.id for document in context.matched_documents if document.is_target
     )
+    if not anchor_ids and not context.included_history:
+        # 通知/校历问答没有政策锚点，不应把全库版本冲突注入本轮 Prompt。
+        return "未匹配到具体版本记录。"
+
     relevant_relations = [
         relation
         for relation in context.relations
@@ -154,12 +159,28 @@ def format_version_context(
         related_ids.add(relation.new_doc_id)
         related_ids.add(relation.old_doc_id)
 
+    # 仅当冲突文档本身与证据/目标版本相关时，才一并展示同标题的其他版本。
+    conflict_keys = {
+        normalize_policy_title(title) for title in context.conflict_titles
+    }
+    relevant_conflict_keys = {
+        normalize_policy_title(document.title)
+        for document in context.matched_documents
+        if context.version_conflict
+        and normalize_policy_title(document.title) in conflict_keys
+        and (document.id in anchor_ids or document.is_target)
+    }
+    relevant_conflict_ids = {
+        document.id
+        for document in context.matched_documents
+        if normalize_policy_title(document.title) in relevant_conflict_keys
+    }
     documents = [
         document
         for document in context.matched_documents
         if document.id in related_ids
+        or document.id in relevant_conflict_ids
         or document.is_target
-        or (context.version_conflict and document.title in context.conflict_titles)
     ]
 
     status_labels = {
@@ -183,6 +204,13 @@ def format_version_context(
             f"{relation.relation_type} 旧版 id={relation.old_doc_id}；"
             f"附则依据：{relation.evidence_clause or '未提供'}"
         )
-    if context.warnings:
-        lines.append("- 系统提示：" + "；".join(context.warnings))
+    warnings = context.warnings
+    if not relevant_conflict_keys:
+        warnings = [
+            warning
+            for warning in warnings
+            if "多个现行有效版本" not in warning and "版本冲突" not in warning
+        ]
+    if warnings:
+        lines.append("- 系统提示：" + "；".join(warnings))
     return "\n".join(lines) or "未匹配到具体版本记录。"

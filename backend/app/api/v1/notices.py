@@ -37,6 +37,7 @@ async def list_notices(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     notice_type: NoticeType | None = Query(default=None),
+    exclude_calendar: bool = Query(default=False),
     only_active: bool = Query(default=True),
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
@@ -46,6 +47,8 @@ async def list_notices(
     conditions = []
     if notice_type:
         conditions.append(NoticeSnapshot.notice_type == notice_type)
+    elif exclude_calendar:
+        conditions.append(NoticeSnapshot.notice_type != "calendar")
     if only_active:
         conditions.append(NoticeSnapshot.is_expired.is_(False))
     if source_portal:

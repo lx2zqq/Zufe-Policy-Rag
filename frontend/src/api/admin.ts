@@ -1,6 +1,6 @@
 import http from './http'
 import type { AdminStatus, IssueTag, Rating } from './feedback'
-import type { NoticeListItem, NoticeType } from './notices'
+import type { NoticeAttachmentLink, NoticeListItem, NoticeType } from './notices'
 import type { ProcessChecklistItem } from './processes'
 import type {
   PolicyListItem,
@@ -113,7 +113,7 @@ export interface NoticeUpdateRequest {
   notice_type?: NoticeType
   publish_date?: string | null
   content?: string | null
-  attachment_links?: string[]
+  attachment_links?: NoticeAttachmentLink[]
   is_expired?: boolean
 }
 
