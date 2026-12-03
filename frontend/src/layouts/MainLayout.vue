@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
-import { fetchHealth } from '@/api/health'
-import type { HealthResponse } from '@/api/types'
 import BrandMark from '@/components/BrandMark.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
@@ -14,8 +12,6 @@ interface NavItem {
   title: string
   adminOnly?: boolean
 }
-
-type HealthViewState = 'checking' | 'ok' | 'degraded' | 'offline'
 
 const router = useRouter()
 const route = useRoute()
@@ -40,31 +36,6 @@ const userMeta = computed(() => {
   return parts.join(' · ')
 })
 
-const health = ref<HealthResponse | null>(null)
-const healthState = ref<HealthViewState>('checking')
-const healthTitle = computed(() => {
-  const labels: Record<HealthViewState, string> = {
-    checking: '正在检测服务',
-    ok: '服务正常',
-    degraded: '服务降级',
-    offline: '连接中断',
-  }
-  return labels[healthState.value]
-})
-
-let healthTimer: number | undefined
-
-async function refreshHealth(): Promise<void> {
-  try {
-    const result = await fetchHealth()
-    health.value = result
-    healthState.value = result.status === 'ok' ? 'ok' : 'degraded'
-  } catch {
-    health.value = null
-    healthState.value = 'offline'
-  }
-}
-
 function handleLogout(): void {
   chat.reset()
   auth.logout()
@@ -79,16 +50,6 @@ function goLogin(): void {
   })
 }
 
-onMounted(() => {
-  void refreshHealth()
-  healthTimer = window.setInterval(() => void refreshHealth(), 60_000)
-})
-
-onBeforeUnmount(() => {
-  if (healthTimer !== undefined) {
-    window.clearInterval(healthTimer)
-  }
-})
 </script>
 
 <template>
@@ -116,27 +77,6 @@ onBeforeUnmount(() => {
       </nav>
 
       <div class="nav-right">
-        <el-tooltip placement="bottom" effect="light" :show-after="150">
-          <template #content>
-            <div class="health-tooltip">
-              <strong>{{ healthTitle }}</strong>
-              <template v-if="health">
-                <span>{{ health.service }} · v{{ health.version }}</span>
-                <span>数据库：{{ health.database.detail }}</span>
-                <span>向量：{{ health.pgvector.detail }}</span>
-                <span>BM25：{{ health.bm25.detail }}</span>
-              </template>
-              <span v-else>无法读取服务状态，请检查后端连接。</span>
-            </div>
-          </template>
-          <button
-            type="button"
-            class="health-indicator"
-            :class="`is-${healthState}`"
-            :aria-label="healthTitle"
-          ></button>
-        </el-tooltip>
-
         <button
           v-if="!auth.isAuthenticated"
           type="button"
@@ -275,59 +215,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.health-indicator {
-  display: grid;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-radius: 50%;
-  cursor: help;
-  place-items: center;
-}
-
-.health-indicator::before {
-  width: 8px;
-  height: 8px;
-  content: '';
-  background: var(--ink-muted);
-  border-radius: 50%;
-  transition:
-    background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease),
-    transform var(--dur) var(--ease);
-}
-
-.health-indicator:hover::before {
-  transform: scale(1.15);
-}
-
-.health-indicator.is-ok::before {
-  background: var(--success);
-  box-shadow:
-    0 0 0 3px rgba(47, 125, 91, 0.1),
-    0 0 12px rgba(47, 125, 91, 0.2);
-}
-
-.health-indicator.is-degraded::before {
-  background: var(--amber);
-  box-shadow:
-    0 0 0 3px rgba(180, 83, 9, 0.1),
-    0 0 12px rgba(180, 83, 9, 0.18);
-}
-
-.health-indicator.is-offline::before {
-  background: var(--cinnabar);
-  box-shadow:
-    0 0 0 3px rgba(178, 58, 43, 0.1),
-    0 0 12px rgba(178, 58, 43, 0.18);
-}
-
-.health-indicator.is-checking::before {
-  animation: health-pulse 1.2s var(--ease) infinite;
-}
-
 .login-entry {
   height: 32px;
   padding: 0 16px;
@@ -385,16 +272,6 @@ onBeforeUnmount(() => {
   min-height: calc(100vh - var(--nav-height));
 }
 
-@keyframes health-pulse {
-  0%,
-  100% {
-    opacity: 0.3;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
 @media (max-width: 760px) {
   .top-nav {
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -447,31 +324,10 @@ onBeforeUnmount(() => {
     padding: 6px 6.5px;
     font-size: 13px;
   }
-
-  .health-indicator {
-    width: 20px;
-  }
 }
 </style>
 
 <style>
-.health-tooltip {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  max-width: 300px;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.65;
-}
-
-.health-tooltip strong {
-  margin-bottom: 2px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .user-dropdown {
   padding: 0 !important;
   border: 1px solid var(--line) !important;

@@ -1053,7 +1053,8 @@ async def test_sse_reemits_verified_citations_and_done_answer(
     assert [item["index"] for item in citation_payloads[-1]] == [1]
     done = events[-1][1]
     assert "2020版已废止[1]，另见。" in done["answer"]
-    assert "引用校验提示" in done["answer"]
+    assert "引用校验提示" not in done["answer"]
+    assert any("无效引用编号" in warning for warning in done["warnings"])
     assert done["answer"].startswith("2020版已废止[1]")
 
     async with api_db() as session:

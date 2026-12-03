@@ -16,7 +16,6 @@ from app.services.agent.state import AgentState
 from app.services.agent.tools import ToolContext
 from app.services.grounding.citation_verifier import (
     CITATION_RE,
-    append_answer_limitations,
     build_all_citations,
     build_unverified_citations,
     verify_citations,
@@ -301,18 +300,11 @@ async def finalize_generated_answer(
             if warning
         )
     )
-    answer = append_answer_limitations(
-        verification.answer,
-        warnings=warnings,
-    )
-    suffix = answer[len(verification.answer) :]
-    if stream_tokens and suffix:
-        await emit_text_chunks(hooks, suffix)
     if stream_tokens:
         # 流式阶段先发过全量证据；这里用校验后的权威引用覆盖前端展示。
         await emit_citations_list(hooks, verification.citations)
     return (
-        answer,
+        verification.answer,
         verification.citations,
         warnings,
         verification.to_trace(),

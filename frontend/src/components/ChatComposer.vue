@@ -281,17 +281,17 @@ function handlePrimaryAction(): void {
 
 .composer-select {
   flex: 0 0 auto;
-  width: 108px;
+  width: 126px;
 }
 
 .composer-select.is-grade {
-  width: 92px;
+  width: 108px;
 }
 
 .composer-select :deep(.el-select__wrapper) {
   min-height: 32px;
   height: 32px;
-  padding: 0 26px 0 12px;
+  padding: 0 10px 0 12px;
   color: var(--ink-faint);
   background: #f4f2ec;
   border: 1px solid transparent;
@@ -451,11 +451,11 @@ function handlePrimaryAction(): void {
   }
 
   .composer-select {
-    width: 104px;
+    width: 118px;
   }
 
   .composer-select.is-grade {
-    width: 92px;
+    width: 102px;
   }
 }
 </style>
