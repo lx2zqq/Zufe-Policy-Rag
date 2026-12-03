@@ -1,23 +1,33 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import type { HealthReportResponse } from '@/api/admin'
-import { formatDateTime } from '@/utils/display'
+import type {
+  HealthReportResponse,
+  NoticeSyncMode,
+  NoticeSyncStatusResponse,
+} from '@/api/admin'
+import { formatDate, formatDateTime } from '@/utils/display'
 
 const props = defineProps<{
   report: HealthReportResponse | null
   loading: boolean
   error: string
-  busy: 'rebuild' | 'refresh' | null
+  busy: 'rebuild' | 'sync' | null
+  syncStatus: NoticeSyncStatusResponse | null
+  syncStatusError: string
 }>()
 
 const emit = defineEmits<{
   refresh: []
   rebuild: []
-  'refresh-notices': [mode: 'smoke' | 'full']
+  'sync-notices': [mode: NoticeSyncMode]
 }>()
 
-const refreshMode = ref<'smoke' | 'full'>('smoke')
+const syncMode = ref<NoticeSyncMode>('incremental')
+
+const syncModeLabel = computed(() =>
+  syncMode.value === 'incremental' ? '最近 2 天增量' : '本学期全量',
+)
 
 interface KpiItem {
   key: string
@@ -119,21 +129,22 @@ const metrics = computed<KpiItem[]>(() => {
         </button>
         <div class="refresh-group">
           <el-select
-            v-model="refreshMode"
+            v-model="syncMode"
             class="refresh-mode-select"
-            aria-label="刷新模式"
+            aria-label="同步模式"
             :disabled="Boolean(busy)"
           >
-            <el-option label="快速" value="smoke" />
-            <el-option label="全量" value="full" />
+            <el-option label="增量" value="incremental" />
+            <el-option label="本学期" value="full_semester" />
           </el-select>
           <button
             type="button"
             class="action-button is-primary"
             :disabled="Boolean(busy)"
-            @click="emit('refresh-notices', refreshMode)"
+            :title="`立即同步通知：${syncModeLabel}`"
+            @click="emit('sync-notices', syncMode)"
           >
-            {{ busy === 'refresh' ? '刷新中…' : '刷新通知' }}
+            {{ busy === 'sync' ? '同步中…' : '立即同步通知' }}
           </button>
         </div>
       </div>
@@ -160,6 +171,43 @@ const metrics = computed<KpiItem[]>(() => {
       </article>
     </div>
 
+    <section
+      v-if="syncStatus"
+      class="sync-strip"
+      :class="{ 'is-warning': syncStatus.auth_expired || Boolean(syncStatus.last_error) }"
+    >
+      <div class="sync-row">
+        <span class="sync-item">
+          <span>上次同步</span>
+          <strong>{{ formatDateTime(syncStatus.last_sync_at) }}</strong>
+        </span>
+        <span class="sync-item">
+          <span>成功日期</span>
+          <strong>{{ formatDate(syncStatus.last_success_date) }}</strong>
+        </span>
+        <span class="sync-item">
+          <span>新增 / 更新</span>
+          <strong>{{ syncStatus.added_count }} / {{ syncStatus.updated_count }}</strong>
+        </span>
+        <span class="sync-item">
+          <span>同步模式</span>
+          <strong>{{ syncStatus.last_mode === 'full_semester' ? '本学期全量' : '增量' }}</strong>
+        </span>
+      </div>
+      <p v-if="syncStatus.auth_expired" class="sync-alert">
+        教务处「校内通知」登录会话已过期或缺失，请运行
+        <code>python -m app.cli login-zufe</code> 重新登录；公开栏目同步不受影响。
+      </p>
+      <p v-else-if="syncStatus.auth_message" class="sync-hint">{{ syncStatus.auth_message }}</p>
+      <p v-if="syncStatus.last_error" class="sync-error">
+        上次同步错误：{{ syncStatus.last_error }}
+      </p>
+      <p v-if="!syncStatus.sync_enabled" class="sync-hint">
+        自动同步已关闭（NOTICE_SYNC_ENABLED=false），仍可手动触发。
+      </p>
+    </section>
+
+    <p v-if="syncStatusError" class="health-error">{{ syncStatusError }}</p>
     <p v-if="error" class="health-error">{{ error }}</p>
 
     <footer v-if="report" class="health-foot">
@@ -399,6 +447,79 @@ const metrics = computed<KpiItem[]>(() => {
 .kpi-card.is-skeleton .skeleton-line:last-child {
   width: 52%;
   height: 20px;
+}
+
+.sync-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 16px;
+  background: linear-gradient(180deg, #fff, #fdfcf8);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.sync-strip.is-warning {
+  background: linear-gradient(180deg, #fff, #fdf8ef);
+  border-color: rgba(180, 83, 9, 0.16);
+}
+
+.sync-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  align-items: center;
+}
+
+.sync-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--ink-faint);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+.sync-item strong {
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-alert,
+.sync-hint,
+.sync-error {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.sync-alert {
+  padding: 8px 10px;
+  color: #8a4b0f;
+  background: var(--amber-faint);
+  border: 1px solid rgba(180, 83, 9, 0.12);
+  border-radius: 8px;
+}
+
+.sync-alert code {
+  padding: 1px 5px;
+  color: #6f3c0b;
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(180, 83, 9, 0.14);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.sync-hint {
+  color: var(--ink-muted);
+}
+
+.sync-error {
+  color: var(--cinnabar);
 }
 
 .health-error {

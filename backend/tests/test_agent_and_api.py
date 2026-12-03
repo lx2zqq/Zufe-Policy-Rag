@@ -1109,7 +1109,10 @@ async def test_sessions_feedback_policies_notices_and_processes(
         assert comparison.status_code == 200
         assert comparison.json()["changed"]
 
-        notices = await client.get("/api/v1/notices", params={"only_active": False})
+        notices = await client.get(
+            "/api/v1/notices",
+            params={"only_active": False, "semester_only": False},
+        )
         assert notices.status_code == 200
         assert notices.json()["total"] == 2
         active_notices = await client.get("/api/v1/notices", params={"only_active": True})
@@ -1245,6 +1248,12 @@ async def test_admin_requires_admin_for_all_endpoints(
             ),
             ("post", "/api/v1/admin/index/rebuild", {"json": {}}),
             ("post", "/api/v1/admin/notices/refresh", {"json": {"mode": "smoke"}}),
+            ("get", "/api/v1/admin/notices/sync-status", {}),
+            (
+                "post",
+                "/api/v1/admin/notices/sync",
+                {"json": {"mode": "incremental", "since_days": 2}},
+            ),
             (
                 "patch",
                 f"/api/v1/admin/notices/{ids['active_notice']}",
@@ -1928,14 +1937,14 @@ async def test_stream_invalid_session_returns_unified_error(
     assert response.json()["code"] == "SESSION_NOT_FOUND"
 
 
-def test_openapi_contains_all_29_operations() -> None:
+def test_openapi_contains_all_31_operations() -> None:
     spec = create_app().openapi()
     operations = {
         (method.upper(), path)
         for path, methods in spec["paths"].items()
         for method in methods
     }
-    assert len(operations) == 29
+    assert len(operations) == 31
     expected = {
         ("POST", "/api/v1/qa/ask"),
         ("POST", "/api/v1/qa/stream"),
@@ -1958,6 +1967,8 @@ def test_openapi_contains_all_29_operations() -> None:
         ("POST", "/api/v1/admin/policy-relations"),
         ("POST", "/api/v1/admin/index/rebuild"),
         ("POST", "/api/v1/admin/notices/refresh"),
+        ("GET", "/api/v1/admin/notices/sync-status"),
+        ("POST", "/api/v1/admin/notices/sync"),
         ("PATCH", "/api/v1/admin/notices/{notice_id}"),
         ("GET", "/api/v1/admin/feedbacks"),
         ("PATCH", "/api/v1/admin/feedbacks/{id}"),

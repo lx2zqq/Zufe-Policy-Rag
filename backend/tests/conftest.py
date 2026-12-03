@@ -18,6 +18,8 @@ if str(BACKEND_ROOT) not in sys.path:
 os.environ["JWT_SECRET"] = "phase1-test-secret-not-for-production"
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite://"
 os.environ["ADMIN_PASSWORD"] = "test-admin-password"
+os.environ["NOTICE_SYNC_ENABLED"] = "false"
+os.environ["NOTICE_SEMESTER_START_DATE"] = "2026-09-01"
 
 from app.core.database import get_db  # noqa: E402
 from app.main import create_app  # noqa: E402

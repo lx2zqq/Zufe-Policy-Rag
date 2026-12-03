@@ -4,10 +4,15 @@ import { onMounted, ref } from 'vue'
 
 import {
   fetchHealthReport,
+  fetchNoticeSyncStatus,
   rebuildIndex,
-  refreshNotices,
+  syncNotices,
 } from '@/api/admin'
-import type { HealthReportResponse } from '@/api/admin'
+import type {
+  HealthReportResponse,
+  NoticeSyncMode,
+  NoticeSyncStatusResponse,
+} from '@/api/admin'
 import DocumentAdmin from '@/components/admin/DocumentAdmin.vue'
 import FeedbackAdmin from '@/components/admin/FeedbackAdmin.vue'
 import HealthDashboard from '@/components/admin/HealthDashboard.vue'
@@ -34,12 +39,15 @@ const tabs: TabItem[] = [
 const report = ref<HealthReportResponse | null>(null)
 const reportLoading = ref(true)
 const reportError = ref('')
-const busyAction = ref<'rebuild' | 'refresh' | null>(null)
+const syncStatus = ref<NoticeSyncStatusResponse | null>(null)
+const syncStatusError = ref('')
+const busyAction = ref<'rebuild' | 'sync' | null>(null)
 const activeTab = ref<TabKey>('documents')
 const noticeRefreshToken = ref(0)
 
 onMounted(() => {
   void loadReport()
+  void loadSyncStatus()
 })
 
 async function loadReport(): Promise<void> {
@@ -51,6 +59,15 @@ async function loadReport(): Promise<void> {
     reportError.value = errorMessage(error, '健康报告加载失败')
   } finally {
     reportLoading.value = false
+  }
+}
+
+async function loadSyncStatus(): Promise<void> {
+  syncStatusError.value = ''
+  try {
+    syncStatus.value = await fetchNoticeSyncStatus()
+  } catch (error) {
+    syncStatusError.value = errorMessage(error, '同步状态加载失败')
   }
 }
 
@@ -85,11 +102,13 @@ async function handleRebuild(): Promise<void> {
   }
 }
 
-async function handleRefreshNotices(mode: 'smoke' | 'full'): Promise<void> {
+async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      mode === 'smoke' ? '刷新公开通知与校历快照。' : '全量刷新可能需要较长时间。',
-      '刷新通知',
+      mode === 'incremental'
+        ? '抓取最近新增通知，并自动完成图片解析、向量化与索引刷新。'
+        : '按本学期全量同步，可能需要较长时间。',
+      '同步通知',
       {
         confirmButtonText: '开始',
         cancelButtonText: '取消',
@@ -99,20 +118,24 @@ async function handleRefreshNotices(mode: 'smoke' | 'full'): Promise<void> {
   } catch {
     return
   }
-  busyAction.value = 'refresh'
+  busyAction.value = 'sync'
   try {
-    const result = await refreshNotices({ mode })
-    const summary = `新增 ${result.notices_new} · 更新 ${result.notices_updated} · 失败 ${result.notices_failed} · 共 ${result.total_notices} 条`
-    if (result.notices_failed > 0) {
-      ElMessage.warning(summary)
+    const result = await syncNotices({
+      mode,
+      since_days: mode === 'incremental' ? 2 : undefined,
+    })
+    const summary = `新增 ${result.added_count} · 更新 ${result.updated_count} · ${result.last_elapsed_seconds.toFixed(1)}s`
+    if (result.last_error) {
+      ElMessage.warning(`${summary}（${result.last_error}）`)
     } else {
       ElMessage.success(summary)
     }
-    await loadReport()
+    await Promise.all([loadReport(), loadSyncStatus()])
     // 通知快照已变化，联动通知管理列表重新拉取。
     noticeRefreshToken.value += 1
   } catch (error) {
-    ElMessage.error(errorMessage(error, '通知刷新失败'))
+    ElMessage.error(errorMessage(error, '通知同步失败'))
+    await loadSyncStatus()
   } finally {
     busyAction.value = null
   }
@@ -126,9 +149,11 @@ async function handleRefreshNotices(mode: 'smoke' | 'full'): Promise<void> {
       :loading="reportLoading"
       :error="reportError"
       :busy="busyAction"
+      :sync-status="syncStatus"
+      :sync-status-error="syncStatusError"
       @refresh="loadReport"
       @rebuild="handleRebuild"
-      @refresh-notices="handleRefreshNotices"
+      @sync-notices="handleSyncNotices"
     />
 
     <nav class="admin-tabs" aria-label="管理模块">

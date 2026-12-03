@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import random
 import re
@@ -24,7 +25,12 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.services.ingestion.manifest_io import write_manifest_json  # noqa: E402
 
-ALLOWED_HOSTS = {"open.zufe.edu.cn", "xsgl.zufe.edu.cn", "jwc.zufe.edu.cn"}
+ALLOWED_HOSTS = {
+    "open.zufe.edu.cn",
+    "xsgl.zufe.edu.cn",
+    "jwc.zufe.edu.cn",
+    "www.zufe.edu.cn",
+}
 USER_AGENT = "ZUFE-Policy-RAG/0.2 (academic policy research; polite crawler)"
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 FILE_SUFFIXES = {".pdf", ".docx", ".doc", ".txt", ".htm", ".html", ".shtml"}
@@ -77,6 +83,10 @@ class CrawlSkipped(RuntimeError):
         self.reason = reason
 
 
+class CrawlAuthExpired(CrawlSkipped):
+    """登录会话缺失或失效；调用方应跳过认证栏目但不影响公开栏目。"""
+
+
 class CrawlError(RuntimeError):
     pass
 
@@ -109,6 +119,7 @@ class ListingSeed:
     discover_subcategories: bool = False
     max_pages: int = 1
     title_filter: tuple[str, ...] = field(default_factory=tuple)
+    requires_auth: bool = False
 
 
 def is_allowed_url(url: str) -> bool:
@@ -255,7 +266,12 @@ def extract_pagination_urls(html: bytes, base_url: str) -> list[str]:
 class PoliteFetcher:
     """仅访问白名单域名的同步 HTTP 客户端，遵守 0.5–1.0 秒请求间隔。"""
 
-    def __init__(self, *, timeout: float = 30.0) -> None:
+    def __init__(
+        self,
+        *,
+        timeout: float = 30.0,
+        auth_state_path: Path | None = None,
+    ) -> None:
         self.client = httpx.Client(
             headers={
                 "User-Agent": USER_AGENT,
@@ -266,6 +282,43 @@ class PoliteFetcher:
         )
         self._last_request_monotonic: float | None = None
         self.request_count = 0
+        self.auth_cookie_count = 0
+        if auth_state_path is not None:
+            self._load_auth_cookies(auth_state_path)
+
+    @property
+    def has_auth_session(self) -> bool:
+        return self.auth_cookie_count > 0
+
+    def _load_auth_cookies(self, path: Path) -> None:
+        """从 Playwright storage_state 读取 Cookie；文件不可用时仅记录日志。"""
+
+        logger = logging.getLogger(__name__)
+        if not path.exists():
+            logger.info("未找到教务处登录会话：%s", path)
+            return
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("教务处登录会话无法读取：%s（%s）", path, exc)
+            return
+
+        cookies = payload.get("cookies", []) if isinstance(payload, dict) else []
+        for cookie in cookies:
+            if not isinstance(cookie, dict):
+                continue
+            name = str(cookie.get("name") or "").strip()
+            value = str(cookie.get("value") or "")
+            domain = str(cookie.get("domain") or "").strip()
+            cookie_path = str(cookie.get("path") or "/")
+            if not name or not domain:
+                continue
+            self.client.cookies.set(name, value, domain=domain, path=cookie_path)
+            self.auth_cookie_count += 1
+        if self.auth_cookie_count:
+            logger.info("已加载教务处登录会话 Cookie %s 条", self.auth_cookie_count)
+        else:
+            logger.warning("教务处登录会话中没有可用 Cookie：%s", path)
 
     def close(self) -> None:
         self.client.close()
@@ -307,20 +360,22 @@ class PoliteFetcher:
         if not is_allowed_url(url):
             raise CrawlSkipped("非白名单域名")
         if is_auth_url(url):
-            raise CrawlSkipped("统一身份认证页面")
+            raise CrawlAuthExpired("统一身份认证页面")
 
         current = url
         for _redirect in range(6):
             response = self._get_once(current)
             if response.status_code in {401, 403}:
-                raise CrawlSkipped(f"HTTP {response.status_code}，需要登录或无访问权限")
+                raise CrawlAuthExpired(
+                    f"HTTP {response.status_code}，登录会话可能已过期或无访问权限"
+                )
             if response.is_redirect:
                 target = response.headers.get("Location", "")
                 next_url = urljoin(current, target)
                 if not is_allowed_url(next_url):
                     raise CrawlSkipped("跳转至非白名单域名")
                 if is_auth_url(next_url):
-                    raise CrawlSkipped("跳转至统一身份认证")
+                    raise CrawlAuthExpired("跳转至统一身份认证，登录会话已失效")
                 current = next_url
                 continue
 

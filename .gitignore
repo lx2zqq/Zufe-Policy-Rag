@@ -28,6 +28,8 @@ dist/
 
 # 数据与采集产物（保留目录占位）
 data/*
+# 人工登录后的 Cookie/会话文件绝不提交
+data/auth/
 !data/.gitkeep
 eval/dataset/*
 !eval/dataset/.gitkeep

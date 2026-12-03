@@ -99,6 +99,7 @@ class DeepSeekClient(BaseHTTPClient):
         temperature: float = 0.1,
         max_tokens: int = 1200,
         response_format: dict[str, str] | None = None,
+        extra_payload: dict[str, Any] | None = None,
     ) -> ChatResult:
         """调用 DeepSeek Chat，返回正文与 Token/耗时信息。"""
 
@@ -111,15 +112,30 @@ class DeepSeekClient(BaseHTTPClient):
         }
         if response_format is not None:
             payload["response_format"] = response_format
+        if extra_payload:
+            payload.update(extra_payload)
         data, latency_ms = await self.post_json("chat/completions", payload)
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
             raise LLMError("DeepSeek 返回结果缺少 choices", provider=self.provider)
 
-        message = choices[0].get("message") if isinstance(choices[0], dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        content = message.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise LLMError("DeepSeek 返回了空回答", provider=self.provider)
+            finish_reason = choice.get("finish_reason")
+            reasoning_content = message.get("reasoning_content")
+            has_reasoning = isinstance(reasoning_content, str) and bool(
+                reasoning_content.strip()
+            )
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+            raise LLMError(
+                "DeepSeek 返回了空回答"
+                f"（model={self.model}, finish_reason={finish_reason or 'unknown'}, "
+                f"reasoning_content={'有' if has_reasoning else '无'}, "
+                f"completion_tokens={int(usage.get('completion_tokens') or 0)}）",
+                provider=self.provider,
+            )
 
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         metadata = CallMetadata(
@@ -161,11 +177,32 @@ class DeepSeekClient(BaseHTTPClient):
                 ],
             },
         ]
-        result = await self.chat(
-            messages,
-            temperature=0.0,
-            max_tokens=3000,
-        )
+        max_tokens = max(4096, settings.deepseek_vision_max_tokens)
+        effort = settings.deepseek_vision_reasoning_effort.strip().lower()
+        extra_payload: dict[str, Any] | None = None
+        if effort in {"low", "medium", "high"}:
+            # 图片转写优先低思考档位，避免思考 token 占满输出预算导致 content 为空。
+            extra_payload = {"reasoning_effort": effort}
+        try:
+            result = await self.chat(
+                messages,
+                temperature=0.0,
+                max_tokens=max_tokens,
+                extra_payload=extra_payload,
+            )
+        except LLMError as exc:
+            if extra_payload and exc.status_code in {400, 422}:
+                logger.warning(
+                    "模型不支持 reasoning_effort=%s，改用默认思考模式重试图片转写",
+                    effort,
+                )
+                result = await self.chat(
+                    messages,
+                    temperature=0.0,
+                    max_tokens=max_tokens,
+                )
+            else:
+                raise
         return result.content
 
     async def stream_chat(

@@ -9,6 +9,7 @@ from app.core.errors import AppError
 from app.core.security import decode_access_token
 from app.models.user import User
 from app.services.admin.notice_refresh import NoticeRefreshService
+from app.services.ingestion.notice_sync import NoticeSyncService
 from app.services.llm import LLMClients
 from app.services.qa.service import QAService
 
@@ -112,3 +113,13 @@ def get_notice_refresh_service() -> NoticeRefreshService:
     """默认使用子进程白名单爬虫；测试可覆盖该依赖。"""
 
     return NoticeRefreshService()
+
+
+def get_notice_sync_service(request: Request) -> NoticeSyncService:
+    """复用应用生命周期内的同步服务，保证后台与手动同步共享同一把锁。"""
+
+    service = getattr(request.app.state, "notice_sync_service", None)
+    if service is None:
+        service = NoticeSyncService()
+        request.app.state.notice_sync_service = service
+    return service

@@ -108,6 +108,31 @@ export interface NoticeRefreshResponse {
   log_tail: string | null
 }
 
+export type NoticeSyncMode = 'incremental' | 'full_semester'
+
+export interface NoticeSyncRequest {
+  mode?: NoticeSyncMode
+  since_days?: number
+}
+
+export interface NoticeSyncStatusResponse {
+  last_sync_at: string | null
+  last_success_date: string | null
+  added_count: number
+  updated_count: number
+  auth_expired: boolean
+  auth_message: string | null
+  last_error: string | null
+  last_mode: string | null
+  last_elapsed_seconds: number
+  running: boolean
+  auth_state_exists: boolean
+  semester_start_date: string | null
+  sync_enabled: boolean
+  message: string | null
+  warnings: string[]
+}
+
 export interface NoticeUpdateRequest {
   title?: string
   notice_type?: NoticeType
@@ -248,6 +273,20 @@ export async function refreshNotices(
 ): Promise<NoticeRefreshResponse> {
   const { data } = await http.post<NoticeRefreshResponse>('/admin/notices/refresh', payload, {
     timeout: 300_000,
+  })
+  return data
+}
+
+export async function fetchNoticeSyncStatus(): Promise<NoticeSyncStatusResponse> {
+  const { data } = await http.get<NoticeSyncStatusResponse>('/admin/notices/sync-status')
+  return data
+}
+
+export async function syncNotices(
+  payload: NoticeSyncRequest = { mode: 'incremental', since_days: 2 },
+): Promise<NoticeSyncStatusResponse> {
+  const { data } = await http.post<NoticeSyncStatusResponse>('/admin/notices/sync', payload, {
+    timeout: 900_000,
   })
   return data
 }

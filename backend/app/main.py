@@ -1,8 +1,11 @@
 """FastAPI 应用入口。"""
 
+import asyncio
 import logging
+import sys
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from datetime import date, datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,11 +16,71 @@ from app.core.config import jwt_secret_problem, settings
 from app.core.database import AsyncSessionLocal, engine
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.services.ingestion.notice_sync import (
+    NoticeSyncInProgressError,
+    NoticeSyncService,
+)
 from app.services.llm import build_llm_clients
 from app.services.qa.service import QAService
 from app.services.retrieval.bm25_index import bm25_index
 
 logger = logging.getLogger(__name__)
+
+NOTICE_SYNC_STARTUP_DELAY_SECONDS = 5
+NOTICE_SYNC_CATCH_UP_RETRIES = 3
+NOTICE_SYNC_RETRY_SECONDS = 600
+
+
+def _background_sync_allowed() -> bool:
+    """pytest 或显式关闭配置下不启动后台抓取，避免干扰单元测试。"""
+
+    if not settings.notice_sync_enabled:
+        return False
+    return "pytest" not in sys.modules
+
+
+async def _run_notice_sync(app: FastAPI) -> bool:
+    service: NoticeSyncService = app.state.notice_sync_service
+    try:
+        async with AsyncSessionLocal() as session:
+            result = await service.run(session, mode="incremental", since_days=2)
+        logger.info(
+            "后台通知同步完成：新增 %s，更新 %s，向量 %s",
+            result.added_count,
+            result.updated_count,
+            result.embedded_count,
+        )
+        return True
+    except NoticeSyncInProgressError:
+        logger.info("后台通知同步跳过：已有任务正在执行")
+        return True
+    except Exception:
+        logger.exception("后台通知同步失败")
+        return False
+
+
+async def _notice_sync_loop(app: FastAPI) -> None:
+    await asyncio.sleep(NOTICE_SYNC_STARTUP_DELAY_SECONDS)
+    service: NoticeSyncService = app.state.notice_sync_service
+    while True:
+        state = service.read_state()
+        if state.last_success_date != date.today().isoformat():
+            for attempt in range(NOTICE_SYNC_CATCH_UP_RETRIES):
+                if await _run_notice_sync(app):
+                    break
+                if attempt + 1 < NOTICE_SYNC_CATCH_UP_RETRIES:
+                    await asyncio.sleep(NOTICE_SYNC_RETRY_SECONDS)
+
+        now = datetime.now()
+        next_run = now.replace(
+            hour=settings.notice_sync_hour,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        if next_run <= now:
+            next_run += timedelta(days=1)
+        await asyncio.sleep(max(60.0, (next_run - now).total_seconds()))
 
 
 @asynccontextmanager
@@ -39,9 +102,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         reranker=llm_clients.reranker,
         bm25=bm25_index,
     )
+    app.state.notice_sync_service = NoticeSyncService()
+    sync_task: asyncio.Task[None] | None = None
+    if _background_sync_allowed():
+        sync_task = asyncio.create_task(
+            _notice_sync_loop(app),
+            name="notice-sync-background",
+        )
+        app.state.notice_sync_task = sync_task
     try:
         yield
     finally:
+        if sync_task is not None:
+            sync_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await sync_task
         await llm_clients.aclose()
         await engine.dispose()
 

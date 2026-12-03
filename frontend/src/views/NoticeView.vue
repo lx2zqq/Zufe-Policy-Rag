@@ -40,15 +40,16 @@ const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = 
   { value: '', label: '全部来源' },
   { value: 'xsgl', label: NOTICE_SOURCE_PORTAL_LABELS.xsgl },
   { value: 'jwc', label: NOTICE_SOURCE_PORTAL_LABELS.jwc },
+  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
 ]
 
 const filters = reactive<{
   source: NoticeSourcePortal | ''
-  onlyActive: boolean
+  semesterOnly: boolean
   keyword: string
 }>({
   source: '',
-  onlyActive: true,
+  semesterOnly: true,
   keyword: '',
 })
 
@@ -83,8 +84,8 @@ onMounted(() => {
   const keyword = routeKeyword()
   if (keyword) {
     filters.keyword = keyword
-    // 从办事清单跳到已过期来源通知时，若仍只筛“未过期”会显示空页。
-    filters.onlyActive = false
+    // 从办事清单跳到往期来源通知时，关闭“本学期”筛选避免显示空页。
+    filters.semesterOnly = false
   }
   void loadNotices()
   void loadCalendar()
@@ -104,7 +105,7 @@ watch(
       return
     }
     filters.keyword = keyword
-    filters.onlyActive = false
+    filters.semesterOnly = false
     applyFilters()
   },
 )
@@ -159,7 +160,8 @@ async function loadNotices(): Promise<void> {
       page_size: result.value.page_size,
       exclude_calendar: true,
       source_portal: filters.source || undefined,
-      only_active: filters.onlyActive,
+      only_active: filters.semesterOnly,
+      semester_only: filters.semesterOnly,
       keyword: filters.keyword.trim() || undefined,
     })
     if (requestId !== loadRequestSeq) {
@@ -185,6 +187,7 @@ async function loadCalendar(): Promise<void> {
     const response = await listNotices({
       notice_type: 'calendar',
       only_active: false,
+      semester_only: false,
       page: 1,
       page_size: 5,
     })
@@ -211,7 +214,7 @@ function resetFilters(): void {
     searchTimer = undefined
   }
   filters.source = ''
-  filters.onlyActive = true
+  filters.semesterOnly = true
   filters.keyword = ''
   clearKeywordQuery()
   result.value.page = 1
@@ -340,10 +343,10 @@ function typeClass(type: NoticeType): string {
         />
       </el-select>
 
-      <label class="active-toggle">
-        <input v-model="filters.onlyActive" type="checkbox" @change="applyFilters" />
+      <label class="active-toggle" title="默认只看本学期通知；关闭后可查看往期归档">
+        <input v-model="filters.semesterOnly" type="checkbox" @change="applyFilters" />
         <span aria-hidden="true"></span>
-        未过期
+        本学期
       </label>
 
       <button type="button" class="reset-button" @click="resetFilters">重置</button>

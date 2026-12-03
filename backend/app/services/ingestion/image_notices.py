@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import base64
+import io
+import logging
 import mimetypes
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,9 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.notice import NoticeSnapshot
 from app.services.llm.deepseek import DeepSeekClient
 
+logger = logging.getLogger(__name__)
+
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 DYNAMIC_ATTACHMENT_MARKERS = ("download.jsp", "downloadattachurl", "wbfileid")
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
+VISION_MAX_EDGE = 2048
+VISION_RESIZE_THRESHOLD_BYTES = 2 * 1024 * 1024
+VISION_JPEG_QUALITY = 85
 PLACEHOLDER_CONTENTS = {"正文暂未采集", "正文以图片或附件形式发布"}
 
 
@@ -96,8 +104,53 @@ def image_bytes_to_data_uri(
     mime = _detect_mime(content, content_type, source_url)
     if not mime.startswith("image/"):
         raise ImageParseError(f"附件不是可识别图片：{mime or '未知类型'}")
+    content, mime = _resize_for_vision(content, mime)
     encoded = base64.b64encode(content).decode("ascii")
     return f"data:{mime};base64,{encoded}"
+
+
+def _resize_for_vision(content: bytes, mime: str) -> tuple[bytes, str]:
+    """校历大图先等比缩到长边 2048px 内并压缩为 JPEG，降低视觉输入体积。
+
+    Pillow 缺失或图片无法解析时保留原图，不影响公开抓取与入库。
+    """
+
+    try:
+        from PIL import Image
+    except ImportError:
+        logger.info("未安装 Pillow，图片保持原始大小发送")
+        return content, mime
+
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            image.load()
+            width, height = image.size
+            longest_edge = max(width, height)
+            if longest_edge <= VISION_MAX_EDGE and len(content) <= VISION_RESIZE_THRESHOLD_BYTES:
+                return content, mime
+            if longest_edge > VISION_MAX_EDGE:
+                ratio = VISION_MAX_EDGE / longest_edge
+                image = image.resize(
+                    (max(1, int(width * ratio)), max(1, int(height * ratio))),
+                    Image.LANCZOS,
+                )
+            if image.mode not in {"RGB", "L"}:
+                image = image.convert("RGB")
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=VISION_JPEG_QUALITY, optimize=True)
+            resized = buffer.getvalue()
+    except Exception as exc:  # 压缩失败不得阻塞图片转写
+        logger.warning("图片等比缩放失败，保留原图：%s", exc)
+        return content, mime
+
+    logger.info(
+        "校历/通知图片已缩放压缩：%sx%s %.1fKB -> %.1fKB",
+        width,
+        height,
+        len(content) / 1024,
+        len(resized) / 1024,
+    )
+    return resized, "image/jpeg"
 
 
 async def image_source_to_data_uri(
@@ -162,6 +215,7 @@ async def transcribe_image_links(
     errors: list[str] = []
     for url in urls[:max_images]:
         try:
+            # 先由本地 HTTP 客户端下载并转 base64，避免把校园网外链交给模型服务端抓取。
             data_uri = await image_source_to_data_uri(url, base_dir=base_dir)
             text = await client.extract_image_text(data_uri, title=title)
             if text.strip():
@@ -211,13 +265,17 @@ async def parse_image_notices(
     limit: int | None = None,
     force: bool = False,
     base_dir: Path | None = None,
+    notice_ids: Sequence[int] | None = None,
 ) -> ImageNoticeStats:
     """对数据库中纯图片通知/校历执行一次多模态补解析。"""
 
     stats = ImageNoticeStats()
-    notices = list(
-        await session.scalars(select(NoticeSnapshot).order_by(NoticeSnapshot.id))
-    )
+    statement = select(NoticeSnapshot).order_by(NoticeSnapshot.id)
+    if notice_ids is not None:
+        if not notice_ids:
+            return stats
+        statement = statement.where(NoticeSnapshot.id.in_(list(notice_ids)))
+    notices = list(await session.scalars(statement))
     for notice in notices:
         if not image_attachment_urls(notice.attachment_links or []):
             continue

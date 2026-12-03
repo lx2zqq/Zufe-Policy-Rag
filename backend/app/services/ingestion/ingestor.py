@@ -45,10 +45,12 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 ALLOWED_PORTALS = {"open", "xsgl", "jwc"}
+NOTICE_PORTALS = {"xsgl", "jwc", "zufe"}
 PORTAL_BY_HOST = {
     "open.zufe.edu.cn": "open",
     "xsgl.zufe.edu.cn": "xsgl",
     "jwc.zufe.edu.cn": "jwc",
+    "www.zufe.edu.cn": "zufe",
 }
 VALID_STATUSES = {"effective", "repealed", "pending_review"}
 REVIEW_DOWNLOAD_STATUSES = {"failed", "error", "blocked", "auth_required", "skipped"}
@@ -596,7 +598,7 @@ async def _upsert_notice_item(
     source_portal = _text(item.get("source_portal"))
     notice_type = _text(item.get("notice_type"))
     title = _text(item.get("title"))
-    if not source_url or not title or source_portal not in {"xsgl", "jwc"}:
+    if not source_url or not title or source_portal not in NOTICE_PORTALS:
         stats.notices_failed += 1
         stats.failures.append(f"通知条目字段不完整：{title or '未命名'}")
         return
@@ -639,21 +641,22 @@ async def _upsert_notice_item(
         select(NoticeSnapshot).where(NoticeSnapshot.source_url == source_url).limit(1)
     )
     if existing is None:
-        session.add(
-            NoticeSnapshot(
-                title=title,
-                source_portal=source_portal,
-                notice_type=notice_type,
-                source_url=source_url,
-                publish_date=publish_date,
-                fetched_at=fetched_at,
-                content=content,
-                attachment_links=attachment_links,
-                is_expired=is_expired,
-                embedding=None,
-            )
+        snapshot = NoticeSnapshot(
+            title=title,
+            source_portal=source_portal,
+            notice_type=notice_type,
+            source_url=source_url,
+            publish_date=publish_date,
+            fetched_at=fetched_at,
+            content=content,
+            attachment_links=attachment_links,
+            is_expired=is_expired,
+            embedding=None,
         )
+        session.add(snapshot)
+        await session.flush()
         stats.notices_new += 1
+        stats.notice_changed_ids.append(snapshot.id)
         return
 
     title_changed = existing.title != title
@@ -685,6 +688,7 @@ async def _upsert_notice_item(
     if title_changed or content_changed:
         # 标题或正文变化后旧向量必然失配，等待索引重建重新生成。
         existing.embedding = None
+        stats.notice_changed_ids.append(existing.id)
     stats.notices_updated += 1
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -65,6 +66,9 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"
+    # 校历/图片转写需要更高输出预算；高密度表格图优先低思考模式稳定输出纯文本。
+    deepseek_vision_max_tokens: int = Field(default=4096, ge=1024, le=16384)
+    deepseek_vision_reasoning_effort: str = "low"
     zhipu_api_key: str = ""
     zhipu_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     zhipu_embedding_model: str = "embedding-3"
@@ -82,6 +86,12 @@ class Settings(BaseSettings):
 
     admin_username: str = "admin"
     admin_password: str = ""
+
+    # 通知同步：学期起始日期、每日定时与教务处人工登录会话路径。
+    notice_semester_start_date: date = date(2026, 9, 1)
+    notice_sync_enabled: bool = True
+    notice_sync_hour: int = Field(default=2, ge=0, le=23)
+    zufe_auth_state_path: str = "data/auth/zufe_state.json"
 
     jwt_secret: str = "development-only-change-me"
     jwt_algorithm: str = "HS256"

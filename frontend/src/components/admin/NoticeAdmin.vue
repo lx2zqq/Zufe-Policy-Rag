@@ -95,6 +95,7 @@ async function loadNotices(): Promise<void> {
       notice_type: filters.type || undefined,
       keyword: filters.keyword.trim() || undefined,
       only_active: false,
+      semester_only: false,
     })
   } catch (error) {
     loadError.value = errorMessage(error, '通知列表加载失败')

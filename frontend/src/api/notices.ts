@@ -2,7 +2,7 @@ import http from './http'
 import type { PageQuery, PaginatedResponse } from './types'
 
 export type NoticeType = 'notice' | 'guide' | 'calendar'
-export type NoticeSourcePortal = 'xsgl' | 'jwc'
+export type NoticeSourcePortal = 'xsgl' | 'jwc' | 'zufe'
 
 export interface NoticeAttachment {
   name: string
@@ -28,11 +28,14 @@ export interface NoticeListQuery extends PageQuery {
   notice_type?: NoticeType
   exclude_calendar?: boolean
   only_active?: boolean
+  semester_only?: boolean
   source_portal?: NoticeSourcePortal
   keyword?: string
 }
 
-export type NoticeListResponse = PaginatedResponse<NoticeListItem>
+export interface NoticeListResponse extends PaginatedResponse<NoticeListItem> {
+  semester_start_date?: string | null
+}
 
 export async function listNotices(query: NoticeListQuery = {}): Promise<NoticeListResponse> {
   const { data } = await http.get<NoticeListResponse>('/notices', { params: query })

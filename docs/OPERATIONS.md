@@ -50,11 +50,16 @@ Copy-Item .env.example .env
 | `DATABASE_URL` | asyncpg 连接串，默认 `postgresql+asyncpg://postgres:postgres@localhost:5432/zufe_policy` |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | DeepSeek 对话模型凭据（G0–G3 生成、Agent 规划与重排降级） |
 | `ZHIPU_API_KEY` / `ZHIPU_BASE_URL` / `ZHIPU_EMBEDDING_MODEL` | 智谱向量模型凭据、接口地址与模型名 |
+| `DEEPSEEK_VISION_MAX_TOKENS` / `DEEPSEEK_VISION_REASONING_EFFORT` | 图片转写输出上限（默认 4096）与低思考档位（默认 `low`） |
 | `EMBEDDING_DIM` | 向量维度，默认且当前 Schema 固定为 `1024` |
 | `RERANK_API_KEY` / `RERANK_BASE_URL` / `RERANK_MODEL` | 重排服务配置，模型默认 `BAAI/bge-reranker-v2-m3` |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | 管理员种子账号，密码至少 8 位 |
 | `JWT_SECRET` | JWT 签名密钥，生产环境必须替换为随机长字符串 |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | Docker Compose 数据库初始化参数，需与 `DATABASE_URL` 保持一致 |
+| `NOTICE_SEMESTER_START_DATE` | 通知学期起始日期，默认 `2026-09-01`；`notice` 类型早于该日期的条目会被跳过，指南/校历不受影响 |
+| `NOTICE_SYNC_ENABLED` | 是否启用后端启动补抓与每日定时同步，默认 `true`；pytest 环境自动关闭 |
+| `NOTICE_SYNC_HOUR` | 每日定时同步的本地小时（0–23），默认 `2` |
+| `ZUFE_AUTH_STATE_PATH` | 教务处「校内通知」人工登录会话路径，默认 `data/auth/zufe_state.json` |
 
 > `.env` 已加入 `.gitignore`，请勿提交真实密钥。模板中的占位密码仅用于本地开发，请务必替换。Docker Compose 默认以 `APP_ENV=production` 启动后端，会校验占位 `JWT_SECRET`，未替换时容器不会通过启动检查。
 
@@ -218,7 +223,7 @@ docker compose down -v         # 连同数据卷一起删除（谨慎）
 python .\scripts\crawl_policies.py --smoke
 ```
 
-- 只访问 `open.zufe.edu.cn`、`xsgl.zufe.edu.cn`、`jwc.zufe.edu.cn`。
+- 只访问 `open.zufe.edu.cn`、`xsgl.zufe.edu.cn`、`jwc.zufe.edu.cn`、`www.zufe.edu.cn`。
 - 单次请求间隔 0.5–1.0 秒；已下载文件存在时自动断点跳过。
 - 统一身份认证跳转、401/403 与纯 JavaScript 空壳页只记日志、不强行抓取。
 - 生成 `data/manifests/policies_manifest.json`、`data/manifests/policies_manifest.csv` 与 `data/raw/{portal}/` 原始文件。
@@ -232,12 +237,23 @@ python .\scripts\crawl_notices.py --smoke
 
 生成 `data/manifests/notices_manifest.json`，每条记录包含 `publish_date` 与精确的 `fetched_at`。图片型正文会保留图片链接到 `attachment_links` 并标记待核对；配置 `DEEPSEEK_API_KEY` 后，采集与入库阶段都会尝试多模态转写为正文，失败则降级保留标题。
 
-全量采集可执行：
+本学期全量采集可执行：
 
 ```powershell
 python .\scripts\crawl_policies.py --full
 python .\scripts\crawl_notices.py --full
 ```
+
+- `notice` 类型只保留 `NOTICE_SEMESTER_START_DATE` 之后的条目；列表页全部早于该日期时停止继续翻页，正文发布日期更早也会二次跳过。
+- 自动抓取学生处“学生资助 / 评奖评优 / 公示公告”及首页可发现的“资助育人”等公开新闻栏目，同时抓取学校官网 `www.zufe.edu.cn` 通知公告。
+- 教务处「校内通知」需要先人工登录并保存会话（见 6.4）；会话缺失或过期时只跳过该认证栏目，公开栏目继续同步。
+- 增量采集最近 2 天：
+
+```powershell
+python .\scripts\crawl_notices.py --since-days 2
+```
+
+增量模式只抓 `notice` 类型，跳过清单中已存在的 `source_url`，适合容器启动补抓和每日定时任务。
 
 ### 4.4 人工复核核验清单
 
@@ -332,8 +348,9 @@ python -m app.cli parse-image-notices --limit 50
 ```
 
 - 默认只处理正文为空、仅剩标题或校历短正文的图片通知；`--force` 可重新转写全部含图片通知。
-- 图片会下载并转为 base64 data URI 后交给 DeepSeek Vision，避免校园网图片无法被公网直接拉取。
-- 转写成功后立即重算该批通知的 Embedding；单条失败只记录日志，不阻塞其余记录。
+- 图片先由本地 HTTP 客户端下载；长边超过 2048px 或超过 2MB 的大图会用 Pillow 等比缩放并 JPEG 压缩，再转为 base64 data URI 交给 DeepSeek Vision，避免校园网图片或超大图导致模型返回空内容。
+- 图片转写默认 `max_tokens=4096` 且使用 `reasoning_effort=low`（可在 `.env` 调整 `DEEPSEEK_VISION_MAX_TOKENS` / `DEEPSEEK_VISION_REASONING_EFFORT`）；模型不支持低思考档位时会自动降级重试。
+- 转写成功后立即重算该批通知的 Embedding；单条失败只记录日志，不阻塞其余记录；空回答报错会带上 `finish_reason`、模型名与是否存在 `reasoning_content`。
 
 ### 6.3 启动后端与索引
 
@@ -348,6 +365,47 @@ Invoke-RestMethod http://localhost:8000/api/v1/health | ConvertTo-Json -Depth 6
 ```
 
 其中 `bm25.status` 为 `ready`，并显示 `policy_chunks` 与 `notices` 索引数量。若未启动应用生命周期或索引加载失败，则显示 `not_initialized`。
+
+### 6.4 教务处「校内通知」登录与通知增量同步
+
+教务处「校内通知」位于统一身份认证之后，登录过程必须由人工输入账号、密码与图片验证码。系统只保存浏览器会话，不保存明文密码，也不自动识别或破解验证码。
+
+安装可选的 Playwright 依赖与 Chromium 内核（PowerShell，仓库根目录）：
+
+```powershell
+.\backend\.venv\Scripts\Activate.ps1
+python -m pip install -e "./backend[dev,crawler]"
+python -m playwright install chromium
+```
+
+打开有头浏览器并完成人工登录：
+
+```powershell
+python -m app.cli login-zufe
+```
+
+- 默认打开教务处「校内通知」列表并跳转统一身份认证。
+- 登录成功、页面回到学校域名后，自动保存到 `ZUFE_AUTH_STATE_PATH`（默认 `data/auth/zufe_state.json`）。
+- 可通过 `--state-path`、`--portal-url`、`--timeout 600` 覆盖默认值。
+- `data/auth/` 已加入 `.gitignore`，任何 Cookie/会话文件都不会被提交。
+
+执行一次通知同步（默认最近 2 天增量）：
+
+```powershell
+python -m app.cli sync-notices --since-days 2
+```
+
+按本学期全量同步（通知、指南与校历）：
+
+```powershell
+python -m app.cli sync-notices --full-semester
+```
+
+同步流水线依次完成：增量抓取 → 通知入库 → 纯图片通知多模态解析 → 仅对新增/正文变更通知重算 Embedding → 重建 BM25 → 写入 `data/logs/notice_sync_state.json`。状态文件包含 `last_sync_at`、`last_success_date`、`added_count`、`updated_count`、`auth_expired` 与 `last_error`。
+
+后端容器启动时会自动补抓一次（从未成功或上次成功不是今天），并在每天 `NOTICE_SYNC_HOUR`（默认 02:00）执行增量同步。设置 `NOTICE_SYNC_ENABLED=false` 可关闭自动任务；管理后台仍可手动触发。
+
+若教务处登录会话过期，抓取日志会出现 warning，同步状态标记 `auth_expired=true`，认证栏目被跳过，公开栏目不受影响。此时重新执行 `login-zufe` 即可。
 
 ---
 
@@ -477,9 +535,23 @@ Invoke-RestMethod -Method Post -Uri "$base/admin/index/rebuild" `
 Invoke-RestMethod -Method Post -Uri "$base/admin/notices/refresh" `
   -Headers $headers -ContentType "application/json" `
   -Body '{"mode":"smoke"}'
+
+# 查看通知同步状态（含 auth_expired 会话过期提醒）
+Invoke-RestMethod -Method Get -Uri "$base/admin/notices/sync-status" `
+  -Headers $headers | ConvertTo-Json -Depth 6
+
+# 立即增量同步通知（抓取 → 图片解析 → 向量化 → BM25）
+Invoke-RestMethod -Method Post -Uri "$base/admin/notices/sync" `
+  -Headers $headers -ContentType "application/json" `
+  -Body '{"mode":"incremental","since_days":2}'
+
+# 按本学期全量同步
+Invoke-RestMethod -Method Post -Uri "$base/admin/notices/sync" `
+  -Headers $headers -ContentType "application/json" `
+  -Body '{"mode":"full_semester"}'
 ```
 
-> 管理端全部接口要求 `role == "admin"`，学生访问返回 403。上传接口依赖 `python-multipart`，重新执行 `python -m pip install -e ".[dev]"` 即可安装。
+> 管理端全部接口要求 `role == "admin"`，学生访问返回 403。上传接口依赖 `python-multipart`，重新执行 `python -m pip install -e ".[dev]"` 即可安装。管理后台首页会展示上次同步时间、成功日期、新增/更新数量；`auth_expired=true` 时提示运行 `python -m app.cli login-zufe`。
 
 ---
 
@@ -492,8 +564,8 @@ Invoke-RestMethod -Method Post -Uri "$base/admin/notices/refresh" `
 | `ChatView.vue` | 年级/类别/模式控制栏；新建、回放、删除会话；G0–G3 SSE 流式回答；Agent 执行轨迹；引用徽标点击定位原文；追问快捷选项；模式、耗时、Token、版本冲突/拒答/降级标签；有用/无用反馈；移动端会话与证据抽屉 |
 | `VersionCompareView.vue` | 效力/来源/分类/关键词筛选与分页；政策详情与完整条款；废止关系链；手动双选与关系链一键对比；左右分栏新增/删除/修改高亮 |
 | `ProcessView.vue` | 分类筛选、流程卡片与详情；步骤/材料/地点/时限/依据条款；缺失字段统一浅灰标注“未在公开材料中找到” |
-| `NoticeView.vue` | 通知/指南/校历与“仅看未过期”筛选；发布日期、抓取时间、正文摘要、原文与附件链接；校历快照侧栏 |
-| `AdminView.vue` | 知识库健康度九项指标；索引重建与通知刷新；文档上传/预览/元数据编辑；版本关系登记；通知过期标记与修正；学生反馈核验与备注 |
+| `NoticeView.vue` | 通知/指南/校历与“本学期”筛选（关闭后查看往期归档）；发布日期、抓取时间、正文摘要、原文与附件链接；校历快照侧栏 |
+| `AdminView.vue` | 知识库健康度九项指标；索引重建；通知同步状态与“立即同步通知”；教务会话过期提醒；文档上传/预览/元数据编辑；版本关系登记；通知过期标记与修正；学生反馈核验与备注 |
 
 SSE 消费器位于 `frontend/src/api/sse.ts`，使用原生 `fetch + ReadableStream`，支持 Bearer Token、UTF-8 分片解码、粘包处理、`AbortController` 中断与 `trace / citations / clarification / token / done / error` 事件分发。`vite.config.ts` 已关闭代理超时并禁用缓存/缓冲，确保开发环境实时流式输出。
 
@@ -527,8 +599,8 @@ npm run dev
 7. 打开“政策版本”，筛选效力/来源/分类/关键词；打开政策详情查看条款和废止关系链。
 8. 在目录中把两份政策设为旧版/新版并开始对比，确认新增、删除、修改条款左右分栏高亮；也可在详情关系链中一键对比。
 9. 打开“办事流程”，切换分类与事项，确认缺失字段为浅灰“未在公开材料中找到”。
-10. 打开“时效通知”，切换通知/指南/校历，勾选“仅看未过期”，展开正文并打开附件和校历图片链接。
-11. 管理员打开“管理后台”，确认九项健康指标、BM25 同步状态与刷新时间；各 Tab 可加载文档、版本关系、通知与反馈列表。
+10. 打开“时效通知”，切换通知/指南/校历，确认“本学期”默认开启；关闭后能查看往期归档通知。展开正文并打开附件和校历图片链接。
+11. 管理员打开“管理后台”，确认九项健康指标、BM25 同步状态、通知同步状态与上次同步时间；各 Tab 可加载文档、版本关系、通知与反馈列表，并可点击“立即同步通知”。
 12. 窄屏或手机尺寸下确认问答页出现“会话/证据”抽屉入口，核心页面无横向溢出。
 
 ---
@@ -725,9 +797,10 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | `DELETE` | `/qa/sessions/{session_id}` | 删除会话及其记录 |
 | `POST` | `/feedback` | 提交问答反馈 |
 | `GET` | `/policies` | 分页浏览/搜索政策 |
+| `GET` | `/policies/meta` | 政策分类、来源与状态等元数据 |
 | `GET` | `/policies/{doc_id}` | 政策详情、条款与版本关系链 |
 | `GET` | `/policies/compare` | 两份政策的条款级 Diff |
-| `GET` | `/notices` | 查询通知、指南与校历快照 |
+| `GET` | `/notices` | 查询通知、指南与校历快照；`semester_only=true` 默认只看本学期通知 |
 | `GET` | `/processes` | 查询结构化办事流程清单 |
 | `POST` | `/admin/policies/upload` | 上传政策并解析/切分预览；Embedding 可用时自动向量化并返回 `embedded_chunks` |
 | `PATCH` | `/admin/policies/{doc_id}` | 编辑政策元数据 |
@@ -738,6 +811,8 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | `POST` | `/admin/policy-relations` | 登记或修改版本关系 |
 | `POST` | `/admin/index/rebuild` | 补全向量并热重建 BM25 |
 | `POST` | `/admin/notices/refresh` | 触发通知/校历白名单刷新 |
+| `GET` | `/admin/notices/sync-status` | 通知同步状态、上次成功日期与登录会话提醒 |
+| `POST` | `/admin/notices/sync` | 立即执行通知增量/本学期全量同步 |
 | `PATCH` | `/admin/notices/{notice_id}` | 标记通知过期或修正元数据 |
 | `GET` | `/admin/feedbacks` | 查看学生反馈 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈 |
@@ -749,7 +824,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 Authorization: Bearer <access_token>
 ```
 
-> 共 28 个路径方法（4 系统与认证 + 11 学生端 + 13 管理端）。`GET /policies`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 免登录开放；携带非法 Token 时仍返回 401。游客问答可用，但强制使用 G3 且不落库；非管理员登录用户同样强制 G3 并忽略 `ablation`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
+> 共 31 个路径方法（4 系统与认证 + 11 学生端 + 1 政策元数据 + 15 管理端）。`GET /policies`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 免登录开放；携带非法 Token 时仍返回 401。游客问答可用，但强制使用 G3 且不落库；非管理员登录用户同样强制 G3 并忽略 `ablation`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
 
 ---
 
@@ -795,6 +870,6 @@ docker compose ps
 
 - 系统仅用于政策查询与辅助理解，不替代学校有关部门的正式解释。
 - 不进行个人资格判定，不根据个人数据输出“符合/不符合”的绝对结论。
-- 不抓取需要登录、绕过认证或纯 JS 动态加载的内容。
+- 不绕过统一身份认证、不自动破解验证码；教务处「校内通知」仅通过人工登录后复用本地浏览器会话，会话过期时跳过认证栏目。
 - 办事流程中缺失字段统一标注“未在公开材料中找到”，不允许模型猜测补全。
 - JWT 密钥和管理员密码不得使用模板默认值进入生产环境。

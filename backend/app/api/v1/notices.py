@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_optional_current_user
+from app.core.config import settings
 from app.core.database import get_db
 from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyDocument
@@ -25,7 +26,7 @@ from app.services.ingestion.process_defaults import normalize_checklist_fields
 router = APIRouter(tags=["通知与流程"])
 
 NoticeType = Literal["notice", "guide", "calendar"]
-SourcePortal = Literal["xsgl", "jwc"]
+SourcePortal = Literal["xsgl", "jwc", "zufe"]
 
 
 @router.get(
@@ -39,6 +40,7 @@ async def list_notices(
     notice_type: NoticeType | None = Query(default=None),
     exclude_calendar: bool = Query(default=False),
     only_active: bool = Query(default=True),
+    semester_only: bool = Query(default=True),
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
     db: AsyncSession = Depends(get_db),
@@ -51,6 +53,15 @@ async def list_notices(
         conditions.append(NoticeSnapshot.notice_type != "calendar")
     if only_active:
         conditions.append(NoticeSnapshot.is_expired.is_(False))
+    if semester_only:
+        # notice 按学期截断；指南与校历属于长期材料，不受发布日期限制。
+        conditions.append(
+            or_(
+                NoticeSnapshot.notice_type.in_(("guide", "calendar")),
+                NoticeSnapshot.publish_date.is_(None),
+                NoticeSnapshot.publish_date >= settings.notice_semester_start_date,
+            )
+        )
     if source_portal:
         conditions.append(NoticeSnapshot.source_portal == source_portal)
     if keyword and keyword.strip():
@@ -99,6 +110,9 @@ async def list_notices(
         page_size=page_size,
         total=total,
         pages=math.ceil(total / page_size) if total else 0,
+        semester_start_date=(
+            settings.notice_semester_start_date if semester_only else None
+        ),
     )
 
 

@@ -1,4 +1,4 @@
-"""后端维护命令：管理员初始化、语料入库与批量向量化。
+"""后端维护命令：管理员初始化、语料入库、向量化与通知同步。
 
 用法：
     python -m app.cli seed-admin
@@ -6,6 +6,8 @@
     python -m app.cli ingest --policies ... --notices ...
     python -m app.cli embed --batch-size 16 [--force]
     python -m app.cli parse-image-notices [--limit 50] [--force]
+    python -m app.cli login-zufe [--state-path data/auth/zufe_state.json]
+    python -m app.cli sync-notices [--full-semester | --since-days 2]
     zufe-seed-admin
 """
 
@@ -153,6 +155,57 @@ async def _run_parse_image_notices(limit: int, force: bool) -> int:
             await embed_client.aclose()
 
 
+async def _run_login_zufe(
+    state_path: Path | None,
+    portal_url: str | None,
+    timeout_seconds: int,
+) -> int:
+    from app.services.ingestion.zufe_auth import (
+        ZufeAuthError,
+        login_interactive,
+    )
+
+    try:
+        path = await login_interactive(
+            state_path=state_path,
+            portal_url=portal_url,
+            timeout_seconds=timeout_seconds,
+        )
+    except ZufeAuthError as exc:
+        print(f"登录会话保存失败：{exc}", file=sys.stderr)
+        return 1
+    print(f"登录会话已保存：{path}")
+    return 0
+
+
+def _run_sync_notices(full_semester: bool, since_days: int | None) -> int:
+    from app.services.ingestion.notice_sync import (
+        NoticeSyncError,
+        NoticeSyncInProgressError,
+        NoticeSyncService,
+    )
+
+    async def scenario() -> int:
+        service = NoticeSyncService()
+        async with AsyncSessionLocal() as db:
+            try:
+                result = await service.run(
+                    db,
+                    mode="full_semester" if full_semester else "incremental",
+                    since_days=None if full_semester else (since_days or 2),
+                )
+            except NoticeSyncInProgressError as exc:
+                print(f"通知同步跳过：{exc}", file=sys.stderr)
+                return 1
+            except NoticeSyncError as exc:
+                print(f"通知同步失败：{exc}", file=sys.stderr)
+                return 1
+        print(result.render_report())
+        return 0
+
+    return asyncio.run(scenario())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ZUFE Policy RAG 后端维护命令")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -207,6 +260,46 @@ def main() -> None:
         help="忽略已有正文，重新转写所有含图片的通知",
     )
 
+    login_parser = subparsers.add_parser(
+        "login-zufe",
+        help="打开有头浏览器人工登录教务处并保存会话",
+    )
+    login_parser.add_argument(
+        "--state-path",
+        type=Path,
+        help=f"会话保存路径，默认读取 ZUFE_AUTH_STATE_PATH（当前 {settings.zufe_auth_state_path}）",
+    )
+    login_parser.add_argument(
+        "--portal-url",
+        "--url",
+        dest="portal_url",
+        default=None,
+        help="登录成功目标页面，默认教务处「校内通知」列表",
+    )
+    login_parser.add_argument(
+        "--timeout",
+        type=int,
+        default=600,
+        help="等待人工完成登录的秒数，默认 600",
+    )
+
+    sync_parser = subparsers.add_parser(
+        "sync-notices",
+        help="抓取本学期或最近 N 天通知并入库、向量化、刷新 BM25",
+    )
+    sync_group = sync_parser.add_mutually_exclusive_group()
+    sync_group.add_argument(
+        "--full-semester",
+        action="store_true",
+        help="按本学期全量同步通知、指南与校历",
+    )
+    sync_group.add_argument(
+        "--since-days",
+        type=int,
+        metavar="N",
+        help="增量同步最近 N 天通知，默认 2 天",
+    )
+
     args = parser.parse_args()
     if args.command == "seed-admin":
         if not args.password:
@@ -242,6 +335,22 @@ def main() -> None:
         raise SystemExit(
             asyncio.run(_run_parse_image_notices(args.limit, args.force))
         )
+
+    if args.command == "login-zufe":
+        if args.timeout < 1:
+            print("登录等待时间必须大于 0 秒", file=sys.stderr)
+            raise SystemExit(1)
+        raise SystemExit(
+            asyncio.run(
+                _run_login_zufe(args.state_path, args.portal_url, args.timeout)
+            )
+        )
+
+    if args.command == "sync-notices":
+        if args.since_days is not None and args.since_days < 1:
+            print("通知同步失败：--since-days 必须大于 0", file=sys.stderr)
+            raise SystemExit(1)
+        raise SystemExit(_run_sync_notices(args.full_semester, args.since_days))
 
 
 if __name__ == "__main__":

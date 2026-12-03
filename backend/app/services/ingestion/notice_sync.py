@@ -1,0 +1,429 @@
+"""通知增量同步：抓取、入库、图片解析、向量化、BM25 与状态持久化。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import PROJECT_ROOT, settings
+from app.services.embedding.service import EmbeddingStats, embed_notice_snapshots
+from app.services.ingestion.image_notices import ImageNoticeStats, parse_image_notices
+from app.services.ingestion.ingestor import ingest_corpus
+from app.services.ingestion.zufe_auth import resolve_auth_state_path
+from app.services.llm.deepseek import DeepSeekClient
+from app.services.llm.zhipu import ZhipuEmbeddingClient
+from app.services.retrieval.bm25_index import bm25_index
+
+logger = logging.getLogger(__name__)
+
+SyncMode = Literal["incremental", "full_semester"]
+CRAWL_STATUS_FILENAME = "crawl_notices_status.json"
+SYNC_STATE_FILENAME = "notice_sync_state.json"
+DEFAULT_SINCE_DAYS = 2
+CRAWL_TIMEOUT_SECONDS = 900
+
+CrawlerRunner = Callable[[SyncMode, int | None], Awaitable[str | None]]
+
+
+class NoticeSyncError(RuntimeError):
+    """通知同步过程中的可读错误。"""
+
+
+class NoticeSyncInProgressError(NoticeSyncError):
+    """同一进程已有同步任务在执行。"""
+
+
+@dataclass(slots=True)
+class NoticeSyncState:
+    last_sync_at: str | None = None
+    last_success_date: str | None = None
+    added_count: int = 0
+    updated_count: int = 0
+    auth_expired: bool = False
+    last_error: str | None = None
+    last_mode: str | None = None
+    last_elapsed_seconds: float = 0.0
+    auth_message: str | None = None
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "last_sync_at": self.last_sync_at,
+            "last_success_date": self.last_success_date,
+            "added_count": self.added_count,
+            "updated_count": self.updated_count,
+            "auth_expired": self.auth_expired,
+            "last_error": self.last_error,
+            "last_mode": self.last_mode,
+            "last_elapsed_seconds": self.last_elapsed_seconds,
+            "auth_message": self.auth_message,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> NoticeSyncState:
+        return cls(
+            last_sync_at=_text(payload.get("last_sync_at")),
+            last_success_date=_text(payload.get("last_success_date")),
+            added_count=_int(payload.get("added_count")),
+            updated_count=_int(payload.get("updated_count")),
+            auth_expired=bool(payload.get("auth_expired", False)),
+            last_error=_text(payload.get("last_error")),
+            last_mode=_text(payload.get("last_mode")),
+            last_elapsed_seconds=_float(payload.get("last_elapsed_seconds")),
+            auth_message=_text(payload.get("auth_message")),
+        )
+
+
+@dataclass(slots=True)
+class NoticeSyncResult:
+    state: NoticeSyncState
+    mode: SyncMode
+    added_count: int
+    updated_count: int
+    embedded_count: int
+    image_updated_count: int
+    elapsed_seconds: float
+    log_tail: str | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    def render_report(self) -> str:
+        lines = [
+            "通知同步完成",
+            f"- 模式：{self.mode}",
+            f"- 上次同步：{self.state.last_sync_at or '从未'}",
+            f"- 成功日期：{self.state.last_success_date or '未成功'}",
+            f"- 新增通知：{self.added_count}",
+            f"- 更新通知：{self.updated_count}",
+            f"- 图片补解析：{self.image_updated_count}",
+            f"- 重算向量：{self.embedded_count}",
+            f"- 耗时：{self.elapsed_seconds:.2f}s",
+        ]
+        if self.state.auth_expired:
+            lines.append(
+                f"- 教务处会话：已过期/缺失（{self.state.auth_message or '请重新登录'}）"
+            )
+        if self.state.last_error:
+            lines.append(f"- 错误：{self.state.last_error}")
+        return "\n".join(lines)
+
+
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    stripped = str(value).strip()
+    return stripped or None
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value: Any) -> float:
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _configured_data_dir() -> Path:
+    configured = os.environ.get("APP_DATA_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return PROJECT_ROOT / "data"
+
+
+def _configured_project_root() -> Path:
+    configured = os.environ.get("APP_PROJECT_ROOT", "").strip()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    data_dir = os.environ.get("APP_DATA_DIR", "").strip()
+    if data_dir:
+        return Path(data_dir).expanduser().resolve().parent
+    return PROJECT_ROOT
+
+
+class NoticeSyncService:
+    """串联抓取、入库与索引刷新；runner 可注入以便离线测试。"""
+
+    def __init__(
+        self,
+        *,
+        runner: CrawlerRunner | None = None,
+        state_path: str | Path | None = None,
+        manifest_path: str | Path | None = None,
+        crawl_status_path: str | Path | None = None,
+        project_root: str | Path | None = None,
+    ) -> None:
+        self._lock = asyncio.Lock()
+        self.project_root = Path(project_root).expanduser().resolve() if project_root else (
+            _configured_project_root()
+        )
+        data_dir = _configured_data_dir()
+        self.state_path = (
+            Path(state_path).expanduser().resolve()
+            if state_path is not None
+            else data_dir / "logs" / SYNC_STATE_FILENAME
+        )
+        self.manifest_path = (
+            Path(manifest_path).expanduser().resolve()
+            if manifest_path is not None
+            else data_dir / "manifests" / "notices_manifest.json"
+        )
+        self.crawl_status_path = (
+            Path(crawl_status_path).expanduser().resolve()
+            if crawl_status_path is not None
+            else data_dir / "logs" / CRAWL_STATUS_FILENAME
+        )
+        self.runner: CrawlerRunner = runner or self._run_default_crawler
+
+    @property
+    def is_running(self) -> bool:
+        return self._lock.locked()
+
+    def auth_state_exists(self) -> bool:
+        return resolve_auth_state_path().exists()
+
+    def read_state(self) -> NoticeSyncState:
+        if not self.state_path.exists():
+            return NoticeSyncState()
+        try:
+            payload = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.warning("通知同步状态文件无法读取，将重新初始化：%s", self.state_path)
+            return NoticeSyncState()
+        if not isinstance(payload, dict):
+            return NoticeSyncState()
+        return NoticeSyncState.from_payload(payload)
+
+    def _write_state(self, state: NoticeSyncState) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.state_path.with_name(f"{self.state_path.name}.tmp")
+        temporary.write_text(
+            json.dumps(state.to_payload(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(self.state_path)
+
+    def _read_crawl_status(self) -> dict[str, Any]:
+        if not self.crawl_status_path.exists():
+            return {}
+        try:
+            payload = json.loads(self.crawl_status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.warning("通知抓取状态文件无法读取：%s", self.crawl_status_path)
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    async def run(
+        self,
+        session: AsyncSession,
+        *,
+        mode: SyncMode = "incremental",
+        since_days: int | None = DEFAULT_SINCE_DAYS,
+    ) -> NoticeSyncResult:
+        if mode not in {"incremental", "full_semester"}:
+            raise NoticeSyncError("同步模式仅支持 incremental 或 full_semester")
+        if since_days is not None and since_days < 1:
+            raise NoticeSyncError("since_days 必须大于 0")
+        if self._lock.locked():
+            raise NoticeSyncInProgressError("已有通知同步任务正在执行，请稍后重试")
+
+        async with self._lock:
+            return await self._run_locked(session, mode=mode, since_days=since_days)
+
+    async def _run_locked(
+        self,
+        session: AsyncSession,
+        *,
+        mode: SyncMode,
+        since_days: int | None,
+    ) -> NoticeSyncResult:
+        started = time.perf_counter()
+        previous = self.read_state()
+        auth_expired = previous.auth_expired
+        auth_message = previous.auth_message
+        warnings: list[str] = []
+        log_tail: str | None = None
+
+        try:
+            log_tail = await self.runner(mode, since_days)
+            crawl_status = self._read_crawl_status()
+            auth_expired = bool(crawl_status.get("auth_expired", auth_expired))
+            auth_message = _text(crawl_status.get("auth_message")) or auth_message
+
+            if not self.manifest_path.exists():
+                raise NoticeSyncError(
+                    "通知采集完成但未生成核验清单，请检查 crawl_notices.log"
+                )
+
+            stats = await ingest_corpus(
+                session,
+                notices_manifest=self.manifest_path,
+                project_root=self.project_root,
+            )
+            await session.commit()
+
+            changed_ids = list(dict.fromkeys(stats.notice_changed_ids))
+            image_stats = ImageNoticeStats()
+            if changed_ids and settings.deepseek_api_key:
+                image_stats = await self._parse_images(session, changed_ids)
+            elif changed_ids:
+                warnings.append("未配置 DEEPSEEK_API_KEY，跳过纯图片通知多模态解析")
+                logger.info("未配置 DEEPSEEK_API_KEY，跳过图片通知解析")
+
+            embed_targets = list(
+                dict.fromkeys([*changed_ids, *image_stats.updated_ids])
+            )
+            embed_stats = EmbeddingStats()
+            if embed_targets and settings.zhipu_api_key:
+                embed_stats = await self._embed_notices(session, embed_targets)
+            elif embed_targets:
+                warnings.append("未配置 ZHIPU_API_KEY，跳过通知 embedding 重算")
+                logger.info("未配置 ZHIPU_API_KEY，跳过通知 embedding 重算")
+
+            await bm25_index.rebuild_from_db(session)
+            elapsed = time.perf_counter() - started
+            last_error = None
+            if stats.notices_failed:
+                last_error = f"{stats.notices_failed} 条通知入库失败，详见 crawl_notices.log"
+            elif embed_stats.failed:
+                last_error = f"{embed_stats.failed} 条通知向量化失败"
+
+            state = NoticeSyncState(
+                last_sync_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                last_success_date=date.today().isoformat(),
+                added_count=stats.notices_new,
+                updated_count=stats.notices_updated,
+                auth_expired=auth_expired,
+                last_error=last_error,
+                last_mode=mode,
+                last_elapsed_seconds=round(elapsed, 3),
+                auth_message=auth_message,
+            )
+            self._write_state(state)
+            return NoticeSyncResult(
+                state=state,
+                mode=mode,
+                added_count=stats.notices_new,
+                updated_count=stats.notices_updated,
+                embedded_count=embed_stats.notice_embedded,
+                image_updated_count=image_stats.updated,
+                elapsed_seconds=round(elapsed, 3),
+                log_tail=log_tail[-1500:] if log_tail else None,
+                warnings=warnings,
+            )
+        except Exception as exc:
+            elapsed = time.perf_counter() - started
+            message = str(exc) if isinstance(exc, NoticeSyncError) else f"通知同步失败：{exc}"
+            state = NoticeSyncState(
+                last_sync_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                last_success_date=previous.last_success_date,
+                added_count=0,
+                updated_count=0,
+                auth_expired=auth_expired,
+                last_error=message,
+                last_mode=mode,
+                last_elapsed_seconds=round(elapsed, 3),
+                auth_message=auth_message,
+            )
+            self._write_state(state)
+            logger.exception("通知同步失败")
+            if isinstance(exc, NoticeSyncError):
+                raise
+            raise NoticeSyncError(message) from exc
+
+    async def _parse_images(
+        self,
+        session: AsyncSession,
+        notice_ids: list[int],
+    ) -> ImageNoticeStats:
+        client = DeepSeekClient()
+        try:
+            stats = await parse_image_notices(
+                session,
+                client=client,
+                notice_ids=notice_ids,
+                base_dir=self.project_root,
+            )
+            await session.commit()
+            return stats
+        finally:
+            await client.aclose()
+
+    async def _embed_notices(
+        self,
+        session: AsyncSession,
+        notice_ids: list[int],
+    ) -> EmbeddingStats:
+        client = ZhipuEmbeddingClient()
+        try:
+            return await embed_notice_snapshots(
+                session,
+                client=client,
+                notice_ids=notice_ids,
+            )
+        finally:
+            await client.aclose()
+
+    async def _run_default_crawler(
+        self,
+        mode: SyncMode,
+        since_days: int | None,
+    ) -> str | None:
+        return await asyncio.to_thread(
+            self._run_crawler_subprocess,
+            mode,
+            since_days,
+        )
+
+    def _run_crawler_subprocess(
+        self,
+        mode: SyncMode,
+        since_days: int | None,
+    ) -> str:
+        script = self.project_root / "scripts" / "crawl_notices.py"
+        if not script.exists():
+            raise NoticeSyncError(f"未找到通知采集脚本：{script}")
+        arguments = [sys.executable, str(script)]
+        if mode == "full_semester":
+            arguments.append("--semester")
+        else:
+            arguments.extend(["--since-days", str(since_days or DEFAULT_SINCE_DAYS)])
+
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        try:
+            completed = subprocess.run(
+                arguments,
+                cwd=self.project_root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=CRAWL_TIMEOUT_SECONDS,
+                check=False,
+                env=env,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise NoticeSyncError("通知采集超时") from exc
+        output = (completed.stdout or "") + (completed.stderr or "")
+        if completed.returncode != 0:
+            logger.error("通知采集失败（退出码 %s）：%s", completed.returncode, output[-1500:])
+            raise NoticeSyncError(
+                f"通知采集失败（退出码 {completed.returncode}），请检查 crawl_notices.log"
+            )
+        return output

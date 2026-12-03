@@ -19,6 +19,7 @@ export const SOURCE_PORTAL_LABELS: Record<PolicySourcePortal, string> = {
 export const NOTICE_SOURCE_PORTAL_LABELS: Record<NoticeSourcePortal, string> = {
   xsgl: '学生处',
   jwc: '教务处',
+  zufe: '学校官网',
 }
 
 export const NOTICE_TYPE_LABELS: Record<NoticeType, string> = {

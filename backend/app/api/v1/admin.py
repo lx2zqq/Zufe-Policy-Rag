@@ -16,9 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import (
     get_llm_clients,
     get_notice_refresh_service,
+    get_notice_sync_service,
     require_admin,
 )
 from app.api.v1.notices import build_process_checklist_items
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.feedback import Feedback
@@ -36,6 +38,8 @@ from app.schemas.admin import (
     IndexRebuildResponse,
     NoticeRefreshRequest,
     NoticeRefreshResponse,
+    NoticeSyncRequest,
+    NoticeSyncStatusResponse,
     NoticeUpdateRequest,
     NoticeUpdateResponse,
     PolicyChunkPreview,
@@ -58,6 +62,12 @@ from app.services.admin.policy_admin import (
     upsert_policy_relation,
 )
 from app.services.embedding.service import embed_document_chunks, embed_missing
+from app.services.ingestion.notice_sync import (
+    NoticeSyncError,
+    NoticeSyncInProgressError,
+    NoticeSyncService,
+    NoticeSyncState,
+)
 from app.services.ingestion.process_defaults import (
     CHECKLIST_KEYS,
     normalize_checklist_fields,
@@ -486,6 +496,75 @@ async def refresh_notices(
         elapsed_seconds=result.elapsed_seconds,
         bm25=result.bm25,
         log_tail=result.log_tail,
+    )
+
+
+@router.get(
+    "/notices/sync-status",
+    response_model=NoticeSyncStatusResponse,
+    summary="查看通知增量同步状态与登录会话提醒",
+)
+async def notice_sync_status(
+    service: NoticeSyncService = Depends(get_notice_sync_service),
+    _: User = Depends(require_admin),
+) -> NoticeSyncStatusResponse:
+    return _sync_status_response(service, service.read_state())
+
+
+@router.post(
+    "/notices/sync",
+    response_model=NoticeSyncStatusResponse,
+    summary="立即执行通知增量同步",
+)
+async def sync_notices(
+    payload: NoticeSyncRequest,
+    db: AsyncSession = Depends(get_db),
+    service: NoticeSyncService = Depends(get_notice_sync_service),
+    _: User = Depends(require_admin),
+) -> NoticeSyncStatusResponse:
+    try:
+        result = await service.run(
+            db,
+            mode=payload.mode,
+            since_days=payload.since_days,
+        )
+    except NoticeSyncInProgressError as exc:
+        raise AppError(409, "NOTICE_SYNC_IN_PROGRESS", str(exc)) from exc
+    except NoticeSyncError as exc:
+        await db.rollback()
+        raise AppError(502, "NOTICE_SYNC_FAILED", str(exc)) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("通知同步异常")
+        raise AppError(
+            502,
+            "NOTICE_SYNC_FAILED",
+            "通知同步失败，请稍后重试",
+        ) from exc
+
+    return _sync_status_response(
+        service,
+        result.state,
+        message=f"同步完成：新增 {result.added_count} 条，更新 {result.updated_count} 条",
+        warnings=result.warnings,
+    )
+
+
+def _sync_status_response(
+    service: NoticeSyncService,
+    state: NoticeSyncState,
+    *,
+    message: str | None = None,
+    warnings: list[str] | None = None,
+) -> NoticeSyncStatusResponse:
+    return NoticeSyncStatusResponse(
+        **state.to_payload(),
+        running=service.is_running,
+        auth_state_exists=service.auth_state_exists(),
+        semester_start_date=settings.notice_semester_start_date,
+        sync_enabled=settings.notice_sync_enabled,
+        message=message,
+        warnings=warnings or [],
     )
 
 

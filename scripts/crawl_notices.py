@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import json
 import logging
+import os
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlparse
@@ -17,6 +19,7 @@ from bs4 import BeautifulSoup
 
 from _crawl_common import (
     PROJECT_ROOT,
+    CrawlAuthExpired,
     CrawlError,
     CrawlSkipped,
     ListingSeed,
@@ -26,6 +29,7 @@ from _crawl_common import (
     extract_links,
     extract_pagination_urls,
     is_allowed_url,
+    is_auth_url,
     parse_date_from_text,
     save_raw_file,
     setup_script_logging,
@@ -40,10 +44,13 @@ from app.services.ingestion.ingestor import is_notice_expired
 from app.services.ingestion.parser import _decode_text, parse_document
 from app.services.llm.deepseek import DeepSeekClient
 
-MANIFEST_PATH = PROJECT_ROOT / "data" / "manifests" / "notices_manifest.json"
-RAW_ROOT = PROJECT_ROOT / "data" / "raw" / "notices"
-LOG_PATH = PROJECT_ROOT / "data" / "logs" / "crawl_notices.log"
+_DATA_ROOT = Path(os.environ.get("APP_DATA_DIR") or PROJECT_ROOT / "data").expanduser()
+MANIFEST_PATH = _DATA_ROOT / "manifests" / "notices_manifest.json"
+RAW_ROOT = _DATA_ROOT / "raw" / "notices"
+LOG_PATH = _DATA_ROOT / "logs" / "crawl_notices.log"
+AUTH_STATUS_PATH = _DATA_ROOT / "logs" / "crawl_notices_status.json"
 
+XSGL_HOME = "https://xsgl.zufe.edu.cn/"
 XSGL_NOTICE_HOME = "https://xsgl.zufe.edu.cn/Website/StuHelp/BZMore"
 XSGL_AID_LIST = (
     "https://xsgl.zufe.edu.cn/Website/Home/NewsList?"
@@ -56,6 +63,23 @@ XSGL_AWARD_LIST = (
 JWC_NOTICE_LIST = "https://jwc.zufe.edu.cn/tzgg/tzgg.htm"
 JWC_GUIDE_LIST = "https://jwc.zufe.edu.cn/fwzq/xszq.htm"
 JWC_CALENDAR_LIST = "https://jwc.zufe.edu.cn/jxap/xl.htm"
+# 「校内通知」位于统一身份认证之后，需先执行 python -m app.cli login-zufe。
+JWC_INTERNAL_NOTICE_LIST = (
+    "https://jwc.zufe.edu.cn/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1026"
+)
+ZUFE_HOME = "https://www.zufe.edu.cn/"
+ZUFE_NOTICE_LIST = "https://www.zufe.edu.cn/tzgg.htm"
+
+XSGL_NEWS_KEYWORDS = (
+    "新闻速推",
+    "通知公告",
+    "学工风采",
+    "资助育人",
+    "学院动态",
+    "招生工作",
+    "就业工作",
+)
+ZUFE_NEWS_KEYWORDS = ("通知公告",)
 
 NOTICE_TITLE_KEYWORDS = (
     "通知",
@@ -70,17 +94,22 @@ NOTICE_TITLE_KEYWORDS = (
     "安排",
     "办理",
     "申请",
+    "一览表",
+    "放假",
+    "考试",
+    "选课",
+    "补考",
+    "缓考",
+    "毕业",
+    "学位",
 )
 GUIDE_TITLE_KEYWORDS = ("指南", "办理", "注意事项", "途径", "流程", "须知", "说明", "证明", "问答")
 FORM_TITLE_SUFFIXES = ("申请表", "登记表", "模板", "样表", "汇总表")
 SMOKE_GUIDE_PRIORITY = ("缓考", "成绩证明", "休学", "复学", "学籍", "成绩")
-FULL_SELECTION_LIMIT = 80
-FULL_GUIDE_QUOTA = 30
 ATTACHMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".txt"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 DYNAMIC_ATTACHMENT_MARKERS = ("download.jsp", "downloadattachurl", "wbfileid")
 NOTICE_TYPE_PRIORITY = {"calendar": 0, "guide": 1, "notice": 2}
-STALE_NOTICE_MAX_AGE_DAYS = 730
 
 
 @dataclass(slots=True)
@@ -93,6 +122,17 @@ class NoticeCandidate:
     kind: str
     listing_date: str | None
     discovered_from: str
+    requires_auth: bool = False
+
+
+@dataclass(slots=True)
+class CrawlAuthState:
+    expired: bool = False
+    message: str | None = None
+
+    def mark_expired(self, message: str) -> None:
+        self.expired = True
+        self.message = message
 
 
 def _is_navigation_title(title: str) -> bool:
@@ -119,12 +159,25 @@ def _is_navigation_title(title: str) -> bool:
     }
 
 
-def _is_stale_notice_candidate(notice_type: str, listing_date: date | None) -> bool:
-    """notice 类型列表日期超过 2 年时直接跳过，避免浪费抓取配额。"""
+def _is_before_cutoff(
+    notice_type: str,
+    listing_date: date | None,
+    cutoff_date: date | None,
+) -> bool:
+    """仅 notice 类型受学期起始日期截断，guide/calendar 保持长期有效。"""
 
-    if notice_type != "notice" or listing_date is None:
+    if notice_type != "notice" or listing_date is None or cutoff_date is None:
         return False
-    return (date.today() - listing_date).days > STALE_NOTICE_MAX_AGE_DAYS
+    return listing_date < cutoff_date
+
+
+def _iso_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
 
 
 def _matches_notice_type(link_title: str, notice_type: str, title_filter: tuple[str, ...]) -> bool:
@@ -143,6 +196,9 @@ def _collect_candidates(
     seed: ListingSeed,
     fetcher: PoliteFetcher,
     logger: logging.Logger,
+    *,
+    cutoff_date: date | None = None,
+    auth_state: CrawlAuthState | None = None,
 ) -> dict[str, NoticeCandidate]:
     candidates: dict[str, NoticeCandidate] = {}
     queue = [seed.url]
@@ -150,6 +206,7 @@ def _collect_candidates(
     page_count = 0
     notice_type = seed.notice_type or "notice"
     stale_skipped = 0
+    stopped_early = False
 
     while queue and page_count < seed.max_pages:
         page_url = queue.pop(0)
@@ -159,6 +216,18 @@ def _collect_candidates(
         page_count += 1
         try:
             result = fetcher.fetch(page_url)
+        except CrawlAuthExpired as exc:
+            if seed.requires_auth:
+                if auth_state is not None:
+                    auth_state.mark_expired(str(exc.reason))
+                logger.warning(
+                    "认证栏目「%s」登录会话已失效（%s），已跳过；公开栏目继续同步",
+                    seed.category,
+                    exc.reason,
+                )
+            else:
+                logger.info("跳过需登录列表页 %s：%s", page_url, exc.reason)
+            continue
         except CrawlSkipped as exc:
             logger.info("跳过列表页 %s：%s", page_url, exc.reason)
             continue
@@ -169,6 +238,7 @@ def _collect_candidates(
             logger.warning("通知列表 HTTP %s：%s", result.status_code, page_url)
             continue
 
+        page_dates: list[date] = []
         for link in extract_links(result.content, result.final_url):
             if _is_navigation_title(link.title) or link.kind == "unknown":
                 continue
@@ -178,7 +248,9 @@ def _collect_candidates(
                 seed.title_filter,
             ):
                 continue
-            if _is_stale_notice_candidate(notice_type, link.listing_date):
+            if link.listing_date is not None:
+                page_dates.append(link.listing_date)
+            if _is_before_cutoff(notice_type, link.listing_date, cutoff_date):
                 stale_skipped += 1
                 continue
             candidates.setdefault(
@@ -192,8 +264,24 @@ def _collect_candidates(
                     kind=link.kind,
                     listing_date=link.listing_date.isoformat() if link.listing_date else None,
                     discovered_from=page_url,
+                    requires_auth=seed.requires_auth,
                 ),
             )
+
+        if (
+            cutoff_date is not None
+            and notice_type == "notice"
+            and page_dates
+            and all(item < cutoff_date for item in page_dates)
+        ):
+            # 当前页所有通知都早于学期起始日期，更旧页无需继续请求。
+            stopped_early = True
+            logger.info(
+                "通知栏目「%s」本页条目均早于 %s，停止向更旧页翻页",
+                seed.category,
+                cutoff_date.isoformat(),
+            )
+            continue
 
         for pagination_url in extract_pagination_urls(result.content, result.final_url):
             if pagination_url not in seen_pages and pagination_url not in queue:
@@ -201,12 +289,16 @@ def _collect_candidates(
 
     if stale_skipped:
         logger.info(
-            "通知栏目「%s」跳过超过 2 年的陈旧通知 %s 条",
+            "通知栏目「%s」跳过早于学期起始日期的通知 %s 条",
             seed.category,
             stale_skipped,
         )
     if not candidates:
-        logger.info("通知栏目「%s」未发现服务端渲染条目，可能为 JavaScript 动态页，已跳过", seed.category)
+        if not stopped_early:
+            logger.info(
+                "通知栏目「%s」未发现服务端渲染条目，可能为 JavaScript 动态页，已跳过",
+                seed.category,
+            )
     else:
         logger.info(
             "通知栏目「%s」发现候选 %s 条（列表页 %s）",
@@ -218,44 +310,37 @@ def _collect_candidates(
 
 
 def _select_full_candidates(candidates: list[NoticeCandidate]) -> list[NoticeCandidate]:
-    """校历优先、指南保底、通知补齐，确保三类材料都能进入全量清单。"""
+    """本学期全量选取：校历优先、指南全量、通知全量，不再设置总量配额。"""
 
     calendar = [item for item in candidates if item.notice_type == "calendar"][:1]
     guides = [item for item in candidates if item.notice_type == "guide"]
-    notice_pools: dict[str, list[NoticeCandidate]] = {"xsgl": [], "jwc": []}
-    for item in candidates:
-        if item.notice_type == "notice":
-            notice_pools.setdefault(item.portal, []).append(item)
-    for pool in notice_pools.values():
-        pool.sort(key=lambda item: item.listing_date or "", reverse=True)
+    notices = [item for item in candidates if item.notice_type == "notice"]
+    guides.sort(key=lambda item: item.listing_date or "", reverse=True)
+    notices.sort(key=lambda item: item.listing_date or "", reverse=True)
 
     selected: list[NoticeCandidate] = []
     selected_urls: set[str] = set()
-
-    def add(item: NoticeCandidate) -> None:
-        if item.url not in selected_urls and len(selected) < FULL_SELECTION_LIMIT:
-            selected.append(item)
-            selected_urls.add(item.url)
-
-    for item in calendar:
-        add(item)
-    for item in guides[:FULL_GUIDE_QUOTA]:
-        add(item)
-    while len(selected) < FULL_SELECTION_LIMIT and any(notice_pools.values()):
-        for portal in ("xsgl", "jwc"):
-            pool = notice_pools.get(portal) or []
-            if pool and len(selected) < FULL_SELECTION_LIMIT:
-                add(pool.pop(0))
-    for item in guides:
-        if len(selected) >= FULL_SELECTION_LIMIT:
-            break
-        add(item)
+    for item in [*calendar, *guides, *notices]:
+        if item.url in selected_urls:
+            continue
+        selected.append(item)
+        selected_urls.add(item.url)
     return selected
 
 
+def _select_recent_candidates(candidates: list[NoticeCandidate]) -> list[NoticeCandidate]:
+    """增量模式只处理最近 N 天的 notice，按列表日期倒序排列。"""
+
+    notices = [item for item in candidates if item.notice_type == "notice"]
+    notices.sort(key=lambda item: item.listing_date or "", reverse=True)
+    return notices
+
+
 def _select_candidates(candidates: list[NoticeCandidate], mode: str) -> list[NoticeCandidate]:
-    if mode == "full":
+    if mode in {"full", "semester"}:
         return _select_full_candidates(candidates)
+    if mode == "since":
+        return _select_recent_candidates(candidates)
 
     calendar = [item for item in candidates if item.notice_type == "calendar"][:1]
     guides = [item for item in candidates if item.notice_type == "guide"]
@@ -266,18 +351,9 @@ def _select_candidates(candidates: list[NoticeCandidate], mode: str) -> list[Not
         )
     )
     selected = calendar + guides[:4]
-    notice_pools: dict[str, list[NoticeCandidate]] = {"xsgl": [], "jwc": []}
-    for item in candidates:
-        if item.notice_type == "notice":
-            notice_pools.setdefault(item.portal, []).append(item)
-    for pool in notice_pools.values():
-        pool.sort(key=lambda item: item.listing_date or "", reverse=True)
-
-    while len(selected) < 15 and any(notice_pools.values()):
-        for portal in ("xsgl", "jwc"):
-            pool = notice_pools.get(portal) or []
-            if pool and len(selected) < 15:
-                selected.append(pool.pop(0))
+    notices = [item for item in candidates if item.notice_type == "notice"]
+    notices.sort(key=lambda item: item.listing_date or "", reverse=True)
+    selected.extend(notices[: max(0, 15 - len(selected))])
     return selected
 
 
@@ -525,11 +601,97 @@ def _already_downloaded(existing: dict[str, Any] | None) -> bool:
     return bool(file_path) and (PROJECT_ROOT / str(file_path)).exists()
 
 
-def run(mode: str) -> int:
-    logger = setup_script_logging("crawl_notices", LOG_PATH)
-    fetcher = PoliteFetcher()
-    store = ManifestStore(MANIFEST_PATH)
+def _discover_public_seeds(
+    fetcher: PoliteFetcher,
+    logger: logging.Logger,
+    *,
+    max_pages: int = 6,
+) -> list[ListingSeed]:
+    """从学生处/学校首页发现“资助育人”等公开新闻列表栏目。"""
 
+    specs = (
+        (XSGL_HOME, "xsgl", XSGL_NEWS_KEYWORDS),
+        (ZUFE_HOME, "zufe", ZUFE_NEWS_KEYWORDS),
+    )
+    discovered: list[ListingSeed] = []
+    seen: set[tuple[str, str]] = set()
+    for homepage, portal, keywords in specs:
+        try:
+            result = fetcher.fetch(homepage)
+        except CrawlSkipped as exc:
+            logger.info("跳过首页栏目发现 %s：%s", homepage, exc.reason)
+            continue
+        except CrawlError as exc:
+            logger.warning("首页栏目发现失败 %s：%s", homepage, exc)
+            continue
+        if result.status_code != 200:
+            logger.warning("首页栏目发现 HTTP %s：%s", result.status_code, homepage)
+            continue
+
+        soup = BeautifulSoup(result.content, "lxml")
+        for anchor in soup.find_all("a", href=True):
+            title = " ".join(anchor.get_text(" ", strip=True).split())
+            if not title or not any(keyword in title for keyword in keywords):
+                continue
+            href = str(anchor.get("href", "")).strip()
+            if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                continue
+            absolute = urljoin(result.final_url, href)
+            if not is_allowed_url(absolute) or is_auth_url(absolute):
+                continue
+            if absolute.rstrip("/") == homepage.rstrip("/"):
+                continue
+            if portal == "xsgl" and "newslist" not in absolute.lower():
+                continue
+            if (portal, absolute) in seen:
+                continue
+            seen.add((portal, absolute))
+            discovered.append(
+                ListingSeed(
+                    portal,
+                    title[:40],
+                    absolute,
+                    notice_type="notice",
+                    max_pages=max_pages,
+                )
+            )
+            logger.info("发现公开新闻栏目：%s -> %s", title, absolute)
+
+    if not any(seed.portal == "zufe" for seed in discovered):
+        discovered.append(
+            ListingSeed(
+                "zufe",
+                "学校官网通知公告",
+                ZUFE_NOTICE_LIST,
+                notice_type="notice",
+                max_pages=max_pages,
+            )
+        )
+    return discovered
+
+
+def _merge_seeds(seeds: list[ListingSeed]) -> list[ListingSeed]:
+    merged: list[ListingSeed] = []
+    seen: set[tuple[str, str]] = set()
+    for seed in seeds:
+        key = (seed.url, seed.notice_type or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(seed)
+    return merged
+
+
+def _build_seeds(
+    mode: str,
+    fetcher: PoliteFetcher,
+    logger: logging.Logger,
+) -> list[ListingSeed]:
+    smoke = mode == "smoke"
+    # 日期截断会负责停止翻页，这里给出足够页数覆盖整个学期，避免提前漏抓。
+    notice_pages = 1 if smoke else 12
+    xsgl_pages = 1 if smoke else 6
+    guide_pages = 1 if smoke else 6
     calendar_seed = ListingSeed(
         "jwc",
         "校历",
@@ -538,28 +700,146 @@ def run(mode: str) -> int:
         max_pages=1,
         title_filter=("2026-2027", "2026—2027"),
     )
-    smoke_seeds = [
-        calendar_seed,
-        ListingSeed("jwc", "学生专区", JWC_GUIDE_LIST, notice_type="guide", max_pages=1),
-        ListingSeed("jwc", "通知公告", JWC_NOTICE_LIST, notice_type="notice", max_pages=1),
-        ListingSeed("xsgl", "学生资助", XSGL_AID_LIST, notice_type="notice", max_pages=1),
-        ListingSeed("xsgl", "评奖评优", XSGL_AWARD_LIST, notice_type="notice", max_pages=1),
-        ListingSeed("xsgl", "公示公告", XSGL_NOTICE_HOME, notice_type="notice", max_pages=1),
+    guide_seed = ListingSeed(
+        "jwc",
+        "学生专区",
+        JWC_GUIDE_LIST,
+        notice_type="guide",
+        max_pages=guide_pages,
+    )
+    notice_seeds = [
+        ListingSeed(
+            "jwc",
+            "通知公告",
+            JWC_NOTICE_LIST,
+            notice_type="notice",
+            max_pages=notice_pages,
+        ),
+        ListingSeed(
+            "xsgl",
+            "学生资助",
+            XSGL_AID_LIST,
+            notice_type="notice",
+            max_pages=xsgl_pages,
+        ),
+        ListingSeed(
+            "xsgl",
+            "评奖评优",
+            XSGL_AWARD_LIST,
+            notice_type="notice",
+            max_pages=xsgl_pages,
+        ),
+        ListingSeed(
+            "xsgl",
+            "公示公告",
+            XSGL_NOTICE_HOME,
+            notice_type="notice",
+            max_pages=1,
+        ),
+        ListingSeed(
+            "zufe",
+            "学校官网通知公告",
+            ZUFE_NOTICE_LIST,
+            notice_type="notice",
+            max_pages=xsgl_pages,
+        ),
+        ListingSeed(
+            "jwc",
+            "校内通知",
+            JWC_INTERNAL_NOTICE_LIST,
+            notice_type="notice",
+            max_pages=notice_pages,
+            requires_auth=True,
+        ),
     ]
-    full_seeds = [
-        calendar_seed,
-        ListingSeed("jwc", "学生专区", JWC_GUIDE_LIST, notice_type="guide", max_pages=3),
-        ListingSeed("jwc", "通知公告", JWC_NOTICE_LIST, notice_type="notice", max_pages=3),
-        ListingSeed("xsgl", "学生资助", XSGL_AID_LIST, notice_type="notice", max_pages=2),
-        ListingSeed("xsgl", "评奖评优", XSGL_AWARD_LIST, notice_type="notice", max_pages=2),
-        ListingSeed("xsgl", "公示公告", XSGL_NOTICE_HOME, notice_type="notice", max_pages=1),
-    ]
-    seeds = smoke_seeds if mode == "smoke" else full_seeds
+    notice_seeds.extend(
+        _discover_public_seeds(
+            fetcher,
+            logger,
+            max_pages=1 if smoke else 6,
+        )
+    )
+    selected = notice_seeds if mode == "since" else [calendar_seed, guide_seed, *notice_seeds]
+    return _merge_seeds(selected)
 
+
+def _published_before_cutoff(
+    candidate: NoticeCandidate,
+    result: Any,
+    cutoff_date: date | None,
+) -> bool:
+    if candidate.notice_type != "notice" or cutoff_date is None:
+        return False
+    published = _extract_publish_date(result.content) or candidate.listing_date
+    published_date = _iso_date(published)
+    return published_date is not None and published_date < cutoff_date
+
+
+def _write_auth_status(
+    mode: str,
+    since_days: int | None,
+    auth_state: CrawlAuthState,
+    *,
+    candidate_count: int,
+    selected_count: int,
+) -> None:
+    AUTH_STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "mode": mode,
+        "since_days": since_days,
+        "auth_expired": auth_state.expired,
+        "auth_message": auth_state.message,
+        "candidate_count": candidate_count,
+        "selected_count": selected_count,
+    }
+    temporary = AUTH_STATUS_PATH.with_name(f"{AUTH_STATUS_PATH.name}.tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(AUTH_STATUS_PATH)
+
+
+def run(mode: str, since_days: int | None = None) -> int:
+    if since_days is not None and since_days < 1:
+        raise ValueError("--since-days 必须大于 0")
+
+    logger = setup_script_logging("crawl_notices", LOG_PATH)
+    auth_state = CrawlAuthState()
+    auth_path = Path(settings.zufe_auth_state_path).expanduser()
+    if not auth_path.is_absolute():
+        if auth_path.parts and auth_path.parts[0] == "data":
+            auth_path = _DATA_ROOT.joinpath(*auth_path.parts[1:])
+        else:
+            auth_path = PROJECT_ROOT / auth_path
+    fetcher = PoliteFetcher(auth_state_path=auth_path)
+    store = ManifestStore(MANIFEST_PATH)
+    cutoff_date = (
+        date.today() - timedelta(days=since_days)
+        if since_days is not None
+        else settings.notice_semester_start_date
+    )
+    mode_label = f"since-{since_days}" if since_days is not None else mode
     candidates: dict[str, NoticeCandidate] = {}
+    selected: list[NoticeCandidate] = []
+
     try:
+        seeds = _build_seeds(mode, fetcher, logger)
         for seed in seeds:
-            for url, candidate in _collect_candidates(seed, fetcher, logger).items():
+            if seed.requires_auth and not fetcher.has_auth_session:
+                auth_state.mark_expired(
+                    "未找到教务处登录会话，请运行 python -m app.cli login-zufe"
+                )
+                logger.warning(
+                    "认证栏目「%s」缺少登录会话，已跳过；公开栏目继续同步",
+                    seed.category,
+                )
+                continue
+            for url, candidate in _collect_candidates(
+                seed,
+                fetcher,
+                logger,
+                cutoff_date=cutoff_date,
+                auth_state=auth_state,
+            ).items():
                 existing_candidate = candidates.get(url)
                 if existing_candidate is None or NOTICE_TYPE_PRIORITY.get(
                     candidate.notice_type, 99
@@ -567,10 +847,19 @@ def run(mode: str) -> int:
                     candidates[url] = candidate
 
         selected = _select_candidates(list(candidates.values()), mode)
-        logger.info("通知模式 %s：候选 %s 条，选中 %s 条", mode, len(candidates), len(selected))
+        logger.info(
+            "通知模式 %s：候选 %s 条，选中 %s 条，学期/增量截止 %s",
+            mode_label,
+            len(candidates),
+            len(selected),
+            cutoff_date.isoformat(),
+        )
 
         for index, candidate in enumerate(selected, start=1):
             existing = store.get(candidate.url)
+            if since_days is not None and existing is not None:
+                logger.info("[%s/%s] 增量跳过已入库：%s", index, len(selected), candidate.title)
+                continue
             if _already_downloaded(existing):
                 logger.info("[%s/%s] 断点跳过：%s", index, len(selected), candidate.title)
                 continue
@@ -578,11 +867,30 @@ def run(mode: str) -> int:
             logger.info("[%s/%s] 采集通知：%s", index, len(selected), candidate.title)
             try:
                 result = fetcher.fetch(candidate.url)
+            except CrawlAuthExpired as exc:
+                if candidate.requires_auth:
+                    auth_state.mark_expired(str(exc.reason))
+                    logger.warning(
+                        "认证通知登录会话失效（%s），已跳过：%s",
+                        exc.reason,
+                        candidate.title,
+                    )
+                else:
+                    logger.info("跳过需登录页面 %s：%s", candidate.url, exc.reason)
+                continue
             except CrawlSkipped as exc:
                 logger.info("跳过受限页面 %s：%s", candidate.url, exc.reason)
                 continue
             except CrawlError as exc:
                 logger.warning("通知采集失败 %s：%s", candidate.url, exc)
+                continue
+
+            if _published_before_cutoff(candidate, result, cutoff_date):
+                logger.info(
+                    "正文发布日期早于 %s，跳过：%s",
+                    cutoff_date.isoformat(),
+                    candidate.title,
+                )
                 continue
 
             if result.status_code != 200:
@@ -601,7 +909,7 @@ def run(mode: str) -> int:
                     logger=logger,
                 )
                 store.upsert(item)
-                store.save(mode=mode)
+                store.save(mode=mode_label)
                 continue
 
             kind = classify_kind(candidate.url, result.content_type)
@@ -627,11 +935,18 @@ def run(mode: str) -> int:
                 logger=logger,
             )
             store.upsert(item)
-            store.save(mode=mode)
+            store.save(mode=mode_label)
     finally:
         fetcher.close()
+        store.save(mode=mode_label)
+        _write_auth_status(
+            mode_label,
+            since_days,
+            auth_state,
+            candidate_count=len(candidates),
+            selected_count=len(selected),
+        )
 
-    store.save(mode=mode)
     logger.info("通知采集完成：清单 %s 条；%s", len(store.items), MANIFEST_PATH)
     return 0
 
@@ -640,8 +955,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="学生处/教务处通知、指南与校历采集")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--smoke", action="store_true", help="校历与近期核心通知")
-    mode_group.add_argument("--full", action="store_true", help="扩展通知与指南采集")
+    mode_group.add_argument(
+        "--full",
+        "--semester",
+        dest="full",
+        action="store_true",
+        help="按本学期全量采集通知、指南与校历",
+    )
+    mode_group.add_argument(
+        "--since-days",
+        type=int,
+        metavar="N",
+        help="增量模式：只抓最近 N 天内的通知，并跳过清单中已有 URL",
+    )
     args = parser.parse_args()
+    if args.since_days is not None and args.since_days < 1:
+        parser.error("--since-days 必须大于 0")
+    if args.since_days is not None:
+        raise SystemExit(run("since", since_days=args.since_days))
     mode = "full" if args.full else "smoke"
     raise SystemExit(run(mode))
 

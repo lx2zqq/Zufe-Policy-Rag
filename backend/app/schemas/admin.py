@@ -166,6 +166,29 @@ class NoticeRefreshResponse(BaseModel):
     log_tail: str | None = None
 
 
+class NoticeSyncRequest(BaseModel):
+    mode: Literal["incremental", "full_semester"] = "incremental"
+    since_days: int = Field(default=2, ge=1, le=90)
+
+
+class NoticeSyncStatusResponse(BaseModel):
+    last_sync_at: datetime | None = None
+    last_success_date: date | None = None
+    added_count: int = 0
+    updated_count: int = 0
+    auth_expired: bool = False
+    auth_message: str | None = None
+    last_error: str | None = None
+    last_mode: str | None = None
+    last_elapsed_seconds: float = 0.0
+    running: bool = False
+    auth_state_exists: bool = False
+    semester_start_date: date | None = None
+    sync_enabled: bool = True
+    message: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
 class NoticeUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 

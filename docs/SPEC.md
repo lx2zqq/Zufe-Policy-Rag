@@ -13,7 +13,7 @@
 
 - 系统定位为**政策查询与辅助理解工具**，不替代学校有关部门的正式解释，也不对具体申请事项作出审批决定。
 - **不做个人资格判定**：对学分计算公式、综合测评排名、个人绩点等条件，仅展示原文条款与公式，不代入个人数据计算，不输出“你符合/不符合条件”的绝对结论。
-- **不绕过登录或反爬限制**：数据采集仅覆盖公开、无需统一身份认证、服务端渲染的官方页面；需登录或纯 JS 动态加载的栏目改为人工登记或仅保留外链跳转。
+- **不绕过登录或反爬限制**：公开栏目仅采集服务端渲染页面；教务处「校内通知」等认证栏目只允许人工完成统一身份认证后复用本地浏览器会话，不保存明文密码、不自动识别验证码；会话过期时跳过该栏目，不影响公开栏目。
 - **不做无依据补全**：办事流程清单中缺失的地点、时限或材料字段，统一标注“未在公开材料中找到”，严禁由大模型猜测补全。
 
 ## 2. 技术栈与外部模型规格
@@ -55,7 +55,7 @@ zufe-policy-rag/
 │   │   ├── schemas/                # Pydantic v2 请求/响应与 Agent 状态/工具 Schema
 │   │   └── services/
 │   │       ├── llm/                # DeepSeek / Zhipu Embedding / bge-reranker-v2-m3 客户端与降级
-│   │       ├── ingestion/          # 解析、清洗、条款切分、版本废止关系提取、通知快照入库
+│   │       ├── ingestion/          # 解析、清洗、条款切分、版本关系、通知入库、教务登录会话与增量同步
 │   │       ├── retrieval/          # Pre-filter、pgvector + jieba BM25、RRF、Rerank、MMR、预算裁剪
 │   │       ├── agent/              # 自研 Planner–Executor、6 工具注册表、JSON Schema 校验、Trace
 │   │       └── grounding/          # 引用编号校验、来源类型标注、冲突提示与拒答判定
@@ -83,13 +83,14 @@ zufe-policy-rag/
 
 ## 4. 数据源与知识库治理规格
 
-### 4.1 三来源白名单与定位
+### 4.1 公开来源白名单与定位
 
 | 来源站点 | 域名白名单 | 定位 | 重点栏目与采集规则 |
 | :--- | :--- | :--- | :--- |
 | 学校信息公开网 | `open.zufe.edu.cn` | 正式政策主库 | “制度文件汇编”（14 类，重点本科生管理类、教学类等）与“校内规定”（36 条）。列表日期多为上传日期，必须以正文文号与落款日期为准；发现附件错链的条目必须标记 `pending_review`。 |
-| 学生处 | `xsgl.zufe.edu.cn` | 学生业务分库 + 通知源 | “学校规章”（21 条，如《勤工助学管理办法》2020/2025 版，提取附则废止条款建立版本关系）；首页“通知公告”作为时效通知快照源。 |
-| 教务处 | `jwc.zufe.edu.cn` | 教学业务分库 + 校历/指南源 | “教学安排—校历”（2026–2027 学年校历）、“学生专区”（缓考、成绩证明、学分绩点、休复学等办事指南）、“通知公告”。跳统一身份认证或 JS 动态加载栏目不自动抓取。 |
+| 学生处 | `xsgl.zufe.edu.cn` | 学生业务分库 + 通知源 | “学校规章”（21 条，如《勤工助学管理办法》2020/2025 版，提取附则废止条款建立版本关系）；“学生资助”“评奖评优”“公示公告”及首页可发现的“资助育人”等公开新闻栏目作为时效通知快照源。 |
+| 教务处 | `jwc.zufe.edu.cn` | 教学业务分库 + 校历/指南源 | “教学安排—校历”（2026–2027 学年校历）、“学生专区”（缓考、成绩证明、学分绩点、休复学等办事指南）、“通知公告”；“校内通知”经人工登录保存会话后抓取。 |
+| 学校官网 | `www.zufe.edu.cn` | 学校通知补充源 | “通知公告”栏目，来源标签记为 `zufe`（学校官网）；仅抓取公开服务端渲染页面。 |
 
 ### 4.2 知识库入库与版本治理硬规则
 
@@ -98,9 +99,9 @@ zufe-policy-rag/
    - `status = 'effective'` 且覆盖当前在校年级的版本进入**问答主索引**。
    - `status = 'repealed'`（已废止）或仅覆盖已毕业年级的旧版**不进入问答主索引**，但全文与条款保留在数据库历史库中，专供版本对比与“旧版是否有效”查询。
    - 元数据缺失、效力不明或附件错链的文件标记为 `status = 'pending_review'`，**不参与确定性回答**。
-3. **跨来源去重与版本关系**：三来源重复文件按文号 + 标题合并去重；解析正文附则中的“自本办法施行之日起，原《……》（浙财大〔XXXX〕X号）同时废止”语句，写入 `policy_relations` 表（`new_doc_id -> old_doc_id`）。
+3. **跨来源去重与版本关系**：各来源重复文件按文号 + 标题合并去重；解析正文附则中的“自本办法施行之日起，原《……》（浙财大〔XXXX〕X号）同时废止”语句，写入 `policy_relations` 表（`new_doc_id -> old_doc_id`）。
 4. **双通道隔离与冲突裁决**：
-   - 学生处、教务处公开通知与办事指南单独写入 `notice_snapshots` 表，不混入 `policy_chunks`。
+   - 学生处、教务处与学校官网公开通知、办事指南单独写入 `notice_snapshots` 表，不混入 `policy_chunks`。
    - 回答中每条证据必须标注来源类型（`正式政策` / `时效通知` / `办事指南` / `校历`），通知类证据必须展示 `fetched_at` 抓取时间。
    - **冲突裁决**：正式制度与时效通知冲突时，以正式制度为准并明确提示差异；通知中的截止日期、办理地点仅作当年办理参考，不上升为长期政策条款。
 
@@ -114,7 +115,7 @@ zufe-policy-rag/
 | `policy_documents` | `id`, `title`, `doc_number` (文号), `source_portal` (`open`/`xsgl`/`jwc`), `category`, `source_url`, `attachment_url`, `issue_date`, `effective_date`, `status` (`effective`/`repealed`/`pending_review`), `applicable_grades` (`JSONB`, 如 `["all"]` 或 `["2023","2024"]`), `applicable_student_types` (`JSONB`), `raw_text`, `content_hash`, `created_at`, `updated_at` | `INDEX(status)`, `INDEX(doc_number)`, `UNIQUE(content_hash)` |
 | `policy_relations` | `id`, `new_doc_id` (FK), `old_doc_id` (FK), `relation_type` (`repeals`/`amends`/`supersedes`), `evidence_clause` (废止条款原文), `created_at` | `UNIQUE(new_doc_id, old_doc_id, relation_type)` |
 | `policy_chunks` | `id`, `document_id` (FK), `clause_number`, `section_title`, `content`, `token_count`, `chunk_index`, `embedding` (`VECTOR(1024)`), `metadata_json` (`JSONB`), `created_at` | `INDEX(document_id)`, HNSW 向量索引 (`vector_cosine_ops`) |
-| `notice_snapshots` | `id`, `title`, `source_portal` (`xsgl`/`jwc`), `notice_type` (`notice`/`guide`/`calendar`), `source_url`, `publish_date`, `fetched_at`, `content`, `attachment_links` (`JSONB`，兼容旧 `["url"]` 与新 `[{"name","url"}]`), `is_expired` (`BOOLEAN`), `embedding` (`VECTOR(1024)`) | `INDEX(notice_type, is_expired)`, HNSW 向量索引 |
+| `notice_snapshots` | `id`, `title`, `source_portal` (`xsgl`/`jwc`/`zufe`), `notice_type` (`notice`/`guide`/`calendar`), `source_url`, `publish_date`, `fetched_at`, `content`, `attachment_links` (`JSONB`，兼容旧 `["url"]` 与新 `[{"name","url"}]`), `is_expired` (`BOOLEAN`), `embedding` (`VECTOR(1024)`) | `INDEX(notice_type, is_expired)`, HNSW 向量索引 |
 | `process_checklists` | `id`, `process_name` (如 `缓考申请`/`勤工助学申请`), `category`, `steps_json` (`JSONB`: 步骤/材料/地点/时限/依据条款), `source_doc_ids` (`JSONB`), `source_notice_ids` (`JSONB`), `updated_at` | `UNIQUE(process_name)`（支持流程查询工具及降级模式） |
 | `qa_sessions` | `id`, `user_id` (FK, 可空), `title`, `created_at`, `updated_at` | `INDEX(user_id, updated_at)` |
 | `qa_records` | `id`, `session_id` (FK), `question`, `answer`, `mode` (`G0`/`G1`/`G2`/`G3`), `slots_json` (`JSONB`), `citations_json` (`JSONB`), `trace_json` (`JSONB`), `has_version_conflict` (`BOOLEAN`), `is_abstained` (`BOOLEAN`), `latency_ms`, `prompt_tokens`, `completion_tokens`, `created_at` | `INDEX(session_id, created_at)`, `INDEX(mode)` |
@@ -166,9 +167,9 @@ zufe-policy-rag/
 - **单次追问规则**：若 `grade` 或 `student_type` 缺失且确实影响适用版本，且 `clarification_asked == False`，调用 `ask_clarification`；若用户追问后仍未明确，则给出分情况条件式回答，不再二次追问。
 - **失败回退**：若 Planner 连续 2 次输出非法 JSON、工具参数校验失败或超过步数上限仍未收敛，自动回退到 **G2 固定流水线** 完成回答，并在 `trace_json` 记录 `fallback_to_g2 = true`。
 
-## 8. REST API 与 SSE 接口契约（28 个端点）
+## 8. REST API 与 SSE 接口契约（31 个端点）
 
-计数口径：4 个系统与认证端点 + 11 个学生端业务端点 + 13 个管理端端点 = 28。
+计数口径：4 个系统与认证端点 + 11 个学生端业务端点 + 1 个政策元数据端点 + 15 个管理端端点 = 31。
 
 所有接口统一前缀 `/api/v1`，错误响应统一格式：`{"code": "ERROR_CODE", "message": "中文提示", "detail": ...}`。
 
@@ -194,7 +195,7 @@ zufe-policy-rag/
 | `GET` | `/policies` | 分页浏览/搜索政策文档（支持按分类、效力状态、来源过滤） |
 | `GET` | `/policies/{doc_id}` | 查看单份政策详情、条款列表与版本关系链 |
 | `GET` | `/policies/compare` | 对比两份政策版本（`old_doc_id`, `new_doc_id`），返回条款差异 |
-| `GET` | `/notices` | 查询时效通知、办事指南与校历快照列表；`exclude_calendar=true` 可排除右侧常驻校历 |
+| `GET` | `/notices` | 查询时效通知、办事指南与校历快照列表；`exclude_calendar=true` 可排除右侧常驻校历；`semester_only=true`（默认）只保留本学期通知，指南/校历不受日期截断 |
 | `GET` | `/processes` | 查询办事流程结构化清单 |
 
 ### 8.3 管理端业务接口（13 个，需 `role == 'admin'`）
@@ -210,6 +211,8 @@ zufe-policy-rag/
 | `POST` | `/admin/policy-relations` | 登记或修改政策版本废止/修订关系（拒绝自环与反向冲突） |
 | `POST` | `/admin/index/rebuild` | 重建 `pgvector` 向量与内存 `jieba + rank-bm25` 索引 |
 | `POST` | `/admin/notices/refresh` | 触发白名单栏目通知/校历快照抓取与更新 |
+| `GET` | `/admin/notices/sync-status` | 通知同步状态（上次同步/成功日期/新增更新数/`auth_expired`） |
+| `POST` | `/admin/notices/sync` | 立即执行通知增量或本学期全量同步（抓取→图片解析→向量化→BM25） |
 | `PATCH` | `/admin/notices/{notice_id}` | 手动标记通知过期或修正元数据 |
 | `GET` | `/admin/feedbacks` | 查看学生反馈列表 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈，标记核验/解决状态 |
@@ -223,8 +226,8 @@ zufe-policy-rag/
    - 右侧**原文溯源侧边栏**：点击 `[1]` 自动滚动并高亮对应条款卡片，显示文档名称、文号、效力标签（绿色“现行有效”/灰色“已废止”/橙色“时效通知 · 抓取于 YYYY-MM-DD”）和官方原文链接。
    - 触发追问时，气泡下方渲染快捷年级/类别选项按钮，点击即自动续答。
 2. **政策库与版本对比页（`VersionCompareView.vue`）**：支持按效力状态筛选政策、查看废止关系链，以及左右分栏的条款级 Diff 对比。
-3. **办事流程与时效通知页（`ProcessView.vue` / `NoticeView.vue`）**：卡片化展示常见事项（奖助学金、勤工助学、缓考、学籍异动等）的结构化清单（步骤/材料/地点/时限/依据条款）与最新通知快照、2026–2027 校历。
-4. **管理后台（`AdminView.vue`）**：单管理员登录后提供文档上传替换、元数据与版本关系编辑、一键索引重建、通知快照刷新、反馈审核和知识库健康度仪表盘。
+3. **办事流程与时效通知页（`ProcessView.vue` / `NoticeView.vue`）**：卡片化展示常见事项（奖助学金、勤工助学、缓考、学籍异动等）的结构化清单（步骤/材料/地点/时限/依据条款）与最新通知快照、2026–2027 校历；通知页默认开启“本学期”筛选，关闭后展示往期归档。
+4. **管理后台（`AdminView.vue`）**：单管理员登录后提供文档上传替换、元数据与版本关系编辑、一键索引重建、通知快照刷新与“立即同步通知”、同步状态与教务处会话过期提醒、反馈审核和知识库健康度仪表盘。
 
 ## 10. G0–G3 实验与消融评测规格（Eval Harness）
 

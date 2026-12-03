@@ -37,6 +37,7 @@ class NoticeListResponse(BaseModel):
     page_size: int
     total: int
     pages: int
+    semester_start_date: date | None = None
 
 
 class ProcessSourceLink(BaseModel):
