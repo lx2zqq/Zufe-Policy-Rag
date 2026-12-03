@@ -87,6 +87,7 @@ let loadingDocId: number | null = null
 let listRequestSeq = 0
 let detailRequestSeq = 0
 let compareRequestSeq = 0
+let hasAutoOpened = false
 
 const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -244,6 +245,8 @@ async function loadPolicies(): Promise<void> {
       return
     }
     result.value = response
+    // 缓存本页政策，避免远程搜索替换下拉选项后已选项回退为数字 ID。
+    rememberPolicies(response.items)
     // 首屏列表同时作为自由对比下拉框的初始候选，避免展开后空白。
     if (
       !compareOldOptions.value.length &&
@@ -254,8 +257,17 @@ async function loadPolicies(): Promise<void> {
       compareNewOptions.value = [...response.items]
     }
     // 首次进入且 URL 未指定文档时，列表加载完成后自动打开第一份政策。
-    if (!routeDocId() && !detail.value && !loadingDocId && response.items.length) {
-      void openDetail(response.items[0].id)
+    if (
+      !hasAutoOpened &&
+      viewMode.value === 'reader' &&
+      !routeDocId() &&
+      !detail.value &&
+      !loadingDocId &&
+      response.items.length
+    ) {
+      hasAutoOpened = true
+      // 窄屏不自动滚动，把阅读位置留给用户。
+      void openDetail(response.items[0].id, { scroll: false })
     }
   } catch (error) {
     if (requestId !== listRequestSeq) {

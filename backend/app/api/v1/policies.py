@@ -151,15 +151,17 @@ async def get_policy_meta(
         for relation in relations
         for doc_id in (relation.new_doc_id, relation.old_doc_id)
     }
-    # 只取元数据字段，避免把整表 raw_text 拉进内存。
-    documents = list(
-        await db.scalars(
-            select(PolicyDocument)
-            .options(defer(PolicyDocument.raw_text))
-            .where(PolicyDocument.id.in_(document_ids))
+    # 只取元数据字段，避免把整表 raw_text 拉进内存；无关系时跳过查询。
+    document_map: dict[int, PolicyDocument] = {}
+    if document_ids:
+        documents = list(
+            await db.scalars(
+                select(PolicyDocument)
+                .options(defer(PolicyDocument.raw_text))
+                .where(PolicyDocument.id.in_(document_ids))
+            )
         )
-    )
-    document_map = {document.id: document for document in documents}
+        document_map = {document.id: document for document in documents}
 
     return PolicyMetaResponse(
         categories=categories,

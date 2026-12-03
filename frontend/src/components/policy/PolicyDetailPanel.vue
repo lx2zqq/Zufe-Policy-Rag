@@ -53,6 +53,26 @@ const chunkGroups = computed<ChunkGroup[]>(() => {
   return groups
 })
 
+const primaryRelation = computed<PolicyRelationLink | null>(() => {
+  const document = props.detail?.document
+  const relations = props.detail?.relations ?? []
+  if (!document || !relations.length) {
+    return null
+  }
+  // 优先对比当前文档作为新版的关系，其次作为旧版，最后兜底第一条。
+  return (
+    relations.find((relation) => relation.new_doc_id === document.id) ??
+    relations.find((relation) => relation.old_doc_id === document.id) ??
+    relations[0]
+  )
+})
+
+function comparePrimaryRelation(): void {
+  if (primaryRelation.value) {
+    emit('compare-relation', primaryRelation.value)
+  }
+}
+
 function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): string {
   return side === 'old'
     ? `${relation.old_title}${relation.old_doc_number ? ` · ${relation.old_doc_number}` : ''}`
@@ -133,10 +153,10 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
             针对此政策提问
           </button>
           <button
-            v-if="detail.relations.length"
+            v-if="primaryRelation"
             type="button"
             class="reader-compare"
-            @click="emit('compare-relation', detail.relations[0])"
+            @click="comparePrimaryRelation"
           >
             对比历史版本
           </button>
