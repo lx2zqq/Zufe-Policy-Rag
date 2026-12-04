@@ -116,14 +116,15 @@ async def stream(
     service: QAService = Depends(get_qa_service),
     rate_limiter: QaRateLimiter = Depends(get_qa_rate_limiter),
 ) -> StreamingResponse:
-    await rate_limiter.check(current_user.id, current_user.role)
-    mode, ablation = _request_mode(payload, current_user)
     session_id = payload.session_id
+    # 先确认会话归属，避免非法 session_id 也消耗用户限流配额。
     await service.validate_session_access(
         db,
         session_id=session_id,
         user_id=current_user.id,
     )
+    await rate_limiter.check(current_user.id, current_user.role)
+    mode, ablation = _request_mode(payload, current_user)
 
     async def event_generator():
         try:

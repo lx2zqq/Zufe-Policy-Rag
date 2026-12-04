@@ -130,6 +130,18 @@ export const useChatStore = defineStore('chat', () => {
     studentType.value = defaultStudentType || '本科生'
   }
 
+  /**
+   * 个人资料变更后同步问答槽位，避免 KeepAlive 缓存的问答页继续使用旧年级/类别。
+   */
+  function syncProfileSlots(
+    nextGrade: string | null,
+    nextStudentType: string,
+  ): void {
+    grade.value = nextGrade ?? ''
+    studentType.value = nextStudentType || '本科生'
+    slotOwner.value = `${auth.user?.id ?? ''}:${grade.value}:${studentType.value}`
+  }
+
   function setMode(nextMode: QaMode): void {
     mode.value = nextMode
   }
@@ -546,6 +558,7 @@ export const useChatStore = defineStore('chat', () => {
     canSend,
     effectiveMode,
     initializeSlots,
+    syncProfileSlots,
     setMode,
     loadSessions,
     newSession,

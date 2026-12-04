@@ -25,11 +25,13 @@ from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument
 from app.models.qa import QaRecord, QaSession
 from app.models.user import User
+from app.services.ingestion import zufe_auth as zufe_auth_module
 from app.services.ingestion.notice_sync import NoticeSyncService
 from app.services.ingestion.zufe_auth import (
     ZufeAuthError,
     cookie_header_to_storage_state,
     normalize_storage_state,
+    verify_zufe_cookies,
 )
 
 
@@ -513,6 +515,100 @@ def test_storage_state_normalization_and_validation() -> None:
         normalize_storage_state({"cookies": []})
     with pytest.raises(ZufeAuthError):
         normalize_storage_state("")
+
+
+class _FakeVerifyCookies:
+    def __init__(self) -> None:
+        self.items: list[tuple[str, str, str, str]] = []
+
+    def set(
+        self,
+        name: str,
+        value: str,
+        domain: str = "",
+        path: str = "/",
+    ) -> None:
+        self.items.append((name, value, domain, path))
+
+
+class _FakeVerifyResponse:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.status_code = 200
+        self.headers: dict[str, str] = {}
+        self.url = zufe_auth_module.DEFAULT_LOGIN_PORTAL_URL
+
+
+class _FakeAsyncClient:
+    response_text = ""
+    instances: list[_FakeAsyncClient] = []
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.cookies = _FakeVerifyCookies()
+        type(self).instances.append(self)
+
+    async def __aenter__(self) -> _FakeAsyncClient:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def get(self, url: str) -> _FakeVerifyResponse:
+        return _FakeVerifyResponse(type(self).response_text)
+
+
+@pytest.mark.asyncio
+async def test_verify_zufe_cookies_loads_domain_path_and_ignores_plain_login_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _FakeAsyncClient.instances = []
+    _FakeAsyncClient.response_text = (
+        '<html><body><nav>login</nav><form action="/search"></form></body></html>'
+    )
+    monkeypatch.setattr(zufe_auth_module.httpx, "AsyncClient", _FakeAsyncClient)
+
+    await verify_zufe_cookies(
+        [
+            {"name": "JSESSIONID", "value": "a", "domain": ".zufe.edu.cn", "path": "/"},
+            {
+                "name": "JSESSIONID",
+                "value": "b",
+                "domain": "jwc.zufe.edu.cn",
+                "path": "/jwc",
+            },
+        ]
+    )
+
+    client = _FakeAsyncClient.instances[0]
+    assert client.cookies.items == [
+        ("JSESSIONID", "a", ".zufe.edu.cn", "/"),
+        ("JSESSIONID", "b", "jwc.zufe.edu.cn", "/jwc"),
+    ]
+    assert "Mozilla" in client.kwargs["headers"]["User-Agent"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<html><head><title>统一身份认证平台</title></head></html>",
+        '<html><body><form action="/cas/login?service=x"></form></body></html>',
+        '<html><body><form action="https://authserver.zufe.edu.cn/login"></form></body></html>',
+    ],
+)
+async def test_verify_zufe_cookies_detects_cas_login_page(
+    monkeypatch: pytest.MonkeyPatch,
+    html: str,
+) -> None:
+    _FakeAsyncClient.instances = []
+    _FakeAsyncClient.response_text = html
+    monkeypatch.setattr(zufe_auth_module.httpx, "AsyncClient", _FakeAsyncClient)
+
+    with pytest.raises(ZufeAuthError, match="登录页内容"):
+        await verify_zufe_cookies(
+            [{"name": "JSESSIONID", "value": "abc", "path": "/"}]
+        )
 
 
 @pytest.mark.asyncio

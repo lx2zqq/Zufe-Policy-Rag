@@ -59,6 +59,7 @@ export const useAuthStore = defineStore('auth', () => {
       const updated = await updateProfileApi(payload)
       // 保存成功后直接同步当前会话里的用户资料，避免各页面继续使用旧年级/类别。
       user.value = updated
+      useChatStore().syncProfileSlots(updated.grade, updated.student_type)
       return updated
     } finally {
       loading.value = false

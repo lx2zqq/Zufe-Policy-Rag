@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,18 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_LOGIN_PORTAL_URL = (
     "https://jwc.zufe.edu.cn/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1026"
+)
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+CAS_LOGIN_TITLE_MARKER = "统一身份认证"
+CAS_LOGIN_ACTION_MARKERS = ("/cas/login", "authserver")
+_TITLE_PATTERN = re.compile(r"<title\b[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_FORM_TAG_PATTERN = re.compile(r"<form\b[^>]*>", re.IGNORECASE)
+_FORM_ACTION_PATTERN = re.compile(
+    r"""\baction\s*=\s*["']([^"']*)["']""",
+    re.IGNORECASE,
 )
 AUTH_URL_MARKERS = (
     "/cas/",
@@ -80,6 +93,22 @@ def resolve_login_portal_url(value: str | None) -> str:
 def _is_auth_url(url: str) -> bool:
     lowered = unquote(url).lower()
     return any(marker in lowered for marker in AUTH_URL_MARKERS)
+
+
+def _looks_like_cas_login_page(html: str) -> bool:
+    """只匹配典型 CAS 登录页特征，避免正文里的普通 login 字样误判。"""
+
+    for title in _TITLE_PATTERN.findall(html):
+        if CAS_LOGIN_TITLE_MARKER in unquote(title):
+            return True
+    for form_tag in _FORM_TAG_PATTERN.findall(html):
+        action = _FORM_ACTION_PATTERN.search(form_tag)
+        if action is None:
+            continue
+        target = unquote(action.group(1)).lower()
+        if any(marker in target for marker in CAS_LOGIN_ACTION_MARKERS):
+            return True
+    return False
 
 
 def parse_cookie_header(cookie_header: str) -> list[dict[str, Any]]:
@@ -242,23 +271,27 @@ def parse_auth_session_input(
 async def verify_zufe_cookies(cookies: list[dict[str, Any]]) -> None:
     """请求教务处登录页验证会话；无效时抛出带明确原因的 ZufeAuthError。"""
 
-    cookie_values = {
-        str(cookie["name"]): str(cookie["value"])
-        for cookie in cookies
-        if cookie.get("name")
-    }
-    if not cookie_values:
+    usable_cookies = [
+        cookie for cookie in cookies if str(cookie.get("name") or "").strip()
+    ]
+    if not usable_cookies:
         raise ZufeAuthError("没有可用于探活的 Cookie")
 
     try:
         async with httpx.AsyncClient(
             follow_redirects=False,
             timeout=AUTH_VERIFY_TIMEOUT_SECONDS,
+            headers={"User-Agent": BROWSER_USER_AGENT},
         ) as client:
-            response = await client.get(
-                DEFAULT_LOGIN_PORTAL_URL,
-                cookies=cookie_values,
-            )
+            # 按各自 domain/path 装载，避免多子域名同名 Cookie 互相覆盖。
+            for cookie in usable_cookies:
+                client.cookies.set(
+                    str(cookie["name"]),
+                    str(cookie.get("value", "")),
+                    domain=str(cookie.get("domain") or DEFAULT_COOKIE_DOMAIN),
+                    path=str(cookie.get("path") or DEFAULT_COOKIE_PATH),
+                )
+            response = await client.get(DEFAULT_LOGIN_PORTAL_URL)
     except httpx.HTTPError as exc:
         raise ZufeAuthError(f"登录页探活请求失败：{exc}") from exc
 
@@ -267,7 +300,7 @@ async def verify_zufe_cookies(cookies: list[dict[str, Any]]) -> None:
         raise ZufeAuthError("会话无效：请求被重定向到统一身份认证")
     if response.status_code != 200:
         raise ZufeAuthError(f"会话无效：登录页返回 HTTP {response.status_code}")
-    if _is_auth_url(response.text):
+    if _looks_like_cas_login_page(response.text):
         raise ZufeAuthError("会话无效：登录页内容仍包含统一身份认证入口")
 
 

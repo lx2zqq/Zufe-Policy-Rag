@@ -11,6 +11,7 @@ import type { AdminUserItem, AdminUserUpdate } from '@/api/admin'
 import type { UserRole } from '@/api/types'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useChatStore } from '@/stores/chat'
 import { errorMessage, formatDate } from '@/utils/display'
 import { validateNewPassword } from '@/utils/validation'
 
@@ -168,8 +169,12 @@ async function saveEdit(): Promise<void> {
     ElMessage.success(response.message)
     editVisible.value = false
     if (response.user.id === auth.user?.id) {
-      // 管理员编辑自己的年级/类别时同步导航栏中的用户信息。
+      // 管理员编辑自己的年级/类别时同步导航栏与已缓存的问答槽位。
       auth.user = response.user
+      useChatStore().syncProfileSlots(
+        response.user.grade,
+        response.user.student_type,
+      )
     }
     if (filters.role && response.user.role !== filters.role) {
       // 角色已不满足当前筛选，重新拉取列表并保持分页边界正确。

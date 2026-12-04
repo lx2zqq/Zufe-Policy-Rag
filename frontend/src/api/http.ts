@@ -55,8 +55,10 @@ http.interceptors.response.use(
     const requestUrl = error.config?.url ?? ''
     const isCredentialRequest =
       requestUrl.includes('/auth/login') || requestUrl.includes('/auth/register')
+    // 账号被停用后，在线会话也应立即失效，与 401 一样触发全局下线。
+    const isDisabledAccount = status === 403 && payload?.code === 'ACCOUNT_DISABLED'
 
-    if (status === 401 && !isCredentialRequest) {
+    if ((status === 401 || isDisabledAccount) && !isCredentialRequest) {
       clearToken()
       window.dispatchEvent(new Event('auth:unauthorized'))
     }

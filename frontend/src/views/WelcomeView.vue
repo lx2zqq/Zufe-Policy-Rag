@@ -623,6 +623,7 @@ onBeforeUnmount(() => {
             </aside>
           </div>
         </div>
+        <p class="demo-note">演示示例 · 实际条款请登录后检索</p>
       </section>
 
       <section class="section features-section">
@@ -1096,6 +1097,14 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
+}
+
+.demo-note {
+  margin: 10px 2px 0;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  text-align: right;
 }
 
 .demo-tabs {

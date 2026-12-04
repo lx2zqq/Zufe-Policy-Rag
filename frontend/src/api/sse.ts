@@ -52,11 +52,14 @@ export async function postSSE(
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
+    const requestError = await buildRequestError(response)
+    const isDisabledAccount =
+      response.status === 403 && requestError.code === 'ACCOUNT_DISABLED'
+    if (response.status === 401 || isDisabledAccount) {
       clearToken()
       window.dispatchEvent(new Event('auth:unauthorized'))
     }
-    throw await buildRequestError(response)
+    throw requestError
   }
   if (!response.body) {
     throw new ApiRequestError('浏览器不支持流式响应，请使用最新版浏览器', 'STREAM_UNSUPPORTED')
