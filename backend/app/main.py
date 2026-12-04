@@ -5,7 +5,7 @@ import logging
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from datetime import date, datetime, timedelta
+from datetime import datetime
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,8 +17,11 @@ from app.core.database import AsyncSessionLocal, engine
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.services.ingestion.notice_sync import (
+    SHANGHAI_TZ,
     NoticeSyncInProgressError,
     NoticeSyncService,
+    SyncTrigger,
+    next_scheduled_at,
 )
 from app.services.llm import build_llm_clients
 from app.services.qa.service import QAService
@@ -39,11 +42,16 @@ def _background_sync_allowed() -> bool:
     return "pytest" not in sys.modules
 
 
-async def _run_notice_sync(app: FastAPI) -> bool:
+async def _run_notice_sync(app: FastAPI, *, trigger: SyncTrigger) -> bool:
     service: NoticeSyncService = app.state.notice_sync_service
     try:
         async with AsyncSessionLocal() as session:
-            result = await service.run(session, mode="incremental", since_days=2)
+            result = await service.run(
+                session,
+                mode="incremental",
+                since_days=2,
+                trigger=trigger,
+            )
         logger.info(
             "后台通知同步完成：新增 %s，更新 %s，向量 %s",
             result.added_count,
@@ -62,25 +70,23 @@ async def _run_notice_sync(app: FastAPI) -> bool:
 async def _notice_sync_loop(app: FastAPI) -> None:
     await asyncio.sleep(NOTICE_SYNC_STARTUP_DELAY_SECONDS)
     service: NoticeSyncService = app.state.notice_sync_service
-    while True:
-        state = service.read_state()
-        if state.last_success_date != date.today().isoformat():
-            for attempt in range(NOTICE_SYNC_CATCH_UP_RETRIES):
-                if await _run_notice_sync(app):
-                    break
-                if attempt + 1 < NOTICE_SYNC_CATCH_UP_RETRIES:
-                    await asyncio.sleep(NOTICE_SYNC_RETRY_SECONDS)
+    today = datetime.now(SHANGHAI_TZ).date().isoformat()
+    if service.read_state().last_success_date != today:
+        for attempt in range(NOTICE_SYNC_CATCH_UP_RETRIES):
+            if await _run_notice_sync(app, trigger="startup"):
+                break
+            if attempt + 1 < NOTICE_SYNC_CATCH_UP_RETRIES:
+                await asyncio.sleep(NOTICE_SYNC_RETRY_SECONDS)
 
-        now = datetime.now()
-        next_run = now.replace(
-            hour=settings.notice_sync_hour,
-            minute=0,
-            second=0,
-            microsecond=0,
-        )
-        if next_run <= now:
-            next_run += timedelta(days=1)
+    while True:
+        now = datetime.now(SHANGHAI_TZ)
+        next_run = next_scheduled_at(now)
         await asyncio.sleep(max(60.0, (next_run - now).total_seconds()))
+        for attempt in range(NOTICE_SYNC_CATCH_UP_RETRIES):
+            if await _run_notice_sync(app, trigger="scheduled"):
+                break
+            if attempt + 1 < NOTICE_SYNC_CATCH_UP_RETRIES:
+                await asyncio.sleep(NOTICE_SYNC_RETRY_SECONDS)
 
 
 @asynccontextmanager

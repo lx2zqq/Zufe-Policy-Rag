@@ -36,9 +36,10 @@ from _crawl_common import (
 )
 from app.core.config import settings
 from app.services.ingestion.image_notices import (
+    PLACEHOLDER_CONTENTS,
+    image_attachment_urls,
     image_bytes_to_data_uri,
     is_dynamic_attachment_url,
-    is_image_attachment,
 )
 from app.services.ingestion.ingestor import is_notice_expired
 from app.services.ingestion.parser import _decode_text, parse_document
@@ -108,6 +109,7 @@ FORM_TITLE_SUFFIXES = ("申请表", "登记表", "模板", "样表", "汇总表"
 SMOKE_GUIDE_PRIORITY = ("缓考", "成绩证明", "休学", "复学", "学籍", "成绩")
 ATTACHMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".txt"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+IMAGE_SOURCE_ATTRIBUTES = ("orisrc", "data-original", "vurl", "src")
 DYNAMIC_ATTACHMENT_MARKERS = ("download.jsp", "downloadattachurl", "wbfileid")
 NOTICE_TYPE_PRIORITY = {"calendar": 0, "guide": 1, "notice": 2}
 
@@ -453,23 +455,24 @@ def _extract_attachment_urls(
             allow_dynamic=True,
             name=visible or attr_title,
         )
-    for image in scope.find_all("img", src=True):
+    for image in scope.find_all("img"):
         alt_text = _clean_attachment_name(image.get("alt"))
-        add(
-            str(image["src"]),
-            IMAGE_SUFFIXES,
-            name=alt_text,
-            is_image=True,
-        )
+        # 校历页常见懒加载/原图属性，src 可能只是占位图；逐个尝试并去重。
+        for attribute in IMAGE_SOURCE_ATTRIBUTES:
+            source = image.get(attribute)
+            if not source:
+                continue
+            add(
+                str(source).strip(),
+                IMAGE_SUFFIXES,
+                name=alt_text,
+                is_image=True,
+            )
     return urls
 
 
-def _image_urls(attachment_links: list[dict[str, str]]) -> list[str]:
-    return [
-        str(link["url"])
-        for link in attachment_links
-        if is_image_attachment(link) and link.get("url")
-    ]
+def _image_urls(attachment_links: list[Any]) -> list[str]:
+    return image_attachment_urls(attachment_links)
 
 
 async def _extract_image_text_async(title: str, data_uri: str) -> str:
@@ -594,11 +597,26 @@ def _build_notice_item(
     return item
 
 
+def _notice_needs_refetch(existing: dict[str, Any]) -> bool:
+    """旧缓存缺少正文或图片时重抓，避免校历转写结果与图片线索丢失。"""
+
+    if existing.get("notice_type") == "calendar":
+        return True
+    content = str(existing.get("content") or "").strip()
+    title = str(existing.get("title") or "").strip()
+    if not content or content == title or content in PLACEHOLDER_CONTENTS:
+        return True
+    links = existing.get("attachment_links")
+    return not image_attachment_urls(links if isinstance(links, list) else [])
+
+
 def _already_downloaded(existing: dict[str, Any] | None) -> bool:
     if not existing or existing.get("download_status") != "downloaded":
         return False
     file_path = existing.get("file_path")
-    return bool(file_path) and (PROJECT_ROOT / str(file_path)).exists()
+    if not file_path or not (PROJECT_ROOT / str(file_path)).exists():
+        return False
+    return not _notice_needs_refetch(existing)
 
 
 def _discover_public_seeds(

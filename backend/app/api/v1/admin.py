@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.api.deps import (
     get_llm_clients,
@@ -20,7 +21,7 @@ from app.api.deps import (
     require_admin,
 )
 from app.api.v1.notices import build_process_checklist_items
-from app.core.config import settings
+from app.core.config import PROJECT_ROOT, settings
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.feedback import Feedback
@@ -36,6 +37,7 @@ from app.schemas.admin import (
     HealthReportResponse,
     IndexRebuildRequest,
     IndexRebuildResponse,
+    NoticeImageParseResponse,
     NoticeRefreshRequest,
     NoticeRefreshResponse,
     NoticeSyncRequest,
@@ -44,6 +46,8 @@ from app.schemas.admin import (
     NoticeUpdateResponse,
     PolicyChunkPreview,
     PolicyMutationResponse,
+    PolicyRelationAdminItem,
+    PolicyRelationListResponse,
     PolicyRelationRequest,
     PolicyRelationResponse,
     PolicyUpdateRequest,
@@ -61,12 +65,18 @@ from app.services.admin.policy_admin import (
     upload_policy_document,
     upsert_policy_relation,
 )
-from app.services.embedding.service import embed_document_chunks, embed_missing
+from app.services.embedding.service import (
+    embed_document_chunks,
+    embed_missing,
+    embed_notice_snapshots,
+)
+from app.services.ingestion.image_notices import parse_image_notices
 from app.services.ingestion.notice_sync import (
     NoticeSyncError,
     NoticeSyncInProgressError,
     NoticeSyncService,
     NoticeSyncState,
+    next_scheduled_at,
 )
 from app.services.ingestion.process_defaults import (
     CHECKLIST_KEYS,
@@ -432,6 +442,66 @@ async def create_policy_relation(
     )
 
 
+@router.get(
+    "/policy-relations",
+    response_model=PolicyRelationListResponse,
+    summary="查看全部政策版本关系",
+)
+async def list_policy_relations(
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> PolicyRelationListResponse:
+    new_document = aliased(PolicyDocument)
+    old_document = aliased(PolicyDocument)
+    rows = (
+        await db.execute(
+            select(PolicyRelation, new_document, old_document)
+            .join(new_document, PolicyRelation.new_doc_id == new_document.id)
+            .join(old_document, PolicyRelation.old_doc_id == old_document.id)
+            .order_by(PolicyRelation.id)
+        )
+    ).all()
+    items = [
+        PolicyRelationAdminItem(
+            id=relation.id,
+            relation_type=relation.relation_type,
+            evidence_clause=relation.evidence_clause,
+            new_doc_id=new.id,
+            new_title=new.title,
+            new_doc_number=new.doc_number,
+            new_status=new.status,
+            new_issue_date=new.issue_date,
+            old_doc_id=old.id,
+            old_title=old.title,
+            old_doc_number=old.doc_number,
+            old_status=old.status,
+            old_issue_date=old.issue_date,
+            created_at=relation.created_at,
+        )
+        for relation, new, old in rows
+    ]
+    return PolicyRelationListResponse(items=items, total=len(items))
+
+
+@router.delete(
+    "/policy-relations/{relation_id}",
+    status_code=204,
+    summary="删除政策版本关系并重建索引",
+)
+async def delete_policy_relation(
+    relation_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> Response:
+    relation = await db.get(PolicyRelation, relation_id)
+    if relation is None:
+        raise AppError(404, "POLICY_RELATION_NOT_FOUND", "政策版本关系不存在")
+    await db.delete(relation)
+    await db.commit()
+    await bm25_index.rebuild_from_db(db)
+    return Response(status_code=204)
+
+
 @router.post(
     "/index/rebuild",
     response_model=IndexRebuildResponse,
@@ -527,6 +597,7 @@ async def sync_notices(
             db,
             mode=payload.mode,
             since_days=payload.since_days,
+            trigger="manual",
         )
     except NoticeSyncInProgressError as exc:
         raise AppError(409, "NOTICE_SYNC_IN_PROGRESS", str(exc)) from exc
@@ -559,6 +630,8 @@ def _sync_status_response(
 ) -> NoticeSyncStatusResponse:
     return NoticeSyncStatusResponse(
         **state.to_payload(),
+        sync_hour=settings.notice_sync_hour,
+        next_scheduled_at=next_scheduled_at(),
         running=service.is_running,
         auth_state_exists=service.auth_state_exists(),
         semester_start_date=settings.notice_semester_start_date,
@@ -606,6 +679,86 @@ async def patch_notice(
         notice=_notice_item(notice),
         embedding_cleared=embedding_cleared,
         message="通知快照已更新",
+    )
+
+
+@router.post(
+    "/notices/{notice_id}/parse-image",
+    response_model=NoticeImageParseResponse,
+    summary="强制转写指定通知的图片正文并刷新索引",
+)
+async def parse_notice_image(
+    notice_id: int,
+    db: AsyncSession = Depends(get_db),
+    clients: LLMClients = Depends(get_llm_clients),
+    _: User = Depends(require_admin),
+) -> NoticeImageParseResponse:
+    notice = await db.get(NoticeSnapshot, notice_id)
+    if notice is None:
+        raise AppError(404, "NOTICE_NOT_FOUND", "通知快照不存在")
+    if not getattr(clients.deepseek, "is_configured", False):
+        raise AppError(503, "DEEPSEEK_UNAVAILABLE", "DeepSeek 多模态模型尚未配置")
+
+    try:
+        stats = await parse_image_notices(
+            db,
+            client=clients.deepseek,
+            notice_ids=[notice_id],
+            force=True,
+            base_dir=PROJECT_ROOT,
+        )
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("通知图片转写失败 notice_id=%s", notice_id)
+        raise AppError(
+            502,
+            "NOTICE_IMAGE_PARSE_FAILED",
+            "图片转写失败，请稍后重试",
+        ) from exc
+
+    if stats.updated == 0:
+        await db.rollback()
+        if stats.candidates == 0:
+            raise AppError(
+                422,
+                "NOTICE_IMAGE_UNAVAILABLE",
+                "该通知不包含可识别的图片附件",
+            )
+        detail = "；".join(stats.errors[:3]) or "模型未返回有效内容"
+        raise AppError(
+            502,
+            "NOTICE_IMAGE_PARSE_FAILED",
+            f"图片转写失败：{detail}",
+        )
+
+    warnings: list[str] = []
+    if getattr(clients.embedding, "is_configured", False):
+        try:
+            embedding_stats = await embed_notice_snapshots(
+                db,
+                client=clients.embedding,
+                notice_ids=[notice_id],
+            )
+            if embedding_stats.failed:
+                warnings.append(
+                    f"正文已更新，但 {embedding_stats.failed} 条通知向量化失败。"
+                )
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            logger.exception("通知图片转写后向量补算失败 notice_id=%s", notice_id)
+            warnings.append("正文已更新，但向量补算失败；请稍后通过索引重建重试。")
+    else:
+        warnings.append("未配置 ZHIPU_API_KEY，已跳过通知向量补算。")
+
+    await db.refresh(notice)
+    await bm25_index.rebuild_from_db(db)
+    return NoticeImageParseResponse(
+        notice=_notice_item(notice),
+        updated=True,
+        message="图片转写完成，通知正文与索引已更新",
+        warnings=warnings,
     )
 
 

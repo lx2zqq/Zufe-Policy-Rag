@@ -1246,6 +1246,8 @@ async def test_admin_requires_admin_for_all_endpoints(
                     }
                 },
             ),
+            ("get", "/api/v1/admin/policy-relations", {}),
+            ("delete", f"/api/v1/admin/policy-relations/{ids['relation']}", {}),
             ("post", "/api/v1/admin/index/rebuild", {"json": {}}),
             ("post", "/api/v1/admin/notices/refresh", {"json": {"mode": "smoke"}}),
             ("get", "/api/v1/admin/notices/sync-status", {}),
@@ -1258,6 +1260,11 @@ async def test_admin_requires_admin_for_all_endpoints(
                 "patch",
                 f"/api/v1/admin/notices/{ids['active_notice']}",
                 {"json": {"is_expired": True}},
+            ),
+            (
+                "post",
+                f"/api/v1/admin/notices/{ids['active_notice']}/parse-image",
+                {},
             ),
             ("get", "/api/v1/admin/feedbacks", {}),
             (
@@ -1937,14 +1944,14 @@ async def test_stream_invalid_session_returns_unified_error(
     assert response.json()["code"] == "SESSION_NOT_FOUND"
 
 
-def test_openapi_contains_all_31_operations() -> None:
+def test_openapi_contains_all_34_operations() -> None:
     spec = create_app().openapi()
     operations = {
         (method.upper(), path)
         for path, methods in spec["paths"].items()
         for method in methods
     }
-    assert len(operations) == 31
+    assert len(operations) == 34
     expected = {
         ("POST", "/api/v1/qa/ask"),
         ("POST", "/api/v1/qa/stream"),
@@ -1965,11 +1972,14 @@ def test_openapi_contains_all_31_operations() -> None:
         ("PATCH", "/api/v1/admin/processes/{process_id}"),
         ("DELETE", "/api/v1/admin/processes/{process_id}"),
         ("POST", "/api/v1/admin/policy-relations"),
+        ("GET", "/api/v1/admin/policy-relations"),
+        ("DELETE", "/api/v1/admin/policy-relations/{relation_id}"),
         ("POST", "/api/v1/admin/index/rebuild"),
         ("POST", "/api/v1/admin/notices/refresh"),
         ("GET", "/api/v1/admin/notices/sync-status"),
         ("POST", "/api/v1/admin/notices/sync"),
         ("PATCH", "/api/v1/admin/notices/{notice_id}"),
+        ("POST", "/api/v1/admin/notices/{notice_id}/parse-image"),
         ("GET", "/api/v1/admin/feedbacks"),
         ("PATCH", "/api/v1/admin/feedbacks/{id}"),
         ("GET", "/api/v1/admin/health-report"),

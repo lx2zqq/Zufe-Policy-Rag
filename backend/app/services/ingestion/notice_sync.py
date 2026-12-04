@@ -11,9 +11,10 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +30,10 @@ from app.services.retrieval.bm25_index import bm25_index
 logger = logging.getLogger(__name__)
 
 SyncMode = Literal["incremental", "full_semester"]
+SyncTrigger = Literal["scheduled", "startup", "manual"]
+NOTICE_SYNC_TRIGGERS = ("scheduled", "startup", "manual")
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+RECENT_RUN_LIMIT = 10
 CRAWL_STATUS_FILENAME = "crawl_notices_status.json"
 SYNC_STATE_FILENAME = "notice_sync_state.json"
 DEFAULT_SINCE_DAYS = 2
@@ -56,6 +61,12 @@ class NoticeSyncState:
     last_mode: str | None = None
     last_elapsed_seconds: float = 0.0
     auth_message: str | None = None
+    last_trigger: str | None = None
+    last_scheduled_at: str | None = None
+    last_scheduled_status: str | None = None
+    last_scheduled_error: str | None = None
+    # 最近执行记录按时间倒序保存，最多 RECENT_RUN_LIMIT 条。
+    recent_runs: list[dict[str, Any]] = field(default_factory=list)
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -68,6 +79,11 @@ class NoticeSyncState:
             "last_mode": self.last_mode,
             "last_elapsed_seconds": self.last_elapsed_seconds,
             "auth_message": self.auth_message,
+            "last_trigger": self.last_trigger,
+            "last_scheduled_at": self.last_scheduled_at,
+            "last_scheduled_status": self.last_scheduled_status,
+            "last_scheduled_error": self.last_scheduled_error,
+            "recent_runs": list(self.recent_runs),
         }
 
     @classmethod
@@ -82,6 +98,11 @@ class NoticeSyncState:
             last_mode=_text(payload.get("last_mode")),
             last_elapsed_seconds=_float(payload.get("last_elapsed_seconds")),
             auth_message=_text(payload.get("auth_message")),
+            last_trigger=_trigger(payload.get("last_trigger")),
+            last_scheduled_at=_text(payload.get("last_scheduled_at")),
+            last_scheduled_status=_status(payload.get("last_scheduled_status")),
+            last_scheduled_error=_text(payload.get("last_scheduled_error")),
+            recent_runs=_recent_runs(payload.get("recent_runs")),
         )
 
 
@@ -137,6 +158,65 @@ def _float(value: Any) -> float:
         return float(value or 0.0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _trigger(value: Any) -> str | None:
+    text = _text(value)
+    return text if text in NOTICE_SYNC_TRIGGERS else None
+
+
+def _status(value: Any) -> str | None:
+    text = _text(value)
+    return text if text in {"success", "failed"} else None
+
+
+def _recent_runs(value: Any) -> list[dict[str, Any]]:
+    """兼容旧状态文件：缺失或畸形记录直接丢弃，避免管理端响应校验失败。"""
+
+    if not isinstance(value, list):
+        return []
+    runs: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        ran_at = _text(item.get("ran_at"))
+        trigger = _trigger(item.get("trigger"))
+        status = _status(item.get("status"))
+        if not ran_at or trigger is None or status is None:
+            continue
+        runs.append(
+            {
+                "ran_at": ran_at,
+                "trigger": trigger,
+                "mode": _text(item.get("mode")) or "incremental",
+                "added_count": _int(item.get("added_count")),
+                "updated_count": _int(item.get("updated_count")),
+                "image_updated_count": _int(item.get("image_updated_count")),
+                "elapsed_seconds": _float(item.get("elapsed_seconds")),
+                "status": status,
+                "error": _text(item.get("error")),
+            }
+        )
+    return runs[:RECENT_RUN_LIMIT]
+
+
+def next_scheduled_at(now: datetime | None = None) -> datetime:
+    """按北京时间计算下一次 NOTICE_SYNC_HOUR 调度时刻。"""
+
+    current = now or datetime.now(SHANGHAI_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=SHANGHAI_TZ)
+    else:
+        current = current.astimezone(SHANGHAI_TZ)
+    scheduled = current.replace(
+        hour=settings.notice_sync_hour,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    if scheduled <= current:
+        scheduled += timedelta(days=1)
+    return scheduled
 
 
 def _configured_data_dir() -> Path:
@@ -234,16 +314,24 @@ class NoticeSyncService:
         *,
         mode: SyncMode = "incremental",
         since_days: int | None = DEFAULT_SINCE_DAYS,
+        trigger: SyncTrigger = "manual",
     ) -> NoticeSyncResult:
         if mode not in {"incremental", "full_semester"}:
             raise NoticeSyncError("同步模式仅支持 incremental 或 full_semester")
+        if trigger not in NOTICE_SYNC_TRIGGERS:
+            raise NoticeSyncError("触发来源仅支持 scheduled/startup/manual")
         if since_days is not None and since_days < 1:
             raise NoticeSyncError("since_days 必须大于 0")
         if self._lock.locked():
             raise NoticeSyncInProgressError("已有通知同步任务正在执行，请稍后重试")
 
         async with self._lock:
-            return await self._run_locked(session, mode=mode, since_days=since_days)
+            return await self._run_locked(
+                session,
+                mode=mode,
+                since_days=since_days,
+                trigger=trigger,
+            )
 
     async def _run_locked(
         self,
@@ -251,6 +339,7 @@ class NoticeSyncService:
         *,
         mode: SyncMode,
         since_days: int | None,
+        trigger: SyncTrigger,
     ) -> NoticeSyncResult:
         started = time.perf_counter()
         previous = self.read_state()
@@ -303,9 +392,29 @@ class NoticeSyncService:
             elif embed_stats.failed:
                 last_error = f"{embed_stats.failed} 条通知向量化失败"
 
+            ran_at_dt = datetime.now(SHANGHAI_TZ)
+            ran_at = ran_at_dt.isoformat(timespec="seconds")
+            scheduled_at = previous.last_scheduled_at
+            scheduled_status = previous.last_scheduled_status
+            scheduled_error = previous.last_scheduled_error
+            if trigger == "scheduled":
+                scheduled_at = ran_at
+                scheduled_status = "success"
+                scheduled_error = last_error
+            record = {
+                "ran_at": ran_at,
+                "trigger": trigger,
+                "mode": mode,
+                "added_count": stats.notices_new,
+                "updated_count": stats.notices_updated,
+                "image_updated_count": image_stats.updated,
+                "elapsed_seconds": round(elapsed, 3),
+                "status": "success",
+                "error": last_error,
+            }
             state = NoticeSyncState(
                 last_sync_at=datetime.now(UTC).isoformat(timespec="seconds"),
-                last_success_date=date.today().isoformat(),
+                last_success_date=ran_at_dt.date().isoformat(),
                 added_count=stats.notices_new,
                 updated_count=stats.notices_updated,
                 auth_expired=auth_expired,
@@ -313,6 +422,11 @@ class NoticeSyncService:
                 last_mode=mode,
                 last_elapsed_seconds=round(elapsed, 3),
                 auth_message=auth_message,
+                last_trigger=trigger,
+                last_scheduled_at=scheduled_at,
+                last_scheduled_status=scheduled_status,
+                last_scheduled_error=scheduled_error,
+                recent_runs=[record, *previous.recent_runs][:RECENT_RUN_LIMIT],
             )
             self._write_state(state)
             return NoticeSyncResult(
@@ -329,6 +443,25 @@ class NoticeSyncService:
         except Exception as exc:
             elapsed = time.perf_counter() - started
             message = str(exc) if isinstance(exc, NoticeSyncError) else f"通知同步失败：{exc}"
+            ran_at = datetime.now(SHANGHAI_TZ).isoformat(timespec="seconds")
+            scheduled_at = previous.last_scheduled_at
+            scheduled_status = previous.last_scheduled_status
+            scheduled_error = previous.last_scheduled_error
+            if trigger == "scheduled":
+                scheduled_at = ran_at
+                scheduled_status = "failed"
+                scheduled_error = message
+            record = {
+                "ran_at": ran_at,
+                "trigger": trigger,
+                "mode": mode,
+                "added_count": 0,
+                "updated_count": 0,
+                "image_updated_count": 0,
+                "elapsed_seconds": round(elapsed, 3),
+                "status": "failed",
+                "error": message,
+            }
             state = NoticeSyncState(
                 last_sync_at=datetime.now(UTC).isoformat(timespec="seconds"),
                 last_success_date=previous.last_success_date,
@@ -339,6 +472,11 @@ class NoticeSyncService:
                 last_mode=mode,
                 last_elapsed_seconds=round(elapsed, 3),
                 auth_message=auth_message,
+                last_trigger=trigger,
+                last_scheduled_at=scheduled_at,
+                last_scheduled_status=scheduled_status,
+                last_scheduled_error=scheduled_error,
+                recent_runs=[record, *previous.recent_runs][:RECENT_RUN_LIMIT],
             )
             self._write_state(state)
             logger.exception("通知同步失败")

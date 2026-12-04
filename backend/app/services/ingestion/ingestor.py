@@ -18,6 +18,7 @@ from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
 from app.services.ingestion.chunker import chunk_document
 from app.services.ingestion.image_notices import (
+    PLACEHOLDER_CONTENTS,
     image_attachment_urls,
     transcribe_image_links,
 )
@@ -587,6 +588,30 @@ async def _transcribe_image_notice(
         await client.aclose()
 
 
+def _is_short_notice_content(
+    content: str | None,
+    title: str | None,
+    notice_type: str | None,
+) -> bool:
+    """正文为空、与标题相同或校历过短时，视为等待图片转写的占位文本。"""
+
+    stripped = (content or "").strip()
+    if not stripped:
+        return True
+    if stripped == (title or "").strip() or stripped in PLACEHOLDER_CONTENTS:
+        return True
+    return notice_type == "calendar" and len(stripped) < 120
+
+
+def _has_transcribed_notice_content(notice: NoticeSnapshot) -> bool:
+    content = (notice.content or "").strip()
+    if not content or content in PLACEHOLDER_CONTENTS:
+        return False
+    if content == (notice.title or "").strip():
+        return False
+    return not (notice.notice_type == "calendar" and len(content) < 120)
+
+
 async def _upsert_notice_item(
     session: AsyncSession,
     item: dict[str, Any],
@@ -613,13 +638,20 @@ async def _upsert_notice_item(
         parsed = parse_file(file_path, source_url=source_url)
         content = parsed.text if parsed.ok else None
     attachment_links = _attachment_links(item.get("attachment_links"))
-    stripped_content = (content or "").strip()
-    image_content_missing = (
-        not stripped_content
-        or stripped_content == title
-        or (notice_type == "calendar" and len(stripped_content) < 120)
+    content_is_placeholder = _is_short_notice_content(content, title, notice_type)
+
+    # 先查已有记录：清单仍只有标题占位时，保留此前图片转写出的长正文。
+    existing = await session.scalar(
+        select(NoticeSnapshot).where(NoticeSnapshot.source_url == source_url).limit(1)
     )
-    if image_content_missing and image_attachment_urls(attachment_links):
+    preserve_existing_content = (
+        existing is not None
+        and content_is_placeholder
+        and _has_transcribed_notice_content(existing)
+    )
+    if preserve_existing_content:
+        content = existing.content
+    elif content_is_placeholder and image_attachment_urls(attachment_links):
         content = await _transcribe_image_notice(
             title,
             attachment_links,
@@ -637,9 +669,6 @@ async def _upsert_notice_item(
         publish_date=publish_date,
     )
 
-    existing = await session.scalar(
-        select(NoticeSnapshot).where(NoticeSnapshot.source_url == source_url).limit(1)
-    )
     if existing is None:
         snapshot = NoticeSnapshot(
             title=title,

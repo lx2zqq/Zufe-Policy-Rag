@@ -134,6 +134,28 @@ class PolicyRelationResponse(BaseModel):
     message: str
 
 
+class PolicyRelationAdminItem(BaseModel):
+    id: int
+    relation_type: RelationType
+    evidence_clause: str | None = None
+    new_doc_id: int
+    new_title: str
+    new_doc_number: str | None = None
+    new_status: PolicyStatus
+    new_issue_date: date | None = None
+    old_doc_id: int
+    old_title: str
+    old_doc_number: str | None = None
+    old_status: PolicyStatus
+    old_issue_date: date | None = None
+    created_at: datetime
+
+
+class PolicyRelationListResponse(BaseModel):
+    items: list[PolicyRelationAdminItem]
+    total: int
+
+
 class IndexRebuildRequest(BaseModel):
     batch_size: int = Field(default=16, ge=1, le=64)
     force: bool = False
@@ -171,6 +193,18 @@ class NoticeSyncRequest(BaseModel):
     since_days: int = Field(default=2, ge=1, le=90)
 
 
+class NoticeSyncRunItem(BaseModel):
+    ran_at: datetime
+    trigger: Literal["scheduled", "startup", "manual"]
+    mode: str
+    added_count: int = 0
+    updated_count: int = 0
+    image_updated_count: int = 0
+    elapsed_seconds: float = 0.0
+    status: Literal["success", "failed"]
+    error: str | None = None
+
+
 class NoticeSyncStatusResponse(BaseModel):
     last_sync_at: datetime | None = None
     last_success_date: date | None = None
@@ -181,6 +215,13 @@ class NoticeSyncStatusResponse(BaseModel):
     last_error: str | None = None
     last_mode: str | None = None
     last_elapsed_seconds: float = 0.0
+    sync_hour: int = 2
+    next_scheduled_at: datetime | None = None
+    last_trigger: str | None = None
+    last_scheduled_at: datetime | None = None
+    last_scheduled_status: Literal["success", "failed"] | None = None
+    last_scheduled_error: str | None = None
+    recent_runs: list[NoticeSyncRunItem] = Field(default_factory=list)
     running: bool = False
     auth_state_exists: bool = False
     semester_start_date: date | None = None
@@ -210,6 +251,13 @@ class NoticeUpdateResponse(BaseModel):
     notice: NoticeListItem
     embedding_cleared: bool
     message: str
+
+
+class NoticeImageParseResponse(BaseModel):
+    notice: NoticeListItem
+    updated: bool
+    message: str
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ProcessChecklistCreate(BaseModel):

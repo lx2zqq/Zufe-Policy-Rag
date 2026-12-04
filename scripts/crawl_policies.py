@@ -328,7 +328,9 @@ def _build_manifest_item(
         "source_portal": candidate.portal,
         "category": candidate.category,
         "source_url": candidate.url,
-        "attachment_url": candidate.url if candidate.kind != "html" else None,
+        # 非 HTML 候选本身就是附件，source_url 已指向文件，避免重复写入。
+        # HTML 页面仅在解析出独立主附件时由调用方补写 attachment_url。
+        "attachment_url": None,
         "discovered_from": candidate.discovered_from,
         "listing_date": candidate.listing_date,
         "fetched_at": result.fetched_at.isoformat(timespec="seconds"),

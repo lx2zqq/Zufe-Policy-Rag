@@ -1,7 +1,8 @@
 # ZUFE Policy RAG 后端镜像：FastAPI + Alembic + 白名单采集脚本
 FROM python:3.11-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
+ENV TZ=Asia/Shanghai \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -14,7 +15,11 @@ COPY backend/app ./app
 COPY backend/alembic ./alembic
 COPY scripts ./scripts
 
-RUN python -m pip install --upgrade pip \
+# 容器与定时同步统一使用北京时间；tzdata 供 zoneinfo.ZoneInfo("Asia/Shanghai") 使用。
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --upgrade pip \
     && python -m pip install . \
     && mkdir -p /app/data
 

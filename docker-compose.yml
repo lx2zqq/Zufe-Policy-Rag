@@ -35,6 +35,8 @@ services:
     environment:
       # 生产容器默认开启非 development 校验，强制替换占位 JWT_SECRET。
       APP_ENV: ${APP_ENV:-production}
+      # 容器与通知定时同步统一使用北京时间。
+      TZ: Asia/Shanghai
       # 容器内数据库主机名为 db，覆盖 .env 中面向本机开发的 localhost。
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-zufe_policy}
     volumes:

@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 import pytest_asyncio
@@ -360,13 +361,17 @@ async def test_notice_sync_is_idempotent_and_persists_state(
     assert first.added_count == 1
     assert first.updated_count == 0
     assert first.state.auth_expired is True
-    assert first.state.last_success_date == date.today().isoformat()
+    assert first.state.last_success_date == datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    assert first.state.last_trigger == "manual"
     assert calls == [("incremental", 2)]
 
     payload = json.loads(state_path.read_text(encoding="utf-8"))
     assert payload["added_count"] == 1
     assert payload["auth_expired"] is True
     assert payload["last_sync_at"]
+    assert payload["last_trigger"] == "manual"
+    assert payload["recent_runs"][0]["status"] == "success"
+    assert payload["recent_runs"][0]["added_count"] == 1
 
     async with full_db() as session:
         second = await service.run(session, mode="incremental", since_days=2)
@@ -426,8 +431,9 @@ class FakeSyncService:
         *,
         mode: str,
         since_days: int | None,
+        trigger: str = "manual",
     ) -> NoticeSyncResult:
-        self.calls.append((mode, since_days))
+        self.calls.append((mode, since_days, trigger))
         state = self.read_state()
         return NoticeSyncResult(
             state=state,
@@ -570,4 +576,4 @@ async def test_admin_sync_endpoints_require_admin(
         )
         assert triggered.status_code == 200
         assert triggered.json()["message"].startswith("同步完成")
-    assert service.calls == [("incremental", 2)]
+    assert service.calls == [("incremental", 2, "manual")]
