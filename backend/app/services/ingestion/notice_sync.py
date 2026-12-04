@@ -402,7 +402,7 @@ class NoticeSyncService:
             if stats.notices_failed:
                 last_error = f"{stats.notices_failed} 条通知入库失败，详见 crawl_notices.log"
             elif embed_stats.failed:
-                last_error = f"{embed_stats.failed} 条通知向量化失败"
+                last_error = f"{embed_stats.failed} 条通知切片向量化失败"
 
             ran_at_dt = datetime.now(SHANGHAI_TZ)
             ran_at = ran_at_dt.isoformat(timespec="seconds")

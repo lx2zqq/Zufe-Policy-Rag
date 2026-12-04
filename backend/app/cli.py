@@ -8,6 +8,7 @@
     python -m app.cli parse-image-notices [--limit 50] [--force]
     python -m app.cli login-zufe [--state-path data/auth/zufe_state.json]
     python -m app.cli sync-notices [--full-semester | --since-days 2]
+    python -m app.cli rollover-notices [--current-start 2026-09-01] [--archive-start 2026-02-20] [--apply]
     zufe-seed-admin
 """
 
@@ -15,6 +16,7 @@ import argparse
 import asyncio
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 from app.core.config import settings
@@ -145,7 +147,7 @@ async def _run_parse_image_notices(limit: int, force: bool) -> int:
                     notice_ids=stats.updated_ids,
                 )
             except Exception as exc:
-                print(f"通知向量重算失败：{exc}", file=sys.stderr)
+                print(f"通知切片向量重算失败：{exc}", file=sys.stderr)
                 return 1
             print(embed_stats.render_report())
             return 0 if embed_stats.failed == 0 else 1
@@ -175,6 +177,51 @@ async def _run_login_zufe(
         print(f"登录会话保存失败：{exc}", file=sys.stderr)
         return 1
     print(f"登录会话已保存：{path}")
+    return 0
+
+
+def _parse_date_argument(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("日期格式必须为 YYYY-MM-DD") from exc
+
+
+async def _run_rollover_notices(
+    current_start: date,
+    archive_start: date | None,
+    apply: bool,
+) -> int:
+    from app.services.admin.notice_lifecycle import (
+        NoticeLifecycleError,
+        execute_semester_rollover,
+        preview_semester_rollover,
+    )
+
+    async with AsyncSessionLocal() as db:
+        try:
+            if apply:
+                stats = await execute_semester_rollover(
+                    db,
+                    current_semester_start=current_start,
+                    archive_before=archive_start,
+                )
+            else:
+                stats = await preview_semester_rollover(
+                    db,
+                    current_semester_start=current_start,
+                    archive_before=archive_start,
+                )
+        except NoticeLifecycleError as exc:
+            await db.rollback()
+            print(f"学期清理失败：{exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:
+            await db.rollback()
+            print(f"学期清理异常：{exc}", file=sys.stderr)
+            return 1
+
+    print(stats.render_report())
     return 0
 
 
@@ -231,7 +278,7 @@ def main() -> None:
     ingest_parser.add_argument("--policies", type=Path, help="政策核验清单 JSON/CSV")
     ingest_parser.add_argument("--notices", type=Path, help="通知核验清单 JSON")
 
-    embed_parser = subparsers.add_parser("embed", help="批量补齐政策与通知向量")
+    embed_parser = subparsers.add_parser("embed", help="批量补齐政策与通知切片向量")
     embed_parser.add_argument(
         "--batch-size",
         type=int,
@@ -300,6 +347,28 @@ def main() -> None:
         help="增量同步最近 N 天通知，默认 2 天",
     )
 
+    rollover_parser = subparsers.add_parser(
+        "rollover-notices",
+        help="预览或执行学期通知归档与旧通知清理",
+    )
+    rollover_parser.add_argument(
+        "--current-start",
+        type=_parse_date_argument,
+        default=settings.notice_semester_start_date,
+        help=f"本学期起始日，默认 {settings.notice_semester_start_date.isoformat()}",
+    )
+    rollover_parser.add_argument(
+        "--archive-start",
+        type=_parse_date_argument,
+        default=None,
+        help="上学期起始日；省略时直接清理早于本学期起始日的通知",
+    )
+    rollover_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="真正执行归档与删除；默认仅预览",
+    )
+
     args = parser.parse_args()
     if args.command == "seed-admin":
         if not args.password:
@@ -351,6 +420,17 @@ def main() -> None:
             print("通知同步失败：--since-days 必须大于 0", file=sys.stderr)
             raise SystemExit(1)
         raise SystemExit(_run_sync_notices(args.full_semester, args.since_days))
+
+    if args.command == "rollover-notices":
+        raise SystemExit(
+            asyncio.run(
+                _run_rollover_notices(
+                    args.current_start,
+                    args.archive_start,
+                    args.apply,
+                )
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -103,6 +103,7 @@ async def list_notices(
                 content=notice.content,
                 attachment_links=list(notice.attachment_links or []),
                 is_expired=notice.is_expired,
+                is_pinned=notice.is_pinned,
             )
             for notice in notices
         ],

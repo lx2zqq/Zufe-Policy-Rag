@@ -29,6 +29,10 @@ from app.services.ingestion.metadata_extractor import (
     normalize_title,
     parse_date_value,
 )
+from app.services.ingestion.notice_chunker import (
+    ensure_notice_chunks,
+    replace_notice_chunks,
+)
 from app.services.ingestion.parser import parse_file, sha256_text
 from app.services.ingestion.process_defaults import (
     DEFAULT_PROCESS_CHECKLISTS,
@@ -684,12 +688,14 @@ async def _upsert_notice_item(
         )
         session.add(snapshot)
         await session.flush()
+        await replace_notice_chunks(session, snapshot)
         stats.notices_new += 1
         stats.notice_changed_ids.append(snapshot.id)
         return
 
     title_changed = existing.title != title
     content_changed = existing.content != content
+    attachment_changed = list(existing.attachment_links or []) != attachment_links
     changed = any(
         [
             title_changed,
@@ -698,7 +704,7 @@ async def _upsert_notice_item(
             existing.publish_date != publish_date,
             not _datetime_equal(existing.fetched_at, fetched_at),
             content_changed,
-            list(existing.attachment_links or []) != attachment_links,
+            attachment_changed,
             bool(existing.is_expired) != is_expired,
         ]
     )
@@ -714,9 +720,10 @@ async def _upsert_notice_item(
     existing.content = content
     existing.attachment_links = attachment_links
     existing.is_expired = is_expired
-    if title_changed or content_changed:
-        # 标题或正文变化后旧向量必然失配，等待索引重建重新生成。
+    if title_changed or content_changed or attachment_changed:
+        # 标题、正文或附件变化后旧切片与向量必然失配，等待索引重建重新生成。
         existing.embedding = None
+        await replace_notice_chunks(session, existing)
         stats.notice_changed_ids.append(existing.id)
     stats.notices_updated += 1
 
@@ -942,5 +949,8 @@ async def ingest_corpus(
 
     await _process_relations(session, stats, observed_dates)
     await _sync_default_checklists(session, stats)
+    if notices_manifest is not None:
+        # 存量通知可能早于切片表上线，入库后统一幂等回填。
+        await ensure_notice_chunks(session)
     await _populate_totals(session, stats)
     return stats

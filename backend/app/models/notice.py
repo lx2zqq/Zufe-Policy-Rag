@@ -8,7 +8,9 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -17,7 +19,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import EMBEDDING_TYPE, ID_TYPE, JSON_TYPE, Base
+from app.models.base import EMBEDDING_TYPE, ID_TYPE, JSON_TYPE, Base, CreatedAtMixin
 
 
 class NoticeSnapshot(Base):
@@ -56,6 +58,39 @@ class NoticeSnapshot(Base):
     is_expired: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    # 长期保留的通知跳过学期归档与自动清理。
+    is_pinned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # 兼容平滑迁移保留；新检索与向量化统一使用 NoticeChunk。
+    embedding: Mapped[list[float] | None] = mapped_column(EMBEDDING_TYPE, nullable=True)
+
+
+class NoticeChunk(Base, CreatedAtMixin):
+    """通知正文切片，承载切片级向量与 BM25 召回。"""
+
+    __tablename__ = "notice_chunks"
+    __table_args__ = (
+        Index("ix_notice_chunks_notice_id", "notice_id"),
+        Index(
+            "ix_notice_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    notice_id: Mapped[int] = mapped_column(
+        ID_TYPE,
+        ForeignKey("notice_snapshots.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    section_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    token_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     embedding: Mapped[list[float] | None] = mapped_column(EMBEDDING_TYPE, nullable=True)
 
 

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 from app.models.base import Base
-from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
 from app.schemas.admin import PolicyUpdateRequest, PolicyUploadMetadata
 from app.services.admin.policy_admin import update_policy_metadata, upload_policy_document
@@ -72,6 +72,7 @@ async def ingestion_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         PolicyRelation.__table__,
         PolicyChunk.__table__,
         NoticeSnapshot.__table__,
+        NoticeChunk.__table__,
         ProcessChecklist.__table__,
     ]
     async with engine.begin() as connection:

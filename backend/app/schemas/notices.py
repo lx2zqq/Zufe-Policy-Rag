@@ -29,6 +29,7 @@ class NoticeListItem(BaseModel):
     content: str | None = None
     attachment_links: list[AttachmentLink] = Field(default_factory=list)
     is_expired: bool
+    is_pinned: bool = False
 
 
 class NoticeListResponse(BaseModel):

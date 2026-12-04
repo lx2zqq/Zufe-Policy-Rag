@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.notice import NoticeSnapshot
+from app.models.notice import NoticeChunk, NoticeSnapshot
 from app.models.policy import PolicyChunk, PolicyDocument
 from app.services.llm.client import RerankOutcome
 from app.services.retrieval.bm25_index import (
@@ -527,14 +527,14 @@ class HybridRetriever:
                 if candidate.embedding is None and candidate.chunk_id is not None
             }
         )
-        notice_ids = sorted(
+        notice_chunk_ids = sorted(
             {
-                candidate.notice_id
+                candidate.notice_chunk_id
                 for candidate in candidates
-                if candidate.embedding is None and candidate.notice_id is not None
+                if candidate.embedding is None and candidate.notice_chunk_id is not None
             }
         )
-        if not policy_ids and not notice_ids:
+        if not policy_ids and not notice_chunk_ids:
             return 0
 
         hydrated = 0
@@ -558,21 +558,21 @@ class HybridRetriever:
                             candidate.embedding = vector
                             hydrated += 1
 
-            if notice_ids:
+            if notice_chunk_ids:
                 rows = (
                     await self.session.execute(
-                        select(NoticeSnapshot.id, NoticeSnapshot.embedding).where(
-                            NoticeSnapshot.id.in_(notice_ids)
+                        select(NoticeChunk.id, NoticeChunk.embedding).where(
+                            NoticeChunk.id.in_(notice_chunk_ids)
                         )
                     )
                 ).all()
                 notice_vectors = {
-                    notice_id: _as_float_list(embedding)
-                    for notice_id, embedding in rows
+                    chunk_id: _as_float_list(embedding)
+                    for chunk_id, embedding in rows
                 }
                 for candidate in candidates:
-                    if candidate.notice_id in notice_vectors:
-                        vector = notice_vectors[candidate.notice_id]
+                    if candidate.notice_chunk_id in notice_vectors:
+                        vector = notice_vectors[candidate.notice_chunk_id]
                         if vector is not None:
                             candidate.embedding = vector
                             hydrated += 1
@@ -639,10 +639,15 @@ class HybridRetriever:
     ) -> list[RetrievalCandidate]:
         if query_embedding is None:
             return []
-        distance_expression = NoticeSnapshot.embedding.cosine_distance(query_embedding)
+        distance_expression = NoticeChunk.embedding.cosine_distance(query_embedding)
         statement = (
-            select(NoticeSnapshot, distance_expression.label("distance"))
-            .where(NoticeSnapshot.embedding.is_not(None))
+            select(
+                NoticeChunk,
+                NoticeSnapshot,
+                distance_expression.label("distance"),
+            )
+            .join(NoticeSnapshot, NoticeChunk.notice_id == NoticeSnapshot.id)
+            .where(NoticeChunk.embedding.is_not(None))
             .order_by(distance_expression)
             .limit(limit)
         )
@@ -652,8 +657,8 @@ class HybridRetriever:
             statement = statement.where(NoticeSnapshot.notice_type == notice_type)
         rows = (await self.session.execute(statement)).all()
         candidates: list[RetrievalCandidate] = []
-        for notice, distance in rows:
-            candidate = _candidate_from_notice(notice)
+        for chunk, notice, distance in rows:
+            candidate = _candidate_from_notice_chunk(chunk, notice)
             if distance is not None:
                 candidate.vector_score = float(1.0 - distance)
             candidates.append(candidate)
@@ -790,30 +795,37 @@ def _candidate_from_bm25_notice(entry: Bm25NoticeEntry) -> RetrievalCandidate:
         source_type=NOTICE_SOURCE_TYPES.get(entry.notice_type, "时效通知"),
         content=entry.content or entry.title,
         doc_title=entry.title,
+        section_title=entry.section_title,
         status="expired" if entry.is_expired else "active",
         source_url=entry.source_url,
         fetched_at=entry.fetched_at,
         publish_date=entry.publish_date,
         is_expired=entry.is_expired,
         notice_id=entry.notice_id,
+        notice_chunk_id=entry.chunk_id,
         source_portal=entry.source_portal,
     )
 
 
-def _candidate_from_notice(notice: NoticeSnapshot) -> RetrievalCandidate:
+def _candidate_from_notice_chunk(
+    chunk: NoticeChunk,
+    notice: NoticeSnapshot,
+) -> RetrievalCandidate:
     return RetrievalCandidate(
-        key=f"notice:{notice.id}",
+        key=f"notice_chunk:{chunk.id}",
         source_type=NOTICE_SOURCE_TYPES.get(notice.notice_type, "时效通知"),
-        content=(notice.content or notice.title).strip(),
+        content=(chunk.content or notice.title).strip(),
         doc_title=notice.title,
+        section_title=chunk.section_title,
         status="expired" if notice.is_expired else "active",
         source_url=notice.source_url,
         fetched_at=notice.fetched_at.isoformat() if notice.fetched_at else None,
         publish_date=notice.publish_date.isoformat() if notice.publish_date else None,
         is_expired=notice.is_expired,
         notice_id=notice.id,
+        notice_chunk_id=chunk.id,
         source_portal=notice.source_portal,
-        embedding=_as_float_list(notice.embedding),
+        embedding=_as_float_list(chunk.embedding),
     )
 
 
@@ -822,7 +834,7 @@ def _policy_key(entry: Bm25PolicyEntry) -> str:
 
 
 def _notice_key(entry: Bm25NoticeEntry) -> str:
-    return f"notice:{entry.notice_id}"
+    return f"notice_chunk:{entry.chunk_id}"
 
 
 def _as_float_list(value: Any) -> list[float] | None:

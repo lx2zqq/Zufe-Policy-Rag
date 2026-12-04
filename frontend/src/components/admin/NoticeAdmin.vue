@@ -2,8 +2,12 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { onMounted, reactive, ref, watch } from 'vue'
 
-import { parseNoticeImage, patchNotice } from '@/api/admin'
-import type { NoticeUpdateRequest } from '@/api/admin'
+import { parseNoticeImage, patchNotice, rolloverNotices } from '@/api/admin'
+import type {
+  NoticeSemesterRolloverRequest,
+  NoticeSemesterRolloverResponse,
+  NoticeUpdateRequest,
+} from '@/api/admin'
 import { listNotices } from '@/api/notices'
 import type {
   NoticeAttachmentLink,
@@ -63,6 +67,7 @@ const editForm = reactive<{
   content: string
   attachment_text: string
   is_expired: boolean
+  is_pinned: boolean
 }>({
   title: '',
   notice_type: 'notice',
@@ -70,7 +75,19 @@ const editForm = reactive<{
   content: '',
   attachment_text: '',
   is_expired: false,
+  is_pinned: false,
 })
+
+const rolloverVisible = ref(false)
+const rolloverLoading = ref(false)
+const rolloverApplying = ref(false)
+const rolloverError = ref('')
+const rolloverForm = reactive({
+  current_start: '',
+  archive_start: '',
+  only_current: false,
+})
+const rolloverPreview = ref<NoticeSemesterRolloverResponse | null>(null)
 
 onMounted(() => {
   void loadNotices()
@@ -212,6 +229,7 @@ function openEdit(notice: NoticeListItem): void {
   editForm.content = notice.content ?? ''
   editForm.attachment_text = notice.attachment_links.map(attachmentLine).join('\n')
   editForm.is_expired = notice.is_expired
+  editForm.is_pinned = notice.is_pinned
   editError.value = ''
   editVisible.value = true
 }
@@ -253,6 +271,9 @@ function buildPatch(): NoticeUpdateRequest {
   if (editForm.is_expired !== target.is_expired) {
     patch.is_expired = editForm.is_expired
   }
+  if (editForm.is_pinned !== target.is_pinned) {
+    patch.is_pinned = editForm.is_pinned
+  }
   return patch
 }
 
@@ -276,7 +297,9 @@ async function saveEdit(): Promise<void> {
     replaceNotice(response.notice)
     ElMessage.success(response.message)
     if (response.embedding_cleared) {
-      ElMessage.warning('正文已变更，该通知向量已清空，请到健康度面板重建索引')
+      ElMessage.warning(
+        '正文或元数据已变更，该通知切片向量已清空，请到健康度面板重建索引',
+      )
     }
     editVisible.value = false
     emit('changed')
@@ -286,6 +309,81 @@ async function saveEdit(): Promise<void> {
   } finally {
     editSaving.value = false
   }
+}
+
+function openRollover(): void {
+  rolloverVisible.value = true
+  rolloverError.value = ''
+  rolloverPreview.value = null
+  void previewRollover()
+}
+
+function rolloverPayload(dryRun: boolean): NoticeSemesterRolloverRequest {
+  return {
+    dry_run: dryRun,
+    current_semester_start: rolloverForm.current_start || null,
+    archive_before: rolloverForm.only_current
+      ? null
+      : rolloverForm.archive_start || null,
+    only_current_semester: rolloverForm.only_current,
+  }
+}
+
+async function previewRollover(): Promise<void> {
+  rolloverLoading.value = true
+  rolloverError.value = ''
+  try {
+    rolloverPreview.value = await rolloverNotices(rolloverPayload(true))
+  } catch (error) {
+    rolloverError.value = errorMessage(error, '学期清理预览失败')
+  } finally {
+    rolloverLoading.value = false
+  }
+}
+
+async function applyRollover(): Promise<void> {
+  rolloverApplying.value = true
+  rolloverError.value = ''
+  try {
+    // 执行前按当前表单再预览一次，避免用户改动日期后仍沿用旧结果。
+    const preview = await rolloverNotices(rolloverPayload(true))
+    rolloverPreview.value = preview
+    try {
+      await ElMessageBox.confirm(
+        `将归档 ${preview.archive_count} 条、删除 ${preview.delete_count} 条通知，` +
+          `并级联清理 ${preview.deleted_chunk_count} 条切片。此操作不可撤销，确认继续？`,
+        '确认学期清理',
+        {
+          confirmButtonText: '确认执行',
+          cancelButtonText: '取消',
+          type: 'warning',
+        },
+      )
+    } catch {
+      return
+    }
+
+    const response = await rolloverNotices(rolloverPayload(false))
+    ElMessage.success(response.message || '学期清理完成')
+    if (response.warnings.length) {
+      ElMessage.warning(response.warnings.join('；'))
+    }
+    rolloverVisible.value = false
+    emit('changed')
+    await loadNotices()
+  } catch (error) {
+    rolloverError.value = errorMessage(error, '学期清理执行失败')
+  } finally {
+    rolloverApplying.value = false
+  }
+}
+
+function titleSummary(titles: string[], limit = 5): string {
+  if (!titles.length) {
+    return '无'
+  }
+  const head = titles.slice(0, limit).join('、')
+  return titles.length > limit ? `${head} 等 ${titles.length} 条` : head
 }
 
 function replaceNotice(notice: NoticeListItem): void {
@@ -299,7 +397,10 @@ function replaceNotice(notice: NoticeListItem): void {
   <section class="notice-admin surface">
     <div class="panel-heading">
       <h2>通知快照管理</h2>
-      <span class="panel-kicker">共 {{ result.total }} 条 · 含已过期</span>
+      <div class="panel-actions">
+        <span class="panel-kicker">共 {{ result.total }} 条 · 含已过期</span>
+        <el-button size="small" @click="openRollover">学期清理与归档</el-button>
+      </div>
     </div>
 
     <div class="list-toolbar">
@@ -360,6 +461,7 @@ function replaceNotice(notice: NoticeListItem): void {
             >
               {{ notice.is_expired ? '已过期' : '时效内' }}
             </span>
+            <span v-if="notice.is_pinned" class="status-tag is-active">长期保留</span>
             <span class="notice-date">
               发布 {{ formatDate(notice.publish_date) }} ·
               抓取 {{ formatDateTime(notice.fetched_at) }}
@@ -437,7 +539,7 @@ function replaceNotice(notice: NoticeListItem): void {
             type="textarea"
             :rows="8"
             resize="none"
-            placeholder="正文变更会清空该通知的向量，需要重建索引。"
+            placeholder="正文变更会重建切片并清空切片向量，需要重建索引。"
           />
         </label>
         <label class="form-field is-wide">
@@ -455,6 +557,11 @@ function replaceNotice(notice: NoticeListItem): void {
           <span aria-hidden="true"></span>
           已过期，仅作为历史参考
         </label>
+        <label class="pinned-check is-wide">
+          <input v-model="editForm.is_pinned" type="checkbox" />
+          <span aria-hidden="true"></span>
+          长期保留（跳过学期清理）
+        </label>
       </div>
 
       <p v-if="editError" class="form-error">{{ editError }}</p>
@@ -464,6 +571,137 @@ function replaceNotice(notice: NoticeListItem): void {
           <el-button @click="editVisible = false">取消</el-button>
           <el-button type="primary" :loading="editSaving" @click="saveEdit">
             保存修改
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="rolloverVisible"
+      title="学期清理与归档"
+      width="min(680px, 94vw)"
+      class="admin-dialog"
+      destroy-on-close
+    >
+      <div class="rollover-form">
+        <label class="form-field">
+          <span>本学期起始日</span>
+          <input
+            v-model="rolloverForm.current_start"
+            type="date"
+            :disabled="rolloverLoading || rolloverApplying"
+          />
+        </label>
+        <label class="form-field">
+          <span>上学期起始日（归档边界）</span>
+          <input
+            v-model="rolloverForm.archive_start"
+            type="date"
+            :disabled="rolloverForm.only_current || rolloverLoading || rolloverApplying"
+          />
+        </label>
+        <label class="expired-check is-wide">
+          <input
+            v-model="rolloverForm.only_current"
+            type="checkbox"
+            :disabled="rolloverLoading || rolloverApplying"
+          />
+          <span aria-hidden="true"></span>
+          仅保留本学期（不归档上学期）
+        </label>
+      </div>
+
+      <div class="rollover-toolbar">
+        <span>本学期起始日留空时使用系统配置；归档边界留空则仅保留本学期。</span>
+        <el-button
+          size="small"
+          :loading="rolloverLoading"
+          :disabled="rolloverApplying"
+          @click="previewRollover"
+        >
+          重新预览
+        </el-button>
+      </div>
+
+      <p v-if="rolloverError" class="form-error">{{ rolloverError }}</p>
+
+      <div v-if="rolloverLoading" class="list-loading">
+        <span v-for="index in 3" :key="index" class="skeleton-line"></span>
+      </div>
+
+      <div v-else-if="rolloverPreview" class="rollover-preview">
+        <div class="rollover-grid">
+          <div>
+            <span>本学期起始日</span>
+            <strong>{{ formatDate(rolloverPreview.current_semester_start) }}</strong>
+          </div>
+          <div>
+            <span>归档边界</span>
+            <strong>
+              {{
+                rolloverPreview.archive_before
+                  ? formatDate(rolloverPreview.archive_before)
+                  : '仅保留本学期'
+              }}
+            </strong>
+          </div>
+          <div>
+            <span>将归档</span>
+            <strong>{{ rolloverPreview.archive_count }} 条</strong>
+          </div>
+          <div>
+            <span>将删除</span>
+            <strong>{{ rolloverPreview.delete_count }} 条</strong>
+          </div>
+          <div>
+            <span>级联清理切片</span>
+            <strong>{{ rolloverPreview.deleted_chunk_count }} 条</strong>
+          </div>
+          <div>
+            <span>跳过</span>
+            <strong>
+              {{ rolloverPreview.skipped_pinned_count }} 置顶 /
+              {{ rolloverPreview.skipped_referenced_count }} 引用
+            </strong>
+          </div>
+        </div>
+
+        <dl class="rollover-detail">
+          <div>
+            <dt>将归档通知</dt>
+            <dd>{{ titleSummary(rolloverPreview.archived_titles) }}</dd>
+          </div>
+          <div>
+            <dt>将删除通知</dt>
+            <dd>{{ titleSummary(rolloverPreview.deleted_titles) }}</dd>
+          </div>
+          <div>
+            <dt>办事清单引用（不删除）</dt>
+            <dd>{{ titleSummary(rolloverPreview.referenced_titles) }}</dd>
+          </div>
+          <div>
+            <dt>置顶通知（不处理）</dt>
+            <dd>{{ titleSummary(rolloverPreview.pinned_titles) }}</dd>
+          </div>
+          <div>
+            <dt>指南/校历保护</dt>
+            <dd>{{ rolloverPreview.protected_count }} 条不受影响</dd>
+          </div>
+        </dl>
+      </div>
+
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button :disabled="rolloverApplying" @click="rolloverVisible = false">
+            取消
+          </el-button>
+          <el-button
+            type="danger"
+            :loading="rolloverApplying"
+            :disabled="rolloverApplying || !rolloverPreview || rolloverLoading"
+            @click="applyRollover"
+          >
+            确认执行清理
           </el-button>
         </div>
       </template>
@@ -482,6 +720,13 @@ function replaceNotice(notice: NoticeListItem): void {
   font-size: 20px;
   font-weight: 600;
   line-height: 1.4;
+}
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
 }
 
 .list-toolbar {
@@ -663,7 +908,8 @@ function replaceNotice(notice: NoticeListItem): void {
   border-color: var(--indigo);
 }
 
-.expired-check {
+.expired-check,
+.pinned-check {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -672,13 +918,15 @@ function replaceNotice(notice: NoticeListItem): void {
   cursor: pointer;
 }
 
-.expired-check input {
+.expired-check input,
+.pinned-check input {
   position: absolute;
   opacity: 0;
   pointer-events: none;
 }
 
-.expired-check span {
+.expired-check span,
+.pinned-check span {
   position: relative;
   width: 26px;
   height: 14px;
@@ -687,7 +935,8 @@ function replaceNotice(notice: NoticeListItem): void {
   transition: background-color var(--dur-fast) var(--ease);
 }
 
-.expired-check span::after {
+.expired-check span::after,
+.pinned-check span::after {
   position: absolute;
   top: 2px;
   left: 2px;
@@ -703,7 +952,12 @@ function replaceNotice(notice: NoticeListItem): void {
   background: var(--cinnabar);
 }
 
-.expired-check input:checked + span::after {
+.pinned-check input:checked + span {
+  background: var(--indigo);
+}
+
+.expired-check input:checked + span::after,
+.pinned-check input:checked + span::after {
   transform: translateX(12px);
 }
 
@@ -720,6 +974,93 @@ function replaceNotice(notice: NoticeListItem): void {
   display: flex;
   justify-content: flex-end;
   gap: 7px;
+}
+
+.rollover-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rollover-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0;
+  margin-top: 4px;
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+.rollover-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rollover-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rollover-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.rollover-grid span {
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+.rollover-grid strong {
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.rollover-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+}
+
+.rollover-detail > div {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rollover-detail > div:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.rollover-detail dt {
+  color: var(--ink-faint);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rollover-detail dd {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.65;
+  word-break: break-word;
 }
 
 :deep(.admin-dialog) {
@@ -743,8 +1084,15 @@ function replaceNotice(notice: NoticeListItem): void {
     justify-content: flex-start;
   }
 
-  .edit-form {
+  .edit-form,
+  .rollover-form,
+  .rollover-grid {
     grid-template-columns: 1fr;
+  }
+
+  .rollover-detail > div {
+    grid-template-columns: 1fr;
+    gap: 3px;
   }
 
   .type-select,

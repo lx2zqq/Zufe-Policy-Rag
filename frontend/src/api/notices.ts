@@ -22,6 +22,7 @@ export interface NoticeListItem {
   content: string | null
   attachment_links: NoticeAttachmentLink[]
   is_expired: boolean
+  is_pinned: boolean
 }
 
 export interface NoticeListQuery extends PageQuery {

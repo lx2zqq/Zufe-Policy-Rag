@@ -269,6 +269,7 @@ class NoticeUpdateRequest(BaseModel):
     content: str | None = None
     attachment_links: list[AttachmentLink] | None = None
     is_expired: bool | None = None
+    is_pinned: bool | None = None
 
     @model_validator(mode="after")
     def require_change(self) -> NoticeUpdateRequest:
@@ -288,6 +289,40 @@ class NoticeImageParseResponse(BaseModel):
     updated: bool
     message: str
     warnings: list[str] = Field(default_factory=list)
+
+
+class NoticeSemesterRolloverRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = True
+    current_semester_start: date | None = None
+    archive_before: date | None = None
+    only_current_semester: bool = False
+
+    @model_validator(mode="after")
+    def normalize_archive_boundary(self) -> NoticeSemesterRolloverRequest:
+        if self.only_current_semester:
+            self.archive_before = None
+        return self
+
+
+class NoticeSemesterRolloverResponse(BaseModel):
+    dry_run: bool
+    current_semester_start: date
+    archive_before: date | None = None
+    archive_count: int = 0
+    delete_count: int = 0
+    deleted_chunk_count: int = 0
+    skipped_pinned_count: int = 0
+    skipped_referenced_count: int = 0
+    protected_count: int = 0
+    archived_titles: list[str] = Field(default_factory=list)
+    deleted_titles: list[str] = Field(default_factory=list)
+    referenced_titles: list[str] = Field(default_factory=list)
+    pinned_titles: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    bm25: dict[str, Any] | None = None
+    message: str | None = None
 
 
 class ProcessChecklistCreate(BaseModel):

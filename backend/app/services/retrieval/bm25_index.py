@@ -15,7 +15,7 @@ from rank_bm25 import BM25Okapi
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.notice import NoticeSnapshot
+from app.models.notice import NoticeChunk, NoticeSnapshot
 from app.models.policy import PolicyChunk, PolicyDocument
 
 logger = logging.getLogger(__name__)
@@ -88,8 +88,10 @@ class Bm25PolicyEntry:
 
 @dataclass(slots=True)
 class Bm25NoticeEntry:
+    chunk_id: int
     notice_id: int
     title: str
+    section_title: str | None
     source_portal: str
     notice_type: str
     content: str
@@ -205,21 +207,28 @@ class BM25Index:
                 ) in rows
             ]
             notice_statement = select(
-                NoticeSnapshot.id,
+                NoticeChunk.id,
+                NoticeChunk.notice_id,
+                NoticeChunk.section_title,
+                NoticeChunk.content,
                 NoticeSnapshot.title,
                 NoticeSnapshot.source_portal,
                 NoticeSnapshot.notice_type,
-                NoticeSnapshot.content,
                 NoticeSnapshot.source_url,
                 NoticeSnapshot.publish_date,
                 NoticeSnapshot.fetched_at,
                 NoticeSnapshot.is_expired,
+            ).join(
+                NoticeSnapshot,
+                NoticeChunk.notice_id == NoticeSnapshot.id,
             )
             notices = (await session.execute(notice_statement)).all()
             notice_entries = [
                 Bm25NoticeEntry(
+                    chunk_id=chunk_id,
                     notice_id=notice_id,
                     title=title,
+                    section_title=section_title,
                     source_portal=source_portal,
                     notice_type=notice_type,
                     content=(content or title).strip(),
@@ -229,11 +238,13 @@ class BM25Index:
                     is_expired=is_expired,
                 )
                 for (
+                    chunk_id,
                     notice_id,
+                    section_title,
+                    content,
                     title,
                     source_portal,
                     notice_type,
-                    content,
                     source_url,
                     publish_date,
                     fetched_at,
@@ -271,7 +282,13 @@ class BM25Index:
             for entry in policy_entries
         ]
         notice_corpus = [
-            tokenize(" ".join(part for part in (entry.title, entry.content) if part))
+            tokenize(
+                " ".join(
+                    part
+                    for part in (entry.title, entry.section_title, entry.content)
+                    if part
+                )
+            )
             for entry in notice_entries
         ]
         policy_bm25 = BM25Okapi(policy_corpus) if policy_corpus else None
@@ -351,7 +368,7 @@ class BM25Index:
                 }
             detail = (
                 f"BM25 索引就绪：政策片段 {len(self._policy_entries)} 条，"
-                f"通知快照 {len(self._notice_entries)} 条"
+                f"通知切片 {len(self._notice_entries)} 条"
             )
             return {
                 "status": "ready",
@@ -363,9 +380,7 @@ class BM25Index:
 
 
 def _entry_identity(entry: Bm25PolicyEntry | Bm25NoticeEntry) -> int:
-    if isinstance(entry, Bm25PolicyEntry):
-        return entry.chunk_id
-    return entry.notice_id
+    return entry.chunk_id
 
 
 bm25_index = BM25Index()

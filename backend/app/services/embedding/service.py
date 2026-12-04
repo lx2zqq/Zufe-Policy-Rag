@@ -11,8 +11,9 @@ from typing import Any, Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.notice import NoticeSnapshot
+from app.models.notice import NoticeChunk
 from app.models.policy import PolicyChunk
+from app.services.ingestion.notice_chunker import ensure_notice_chunks
 from app.services.llm.client import LLMError
 from app.services.llm.zhipu import ZhipuEmbeddingClient
 
@@ -22,7 +23,7 @@ DEFAULT_BATCH_SIZE = 16
 @dataclass(slots=True)
 class _EmbeddingTask:
     kind: Literal["policy", "notice"]
-    record: PolicyChunk | NoticeSnapshot
+    record: PolicyChunk | NoticeChunk
     text: str
 
 
@@ -46,7 +47,7 @@ class EmbeddingStats:
         lines = [
             "向量化完成",
             f"- 政策切片候选：{self.policy_candidates}",
-            f"- 通知快照候选：{self.notice_candidates}",
+            f"- 通知切片候选：{self.notice_candidates}",
             f"- 成功写入：{self.embedded}",
             f"- 空正文跳过：{self.skipped_empty}",
             f"- 失败：{self.failed}",
@@ -83,11 +84,16 @@ async def embed_missing(
     policy_chunks = list(await session.scalars(policy_stmt))
     stats.policy_candidates = len(policy_chunks)
 
-    notice_stmt = select(NoticeSnapshot).order_by(NoticeSnapshot.id)
+    # 切片表上线前的存量通知先补切，再统一补齐切片向量。
+    await ensure_notice_chunks(session)
+    notice_stmt = select(NoticeChunk).order_by(
+        NoticeChunk.notice_id,
+        NoticeChunk.chunk_index,
+    )
     if not force:
-        notice_stmt = notice_stmt.where(NoticeSnapshot.embedding.is_(None))
-    notices = list(await session.scalars(notice_stmt))
-    stats.notice_candidates = len(notices)
+        notice_stmt = notice_stmt.where(NoticeChunk.embedding.is_(None))
+    notice_chunks = list(await session.scalars(notice_stmt))
+    stats.notice_candidates = len(notice_chunks)
 
     tasks: list[_EmbeddingTask] = []
     for chunk in policy_chunks:
@@ -97,12 +103,12 @@ async def embed_missing(
             continue
         tasks.append(_EmbeddingTask(kind="policy", record=chunk, text=content))
 
-    for notice in notices:
-        text = _notice_embedding_text(notice)
+    for chunk in notice_chunks:
+        text = (chunk.content or "").strip()
         if not text:
             stats.skipped_empty += 1
             continue
-        tasks.append(_EmbeddingTask(kind="notice", record=notice, text=text))
+        tasks.append(_EmbeddingTask(kind="notice", record=chunk, text=text))
 
     for start in range(0, len(tasks), batch_size):
         batch = tasks[start : start + batch_size]
@@ -204,7 +210,7 @@ async def embed_notice_snapshots(
     notice_ids: Sequence[int] | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> EmbeddingStats:
-    """仅重算指定通知快照的向量，供图片通知补解析后立即使用。"""
+    """仅补齐指定通知的缺失切片向量，供入库与图片补解析后立即使用。"""
 
     if batch_size < 1:
         raise ValueError("batch_size 必须大于 0")
@@ -213,21 +219,30 @@ async def embed_notice_snapshots(
 
     started = time.perf_counter()
     stats = EmbeddingStats()
-    statement = select(NoticeSnapshot).order_by(NoticeSnapshot.id)
     if notice_ids is not None:
         if not notice_ids:
             return stats
-        statement = statement.where(NoticeSnapshot.id.in_(list(notice_ids)))
-    notices = list(await session.scalars(statement))
-    stats.notice_candidates = len(notices)
+        await ensure_notice_chunks(session, notice_ids)
+    else:
+        await ensure_notice_chunks(session)
 
-    tasks: list[tuple[NoticeSnapshot, str]] = []
-    for notice in notices:
-        text = _notice_embedding_text(notice)
+    statement = select(NoticeChunk).order_by(
+        NoticeChunk.notice_id,
+        NoticeChunk.chunk_index,
+    )
+    if notice_ids is not None:
+        statement = statement.where(NoticeChunk.notice_id.in_(list(notice_ids)))
+    statement = statement.where(NoticeChunk.embedding.is_(None))
+    chunks = list(await session.scalars(statement))
+    stats.notice_candidates = len(chunks)
+
+    tasks: list[tuple[NoticeChunk, str]] = []
+    for chunk in chunks:
+        text = (chunk.content or "").strip()
         if not text:
             stats.skipped_empty += 1
             continue
-        tasks.append((notice, text))
+        tasks.append((chunk, text))
 
     for start in range(0, len(tasks), batch_size):
         batch = tasks[start : start + batch_size]
@@ -238,8 +253,8 @@ async def embed_notice_snapshots(
             )
             if len(outcome.vectors) != len(batch):
                 raise LLMError("Embedding 返回数量与批次不一致", provider="zhipu")
-            for (notice, _), vector in zip(batch, outcome.vectors, strict=True):
-                _store_embedding(session, notice, vector)
+            for (chunk, _), vector in zip(batch, outcome.vectors, strict=True):
+                _store_embedding(session, chunk, vector)
             await session.commit()
             stats.embedded += len(batch)
             stats.notice_embedded += len(batch)
@@ -249,7 +264,7 @@ async def embed_notice_snapshots(
             await session.rollback()
             stats.failed += len(batch)
             if len(stats.errors) < 5:
-                stats.errors.append(f"通知向量第 {start // batch_size + 1} 批失败：{exc}")
+                stats.errors.append(f"通知切片向量第 {start // batch_size + 1} 批失败：{exc}")
 
     stats.elapsed_seconds = time.perf_counter() - started
     return stats
@@ -262,27 +277,3 @@ def _store_embedding(session: AsyncSession, record: Any, vector: list[float]) ->
         record.embedding = json.dumps(vector)
     else:
         record.embedding = vector
-
-
-def _notice_embedding_text(notice: NoticeSnapshot) -> str:
-    """正文为空时用标题与附件链接兜底，明确保留可用信息。"""
-
-    content = (notice.content or "").strip()
-    if content:
-        return content
-
-    parts = [notice.title.strip()]
-    attachment_labels: list[str] = []
-    for link in notice.attachment_links or []:
-        if isinstance(link, str):
-            attachment_labels.append(link)
-        elif isinstance(link, dict):
-            url = str(link.get("url") or "").strip()
-            name = str(link.get("name") or "").strip()
-            if name:
-                attachment_labels.append(name)
-            elif url:
-                attachment_labels.append(url)
-    if attachment_labels:
-        parts.append("附件：" + " ".join(attachment_labels))
-    return "\n".join(part for part in parts if part)

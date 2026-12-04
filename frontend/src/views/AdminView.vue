@@ -120,7 +120,7 @@ async function handleRebuild(): Promise<void> {
   busyAction.value = 'rebuild'
   try {
     const result = await rebuildIndex({ batch_size: 16 })
-    const summary = `政策 ${result.embedded_policy_chunks} 条 · 通知 ${result.embedded_notices} 条 · 失败 ${result.failed} 条 · ${result.elapsed_seconds}s`
+    const summary = `政策 ${result.embedded_policy_chunks} 条 · 通知切片 ${result.embedded_notices} 条 · 失败 ${result.failed} 条 · ${result.elapsed_seconds}s`
     if (result.failed > 0) {
       ElMessage.warning(summary)
     } else {

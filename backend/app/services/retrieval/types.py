@@ -186,6 +186,7 @@ class RetrievalCandidate:
     doc_id: int | None = None
     chunk_id: int | None = None
     notice_id: int | None = None
+    notice_chunk_id: int | None = None
     source_portal: str | None = None
     embedding: list[float] | None = None
     vector_score: float | None = None

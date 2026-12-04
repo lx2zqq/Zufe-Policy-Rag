@@ -468,8 +468,10 @@ def test_bm25_retrieval_and_rrf_fusion() -> None:
     ]
     notice_entries = [
         Bm25NoticeEntry(
+            chunk_id=1,
             notice_id=1,
             title="勤工助学通知",
+            section_title=None,
             source_portal="xsgl",
             notice_type="notice",
             content="勤工助学岗位招聘。",

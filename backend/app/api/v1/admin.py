@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
@@ -26,7 +27,7 @@ from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.security import hash_password
 from app.models.feedback import Feedback
-from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
 from app.models.qa import QaRecord, QaSession
 from app.models.user import User
@@ -48,6 +49,8 @@ from app.schemas.admin import (
     NoticeImageParseResponse,
     NoticeRefreshRequest,
     NoticeRefreshResponse,
+    NoticeSemesterRolloverRequest,
+    NoticeSemesterRolloverResponse,
     NoticeSyncRequest,
     NoticeSyncStatusResponse,
     NoticeUpdateRequest,
@@ -66,6 +69,11 @@ from app.schemas.admin import (
 )
 from app.schemas.notices import NoticeAttachment, NoticeListItem, ProcessChecklistItem
 from app.schemas.policies import PolicyListItem, PolicyRelationLink
+from app.services.admin.notice_lifecycle import (
+    NoticeLifecycleError,
+    execute_semester_rollover,
+    preview_semester_rollover,
+)
 from app.services.admin.notice_refresh import NoticeRefreshService
 from app.services.admin.policy_admin import (
     MAX_UPLOAD_BYTES,
@@ -79,6 +87,7 @@ from app.services.embedding.service import (
     embed_notice_snapshots,
 )
 from app.services.ingestion.image_notices import parse_image_notices
+from app.services.ingestion.notice_chunker import replace_notice_chunks
 from app.services.ingestion.notice_sync import (
     NoticeSyncError,
     NoticeSyncInProgressError,
@@ -151,6 +160,7 @@ def _notice_item(notice: NoticeSnapshot) -> NoticeListItem:
         content=notice.content,
         attachment_links=list(notice.attachment_links or []),
         is_expired=notice.is_expired,
+        is_pinned=notice.is_pinned,
     )
 
 
@@ -766,9 +776,16 @@ async def patch_notice(
         raise AppError(404, "NOTICE_NOT_FOUND", "通知快照不存在")
 
     embedding_cleared = False
+    chunks_need_rebuild = False
     for field_name in payload.model_fields_set:
         value = getattr(payload, field_name)
-        if field_name in {"title", "notice_type", "attachment_links", "is_expired"}:
+        if field_name in {
+            "title",
+            "notice_type",
+            "attachment_links",
+            "is_expired",
+            "is_pinned",
+        }:
             if value is None:
                 raise AppError(422, "INVALID_NOTICE_FIELD", f"{field_name} 不能置空")
         if field_name == "attachment_links":
@@ -777,10 +794,15 @@ async def patch_notice(
                 link.model_dump() if isinstance(link, NoticeAttachment) else link
                 for link in value
             ]
-        if field_name == "content" and value != notice.content:
-            notice.embedding = None
-            embedding_cleared = True
+        if field_name in {"title", "content", "attachment_links"}:
+            if value != getattr(notice, field_name):
+                chunks_need_rebuild = True
         setattr(notice, field_name, value)
+    if chunks_need_rebuild:
+        # 标题、正文或附件变化后旧切片与向量必然失配，立即重建切片。
+        notice.embedding = None
+        await replace_notice_chunks(db, notice)
+        embedding_cleared = True
     await db.commit()
     await db.refresh(notice)
     await bm25_index.rebuild_from_db(db)
@@ -851,7 +873,7 @@ async def parse_notice_image(
             )
             if embedding_stats.failed:
                 warnings.append(
-                    f"正文已更新，但 {embedding_stats.failed} 条通知向量化失败。"
+                    f"正文已更新，但 {embedding_stats.failed} 条通知切片向量化失败。"
                 )
             await db.commit()
         except Exception:
@@ -859,7 +881,7 @@ async def parse_notice_image(
             logger.exception("通知图片转写后向量补算失败 notice_id=%s", notice_id)
             warnings.append("正文已更新，但向量补算失败；请稍后通过索引重建重试。")
     else:
-        warnings.append("未配置 ZHIPU_API_KEY，已跳过通知向量补算。")
+        warnings.append("未配置 ZHIPU_API_KEY，已跳过通知切片向量补算。")
 
     await db.refresh(notice)
     await bm25_index.rebuild_from_db(db)
@@ -869,6 +891,48 @@ async def parse_notice_image(
         message="图片转写完成，通知正文与索引已更新",
         warnings=warnings,
     )
+
+
+@router.post(
+    "/notices/semester-rollover",
+    response_model=NoticeSemesterRolloverResponse,
+    summary="预览或执行学期通知归档与旧通知清理",
+)
+async def semester_rollover(
+    payload: NoticeSemesterRolloverRequest,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> NoticeSemesterRolloverResponse:
+    try:
+        if payload.dry_run:
+            stats = await preview_semester_rollover(
+                db,
+                current_semester_start=payload.current_semester_start,
+                archive_before=payload.archive_before,
+            )
+        else:
+            stats = await execute_semester_rollover(
+                db,
+                current_semester_start=payload.current_semester_start,
+                archive_before=payload.archive_before,
+            )
+    except NoticeLifecycleError as exc:
+        raise AppError(422, "INVALID_ROLLOVER_RANGE", str(exc)) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("学期通知清理失败")
+        raise AppError(
+            500,
+            "NOTICE_ROLLOVER_FAILED",
+            "学期清理失败，请稍后重试",
+        ) from exc
+
+    message = (
+        f"预览完成：将归档 {stats.archive_count} 条，删除 {stats.delete_count} 条"
+        if stats.dry_run
+        else f"学期清理完成：归档 {stats.archive_count} 条，删除 {stats.delete_count} 条"
+    )
+    return NoticeSemesterRolloverResponse(**asdict(stats), message=message)
 
 
 @router.get(
@@ -1095,19 +1159,20 @@ async def health_report(
     )
     missing_notice_embeddings = await _count(
         db,
-        NoticeSnapshot,
-        NoticeSnapshot.embedding.is_(None),
+        NoticeChunk,
+        NoticeChunk.embedding.is_(None),
     )
     pending_feedbacks = await _count(db, Feedback, Feedback.admin_status == "pending")
     total_users = await _count(db, User)
     active_users = await _count(db, User, User.is_active.is_(True))
     total_chunks = await _count(db, PolicyChunk)
     total_notices = await _count(db, NoticeSnapshot)
+    total_notice_chunks = await _count(db, NoticeChunk)
     bm25 = bm25_index.health()
     bm25_synced = bool(
         bm25.get("status") == "ready"
         and int(bm25.get("policy_chunks", -1)) == total_chunks
-        and int(bm25.get("notices", -1)) == total_notices
+        and int(bm25.get("notices", -1)) == total_notice_chunks
     )
     return HealthReportResponse(
         generated_at=datetime.now(UTC),

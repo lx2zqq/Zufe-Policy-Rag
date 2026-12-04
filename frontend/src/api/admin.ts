@@ -195,12 +195,39 @@ export interface NoticeUpdateRequest {
   content?: string | null
   attachment_links?: NoticeAttachmentLink[]
   is_expired?: boolean
+  is_pinned?: boolean
 }
 
 export interface NoticeUpdateResponse {
   notice: NoticeListItem
   embedding_cleared: boolean
   message: string
+}
+
+export interface NoticeSemesterRolloverRequest {
+  dry_run?: boolean
+  current_semester_start?: string | null
+  archive_before?: string | null
+  only_current_semester?: boolean
+}
+
+export interface NoticeSemesterRolloverResponse {
+  dry_run: boolean
+  current_semester_start: string
+  archive_before: string | null
+  archive_count: number
+  delete_count: number
+  deleted_chunk_count: number
+  skipped_pinned_count: number
+  skipped_referenced_count: number
+  protected_count: number
+  archived_titles: string[]
+  deleted_titles: string[]
+  referenced_titles: string[]
+  pinned_titles: string[]
+  warnings: string[]
+  bm25: Bm25Health | null
+  message: string | null
 }
 
 export interface AdminFeedbackItem {
@@ -403,6 +430,17 @@ export async function parseNoticeImage(noticeId: number): Promise<NoticeImagePar
   const { data } = await http.post<NoticeImageParseResponse>(
     `/admin/notices/${noticeId}/parse-image`,
     null,
+    { timeout: 300_000 },
+  )
+  return data
+}
+
+export async function rolloverNotices(
+  payload: NoticeSemesterRolloverRequest = { dry_run: true },
+): Promise<NoticeSemesterRolloverResponse> {
+  const { data } = await http.post<NoticeSemesterRolloverResponse>(
+    '/admin/notices/semester-rollover',
+    payload,
     { timeout: 300_000 },
   )
   return data
