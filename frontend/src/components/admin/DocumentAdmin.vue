@@ -11,6 +11,7 @@ import type {
 import { listPolicies } from '@/api/policies'
 import type { PolicyListItem, PolicySourcePortal, PolicyStatus } from '@/api/policies'
 import PaginationBar from '@/components/common/PaginationBar.vue'
+import ClauseContent from '@/components/policy/ClauseContent.vue'
 import {
   POLICY_STATUS_LABELS,
   SOURCE_PORTAL_LABELS,
@@ -325,6 +326,14 @@ function openEdit(policy: PolicyListItem): void {
   editVisible.value = true
 }
 
+function clauseLabel(value: string | null): string {
+  if (!value) {
+    return '未编号'
+  }
+  const attachment = value.match(/^附件\s*\d*/)
+  return attachment?.[0] ?? value
+}
+
 function sameStringSet(left: string[], right: string[]): boolean {
   if (left.length !== right.length) {
     return false
@@ -582,10 +591,12 @@ async function saveEdit(): Promise<void> {
               :key="`${chunk.chunk_index}-${chunk.clause_number}`"
               class="preview-chunk"
             >
-              <span class="chunk-no">{{ chunk.clause_number ?? '未编号' }}</span>
+              <span class="chunk-no" :title="chunk.clause_number ?? undefined">
+                {{ clauseLabel(chunk.clause_number) }}
+              </span>
               <div>
                 <h4 v-if="chunk.section_title">{{ chunk.section_title }}</h4>
-                <p>{{ chunk.content }}</p>
+                <ClauseContent :content="chunk.content" />
                 <small>{{ chunk.token_count }} tokens</small>
               </div>
             </article>
@@ -1076,11 +1087,17 @@ async function saveEdit(): Promise<void> {
   font-size: 13px;
 }
 
-.preview-chunk p {
-  margin: 0;
-  color: var(--ink-soft);
+.preview-chunk :deep(.clause-paragraph) {
   font-size: 13px;
   line-height: 1.72;
+}
+
+.preview-chunk :deep(.clause-table) {
+  font-size: 12px;
+}
+
+.preview-chunk :deep(.clause-content) {
+  gap: 6px;
 }
 
 .preview-chunk small {

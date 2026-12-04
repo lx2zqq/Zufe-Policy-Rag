@@ -24,6 +24,10 @@ LEVEL_THREE_RE = re.compile(
     r"^\s*(?P<marker>\d{1,2})\s*(?:[、.．)）]|[.．])\s*(?P<title>.*)$"
 )
 PAGE_BREAK_RE = re.compile(r"\f")
+ATTACHMENT_RE = re.compile(r"^\s*附件\s*\d*[：:.．、]?\s*.*$")
+NOTE_RE = re.compile(r"^\s*(?:注|备注)\s*[：:]")
+TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$")
+TABLE_SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
 SENTENCE_BOUNDARY = set("。！？；!?;\n")
 
 
@@ -32,6 +36,8 @@ class _ArticleBlock:
     clause_number: str
     section_title: str | None
     body_lines: list[str]
+    # 附件标题已写入正文时不再重复前置编号。
+    prepend_label: bool = True
 
 
 def estimate_token_count(text: str) -> int:
@@ -54,7 +60,47 @@ def _section_context(chapter: str | None, section: str | None) -> str | None:
     return " / ".join(parts)[:255]
 
 
-def _split_long_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
+def _split_markdown_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", stripped)]
+
+
+def _is_table_separator(line: str) -> bool:
+    cells = _split_markdown_row(line)
+    return bool(cells) and all(TABLE_SEPARATOR_CELL_RE.match(cell) for cell in cells)
+
+
+def _iter_text_blocks(text: str) -> list[tuple[str, list[str]]]:
+    """把文本拆为 Markdown 表格块与普通正文块，保持原始顺序。"""
+
+    lines = text.splitlines()
+    blocks: list[tuple[str, list[str]]] = []
+    index = 0
+    while index < len(lines):
+        if TABLE_LINE_RE.match(lines[index]):
+            end = index + 1
+            while end < len(lines) and TABLE_LINE_RE.match(lines[end]):
+                end += 1
+            block = lines[index:end]
+            if len(block) >= 2 and _is_table_separator(block[1]):
+                blocks.append(("table", block))
+            else:
+                blocks.append(("text", block))
+            index = end
+            continue
+        end = index + 1
+        while end < len(lines) and not TABLE_LINE_RE.match(lines[end]):
+            end += 1
+        blocks.append(("text", lines[index:end]))
+        index = end
+    return blocks
+
+
+def _split_prose_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
     """按句末标点寻找窗口边界，相邻窗口保留约 120 字重叠。"""
 
     normalized = text.strip()
@@ -88,6 +134,71 @@ def _split_long_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
         start = next_start
 
     return pieces
+
+
+def _split_table_block(
+    lines: list[str],
+    max_chars: int = MAX_CHUNK_CHARS,
+    prefix: str = "",
+) -> list[str]:
+    """按完整数据行切分长表格，每个续片复写表头且不做半句重叠。"""
+
+    header = "\n".join(lines[:2])
+    first_header = f"{prefix}\n{header}" if prefix else header
+    rows = lines[2:]
+    # 标题与表头过长时单独成片，避免首个表格切片超过上限。
+    if prefix and rows and len(first_header) + len(rows[0]) + 1 > max_chars:
+        return [prefix, *_split_table_block(lines, max_chars)]
+
+    pieces: list[str] = []
+    current = [first_header]
+    current_length = len(first_header)
+    for row in rows:
+        addition = len(row) + 1
+        if len(current) > 1 and current_length + addition > max_chars:
+            pieces.append("\n".join(current))
+            current = [header]
+            current_length = len(header)
+        current.append(row)
+        current_length += addition
+    if len(current) > 1 or not pieces:
+        pieces.append("\n".join(current))
+    return pieces
+
+
+def _split_long_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
+    """正文按句重叠切分；表格按行切分并复写表头。"""
+
+    normalized = text.strip()
+    if len(normalized) <= max_chars:
+        return [normalized] if normalized else []
+
+    pieces: list[str] = []
+    pending_prefix = ""
+    for kind, block_lines in _iter_text_blocks(normalized):
+        if kind == "table":
+            table_pieces = _split_table_block(block_lines, max_chars, pending_prefix)
+            pending_prefix = ""
+            pieces.extend(table_pieces)
+            continue
+
+        prose = "\n".join(block_lines).strip()
+        if not prose:
+            continue
+        prose_pieces = _split_prose_text(prose, max_chars)
+        # 紧邻表格的短标题/引导句并入首个表格切片，避免产生孤立碎片。
+        if len(prose_pieces) == 1 and len(prose_pieces[0]) <= 160:
+            if pending_prefix:
+                pieces.append(pending_prefix)
+            pending_prefix = prose_pieces[0]
+        else:
+            if pending_prefix:
+                pieces.append(pending_prefix)
+                pending_prefix = ""
+            pieces.extend(prose_pieces)
+    if pending_prefix:
+        pieces.append(pending_prefix)
+    return [piece for piece in pieces if piece]
 
 
 def _make_chunk(
@@ -142,7 +253,11 @@ def _chunk_by_articles(lines: list[str], metadata: dict[str, Any]) -> list[Polic
         if current is None:
             return
         body = normalize_text("\n".join(current.body_lines))
-        content = f"{current.clause_number} {body}".strip()
+        if current.prepend_label:
+            separator = "\n" if body.startswith("|") else " "
+            content = f"{current.clause_number}{separator}{body}".strip()
+        else:
+            content = body.strip()
         chunks.extend(
             _expand_long_clause(
                 current.clause_number,
@@ -167,6 +282,18 @@ def _chunk_by_articles(lines: list[str], metadata: dict[str, Any]) -> list[Polic
         return []
 
     for line in lines:
+        attachment_match = ATTACHMENT_RE.match(line)
+        if attachment_match:
+            flush_current()
+            attachment_title = normalize_text(line)
+            current = _ArticleBlock(
+                clause_number=attachment_title,
+                section_title=attachment_title[:255],
+                body_lines=[attachment_title],
+                prepend_label=False,
+            )
+            continue
+
         chapter_match = CHAPTER_RE.match(line)
         if chapter_match:
             flush_current()
@@ -237,8 +364,47 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
             current = None
 
     saw_heading = False
+    note_mode = False
     for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            if current is not None:
+                current["lines"].append(line)
+            elif not saw_heading:
+                preamble_lines.append(line)
+            continue
+
+        if NOTE_RE.match(stripped):
+            note_mode = True
+            if current is not None:
+                current["lines"].append(line)
+            elif not saw_heading:
+                preamble_lines.append(line)
+            continue
+
+        if ATTACHMENT_RE.match(stripped):
+            flush_current()
+            saw_heading = True
+            note_mode = False
+            parents.clear()
+            title = normalize_text(stripped)
+            current = {
+                "level": 1,
+                "marker": title,
+                "title": title,
+                "section_title": title,
+                "lines": [stripped],
+            }
+            continue
+
         detected = _fallback_heading(line)
+        if detected is not None and note_mode:
+            if detected[0] >= 3:
+                # 注记中的“1. / 2.”是脚注序号，不是新章节边界。
+                detected = None
+            else:
+                note_mode = False
+
         if detected is None:
             if current is not None:
                 current["lines"].append(line)
@@ -296,6 +462,98 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
     return chunks
 
 
+def _is_table_dominant(lines: list[str]) -> bool:
+    non_empty = [line for line in lines if line.strip()]
+    if not non_empty:
+        return False
+    table_count = sum(1 for line in non_empty if TABLE_LINE_RE.match(line))
+    return table_count >= 4 and table_count >= len(non_empty) * 0.4
+
+
+def _looks_like_block_heading(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped or len(stripped) > 80:
+        return False
+    return bool(
+        ATTACHMENT_RE.match(stripped)
+        or CHAPTER_RE.match(stripped)
+        or SECTION_RE.match(stripped)
+        or ARTICLE_RE.match(stripped)
+        or LEVEL_ONE_RE.match(stripped)
+        or LEVEL_TWO_RE.match(stripped)
+    )
+
+
+def _chunk_by_blocks(lines: list[str], metadata: dict[str, Any]) -> list[PolicyChunkData]:
+    """无条款且以表格为主时，按“标题 + 表格块”自然切分。"""
+
+    chunks: list[PolicyChunkData] = []
+    prose: list[str] = []
+    current_section: str | None = None
+
+    def flush_prose() -> None:
+        nonlocal prose
+        text = normalize_text("\n".join(prose))
+        prose = []
+        if text:
+            chunks.extend(_expand_long_clause(current_section, current_section, text, metadata))
+
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if TABLE_LINE_RE.match(line):
+            end = index + 1
+            while end < len(lines) and TABLE_LINE_RE.match(lines[end]):
+                end += 1
+            block = lines[index:end]
+            if len(block) >= 2 and _is_table_separator(block[1]):
+                heading: str | None = None
+                if prose:
+                    last = len(prose) - 1
+                    while last >= 0 and not prose[last].strip():
+                        last -= 1
+                    if last >= 0 and _looks_like_block_heading(prose[last]):
+                        heading = prose[last].strip()
+                        prose = prose[:last] + prose[last + 1 :]
+                flush_prose()
+                if heading:
+                    current_section = heading
+                content_lines = ([heading] if heading else []) + block
+                chunks.extend(
+                    _expand_long_clause(
+                        heading,
+                        heading or current_section,
+                        "\n".join(content_lines),
+                        metadata,
+                    )
+                )
+            else:
+                prose.extend(block)
+            index = end
+            continue
+
+        if not line.strip():
+            if prose and prose[-1] != "":
+                prose.append("")
+            index += 1
+            continue
+
+        stripped = line.strip()
+        if _looks_like_block_heading(stripped):
+            if any(item.strip() for item in prose) and (
+                ATTACHMENT_RE.match(stripped)
+                or CHAPTER_RE.match(stripped)
+                or LEVEL_ONE_RE.match(stripped)
+            ):
+                flush_prose()
+            current_section = stripped
+        prose.append(stripped)
+        index += 1
+
+    flush_prose()
+    return chunks
+
+
 def _chunk_by_paragraphs(text: str, metadata: dict[str, Any]) -> list[PolicyChunkData]:
     blocks = [block.strip() for block in re.split(r"\n\s*\n", text) if block.strip()]
     if not blocks:
@@ -342,7 +600,13 @@ def chunk_document(
     if any(ARTICLE_RE.match(line) for line in lines):
         chunks = _chunk_by_articles(lines, metadata)
     else:
-        chunks = _chunk_by_numbering(lines, metadata)
+        chunks: list[PolicyChunkData] = []
+        if _is_table_dominant(lines):
+            chunks = _chunk_by_blocks(lines, metadata)
+        if not chunks:
+            chunks = _chunk_by_numbering(lines, metadata)
+        if not chunks:
+            chunks = _chunk_by_blocks(lines, metadata)
         if not chunks:
             chunks = _chunk_by_paragraphs(normalized, metadata)
 

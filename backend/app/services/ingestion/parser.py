@@ -29,6 +29,43 @@ ZERO_WIDTH_RE = re.compile(r"[​-‍﻿]")
 SPACE_RE = re.compile(r"[ \t\f\v]+")
 MULTI_BLANK_RE = re.compile(r"\n{3,}")
 PAGE_NUMBER_RE = re.compile(r"^\s*(?:第\s*\d+\s*页(?:\s*/?\s*共\s*\d+\s*页)?|[-—\s]*\d+[-—\s]*)\s*$")
+PDF_SENTENCE_END = "。！？；：”’》）】!?;:"
+PDF_REFLOW_BOUNDARY_RE = re.compile(
+    r"^\s*(?:"
+    r"第\s*[一二三四五六七八九十百零〇\d]+\s*[章节条]|"
+    r"[一二三四五六七八九十]+[、.．]|"
+    r"[（(][一二三四五六七八九十\d]+[）)]|"
+    r"\d{1,3}[、.．)）]|"
+    r"附件\s*\d*|"
+    r"(?:注|备注)\s*[：:]|"
+    r"\|.*\|\s*$|"
+    r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日\s*$|"
+    r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s*$|"
+    r"[^\s，。；：、]{2,24}(?:大学|学院|处|办公室|委员会|中心)\s*$"
+    r")"
+)
+TABLE_CELL_LIST_RE = re.compile(r"^(?:\d{1,3}[、.．)）]|[（(]\d{1,3}[）)])")
+PDF_TABLE_TOP_RATIO = 0.2
+PDF_CHAPTER_SECTION_RE = re.compile(
+    r"^\s*第\s*[一二三四五六七八九十百零〇\d]+\s*[章节]"
+)
+PDF_ARTICLE_ONLY_RE = re.compile(
+    r"^\s*第\s*[一二三四五六七八九十百零〇\d]+\s*条\s*$"
+)
+PDF_NUMBERED_HEADING_RE = re.compile(
+    r"^\s*(?:"
+    r"[一二三四五六七八九十]+[、.．]|"
+    r"[（(][一二三四五六七八九十]+[）)]|"
+    r"\d{1,3}[、.．)）]"
+    r")\s*\S"
+)
+PDF_SIGNATURE_RE = re.compile(
+    r"^\s*(?:"
+    r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|"
+    r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|"
+    r"[^\s，。；：、]{2,24}(?:大学|学院|处|办公室|委员会|中心)"
+    r")\s*$"
+)
 META_LINE_RE = re.compile(
     r"^\s*(?:来源(?:\s*/\s*作者)?|作者|发布(?:时间|日期)|发布时间|浏览次数|点击次数|"
     r"编辑|审核|字体|打印|关闭|分享|字号)\s*[：:]"
@@ -343,35 +380,438 @@ def _html_to_text(data: bytes) -> tuple[str, str | None]:
     return text, title
 
 
-def _clean_pdf_pages(page_texts: Iterable[str]) -> str:
+def _looks_like_pdf_heading(line: str) -> bool:
+    """判断上一行是否为纯标题；带正文的条款行仍可与下一行合并。"""
+
+    if len(line) > 40:
+        return False
+    if (
+        PDF_CHAPTER_SECTION_RE.match(line)
+        or PDF_ARTICLE_ONLY_RE.match(line)
+        or re.match(r"^\s*附件\s*\d*", line)
+        or re.match(r"^\s*(?:注|备注)\s*[：:]", line)
+        or PDF_SIGNATURE_RE.match(line)
+    ):
+        return True
+    return bool(PDF_NUMBERED_HEADING_RE.match(line))
+
+
+def _join_reflow_lines(previous: str, current: str) -> str:
+    # 英文断词：行末连字符 + 小写字母开头时直接拼接。
+    if previous.endswith(("-", "‐")) and current[:1].isascii() and current[:1].islower():
+        return f"{previous[:-1]}{current}"
+    if (
+        previous[-1:].isascii()
+        and previous[-1:].isalnum()
+        and current[:1].isascii()
+        and current[:1].isalnum()
+    ):
+        return f"{previous} {current}"
+    return f"{previous}{current}"
+
+
+def reflow_pdf_lines(lines: list[str]) -> str:
+    """合并 PDF 版面硬换行，同时保留标题、条款、序号、表格与落款的独立性。"""
+
+    merged: list[str] = []
+    for raw_line in lines:
+        line = raw_line.replace("　", " ").replace("\xa0", " ").replace(" ", " ")
+        line = ZERO_WIDTH_RE.sub("", line)
+        line = SPACE_RE.sub(" ", line).strip()
+        if not line:
+            if merged and merged[-1] != "":
+                merged.append("")
+            continue
+        if PAGE_NUMBER_RE.match(line):
+            continue
+        if merged and merged[-1]:
+            previous = merged[-1]
+            if (
+                not previous.endswith(tuple(PDF_SENTENCE_END))
+                and not _looks_like_pdf_heading(previous)
+                and not PDF_REFLOW_BOUNDARY_RE.match(line)
+            ):
+                merged[-1] = _join_reflow_lines(previous, line)
+                continue
+        merged.append(line)
+
+    while merged and merged[0] == "":
+        merged.pop(0)
+    while merged and merged[-1] == "":
+        merged.pop()
+    return MULTI_BLANK_RE.sub("\n\n", "\n".join(merged)).strip()
+
+
+def reflow_plain_text(text: str) -> str:
+    """供存量文本清洗复用的段落重排入口。"""
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return reflow_pdf_lines(normalized.split("\n"))
+
+
+def _clean_pdf_page_lines(page_texts: Iterable[str]) -> list[list[str]]:
     pages = [
-        [line.strip() for line in page_text.splitlines() if line.strip()]
+        [line.strip() for line in page_text.splitlines()]
         for page_text in page_texts
     ]
-    if not pages:
-        return ""
+    non_empty_pages = [[line for line in page if line] for page in pages]
+    if not any(non_empty_pages):
+        return []
 
     edge_counts: dict[str, int] = {}
-    for lines in pages:
+    for lines in non_empty_pages:
         for line in lines[:3] + lines[-3:]:
+            # 跨页复写的表头/分隔行不是页眉页脚，不能按重复边线删除。
+            if _is_markdown_table_row(line):
+                continue
             if len(line) <= 80:
                 edge_counts[line] = edge_counts.get(line, 0) + 1
-    threshold = max(2, math.ceil(len(pages) * 0.6))
+    threshold = max(2, math.ceil(len(non_empty_pages) * 0.6))
     repeated_edges = {line for line, count in edge_counts.items() if count >= threshold}
 
-    cleaned_pages: list[str] = []
+    cleaned_pages: list[list[str]] = []
     for lines in pages:
-        kept = [
-            line
-            for line in lines
-            if line not in repeated_edges and not PAGE_NUMBER_RE.match(line)
-        ]
+        kept: list[str] = []
+        for line in lines:
+            if line in repeated_edges or PAGE_NUMBER_RE.match(line):
+                continue
+            if not line:
+                if kept and kept[-1] != "":
+                    kept.append("")
+                continue
+            kept.append(line)
+        while kept and kept[-1] == "":
+            kept.pop()
         if kept:
-            cleaned_pages.append("\n".join(kept))
-    return normalize_text("\n\n".join(cleaned_pages))
+            cleaned_pages.append(kept)
+    return cleaned_pages
 
 
-def _parse_pdf(data: bytes) -> tuple[str, str | None]:
+def _is_markdown_table_row(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.startswith("|") and stripped.endswith("|")
+
+
+def _clean_pdf_pages(page_texts: Iterable[str]) -> str:
+    pages = _clean_pdf_page_lines(page_texts)
+    lines: list[str] = []
+    for page in pages:
+        if not page:
+            continue
+        # 跨页表格不加空行，避免把一个表拆成两个 Markdown 块。
+        if (
+            lines
+            and lines[-1]
+            and page[0]
+            and not (_is_markdown_table_row(lines[-1]) and _is_markdown_table_row(page[0]))
+        ):
+            lines.append("")
+        lines.extend(page)
+    return normalize_text(reflow_pdf_lines(lines))
+
+
+def _ascii_word_boundary(left: str, right: str) -> bool:
+    return left.isascii() and left.isalnum() and right.isascii() and right.isalnum()
+
+
+def _clean_table_cell(value: object) -> str:
+    """去掉单元格硬换行并合并空白，竖排单字也会被拼回完整词语。"""
+
+    if value is None:
+        return ""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    parts = [part.strip() for part in text.split("\n") if part.strip()]
+    merged = ""
+    for part in parts:
+        if not merged:
+            merged = part
+        elif TABLE_CELL_LIST_RE.match(part) or _ascii_word_boundary(merged[-1], part[0]):
+            merged = f"{merged} {part}"
+        else:
+            merged = f"{merged}{part}"
+    return SPACE_RE.sub(" ", merged).strip().replace("|", "\\|")
+
+
+def _clean_table_rows(raw_rows: list[list[object]]) -> tuple[list[list[str]], int]:
+    rows: list[list[str]] = []
+    width = 0
+    for raw_row in raw_rows:
+        if not raw_row:
+            continue
+        values = [_clean_table_cell(cell) for cell in raw_row]
+        while values and not values[-1]:
+            values.pop()
+        if not any(values):
+            continue
+        rows.append(values)
+        width = max(width, len(values))
+    if not rows:
+        return [], 0
+    for row in rows:
+        row.extend([""] * (width - len(row)))
+    return rows, width
+
+
+def _row_non_empty_count(row: list[str]) -> int:
+    return sum(1 for cell in row if cell)
+
+
+TABLE_HEADER_HINTS = (
+    "学院",
+    "专业",
+    "项目",
+    "时间",
+    "比例",
+    "条件",
+    "对象",
+    "依据",
+    "名额",
+    "说明",
+    "序号",
+    "类别",
+    "分值",
+    "标准",
+    "备注",
+    "内容",
+    "名称",
+    "等级",
+    "金额",
+    "人数",
+    "方向",
+    "方式",
+    "方法",
+    "要求",
+    "结果",
+)
+
+
+def _row_matches_header(row: list[str], header: list[str]) -> bool:
+    pairs = [
+        (left, right)
+        for left, right in zip(row, header, strict=False)
+        if left and right
+    ]
+    if not pairs:
+        return False
+    matches = sum(
+        1
+        for left, right in pairs
+        if left == right or left.startswith(right) or right.startswith(left)
+    )
+    return matches >= 2
+
+
+def _looks_like_header_labels(row: list[str]) -> bool:
+    hinted = sum(
+        1
+        for cell in row
+        if cell and len(cell) <= 8 and any(hint in cell for hint in TABLE_HEADER_HINTS)
+    )
+    return hinted >= 2
+
+
+def _row_looks_like_continuation(
+    row: list[str],
+    previous_header: list[str] | None,
+    top: float,
+    page_height: float,
+) -> bool:
+    """判断页首表格是否只是上一页表格的续页（无表头）。"""
+
+    if previous_header is None or len(row) != len(previous_header):
+        return False
+    if top > max(120.0, page_height * PDF_TABLE_TOP_RATIO):
+        return False
+    return not (
+        _row_matches_header(row, previous_header) or _looks_like_header_labels(row)
+    )
+
+
+def _forward_fill_table(
+    header: list[str],
+    data_rows: list[list[str]],
+    seed: list[str] | None = None,
+) -> list[list[str]]:
+    """对纵向合并单元格做前向填充；新分组首列变化时不沿用上一组数据。"""
+
+    filled: list[list[str]] = []
+    previous = list(seed) if seed is not None and len(seed) == len(header) else None
+    for row in data_rows:
+        current = list(row)
+        if not any(current) or current == header:
+            continue
+        if previous is not None:
+            new_group = (
+                bool(current[0])
+                and bool(previous[0])
+                and current[0] != previous[0]
+                and not re.fullmatch(r"\d{1,4}", current[0])
+            )
+            if not new_group:
+                for index, value in enumerate(current):
+                    if not value and previous[index]:
+                        current[index] = previous[index]
+        filled.append(current)
+        previous = current
+    return filled
+
+
+def _looks_like_prose_table(rows: list[list[str]]) -> bool:
+    """过滤 pdfplumber 把正文行误识别成网格产生的“伪表格”。"""
+
+    header = rows[0]
+    for cell in header:
+        if not cell:
+            continue
+        if len(cell) > 30:
+            return True
+        if len(cell) > 6 and re.search(r"[，。；：]", cell):
+            return True
+
+    punctuation_only = sum(
+        1
+        for row in rows
+        for cell in row
+        if cell in {"、", "。", "，", "；", "：", "”", "）"}
+    )
+    return punctuation_only >= 2
+
+
+def _is_meaningful_table(rows: list[list[str]]) -> bool:
+    if len(rows) < 2:
+        return False
+    if len(rows[0]) < 2 or _row_non_empty_count(rows[0]) < 2:
+        return False
+    return any(any(row) for row in rows[1:])
+
+
+def _table_to_markdown(header: list[str], data_rows: list[list[str]]) -> str:
+    width = len(header)
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "| " + " | ".join(["---"] * width) + " |",
+    ]
+    lines.extend("| " + " | ".join(row) + " |" for row in data_rows)
+    return "\n".join(lines)
+
+
+def _safe_crop_text(page: object, top: float, bottom: float) -> str:
+    try:
+        if bottom - top < 1:
+            return ""
+        cropped = page.crop((0, top, float(page.width), bottom))
+        return cropped.extract_text() or ""
+    except Exception:
+        return ""
+
+
+def _page_text_with_tables(page: object, tables: list[dict[str, object]]) -> str:
+    """按页面纵向坐标交错拼接正文与表格，排除表格 bbox 避免重复抽取。"""
+
+    if not tables:
+        try:
+            return page.extract_text() or ""
+        except Exception:
+            return ""
+
+    height = float(page.height)
+    parts: list[str] = []
+    cursor = 0.0
+    for table in tables:
+        top = max(0.0, min(float(table["top"]), height))
+        bottom = max(top, min(float(table["bottom"]), height))
+        if top > cursor + 1:
+            text = _safe_crop_text(page, cursor, top)
+            if text:
+                parts.append(text)
+        parts.append(str(table["markdown"]))
+        cursor = max(cursor, bottom)
+    if height - cursor >= 1:
+        text = _safe_crop_text(page, cursor, height)
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def _extract_pdf_with_pdfplumber(data: bytes) -> str:
+    try:
+        import pdfplumber
+    except ImportError as exc:
+        raise RuntimeError("pdfplumber 未安装") from exc
+
+    page_texts: list[str] = []
+    previous_header: list[str] | None = None
+    previous_last_row: list[str] | None = None
+
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        for page in pdf.pages:
+            try:
+                raw_tables = page.find_tables()
+            except Exception:
+                raw_tables = []
+
+            records: list[dict[str, object]] = []
+            for table in raw_tables:
+                try:
+                    rows, width = _clean_table_rows(table.extract())
+                except Exception:
+                    continue
+                if len(rows) < 2 or width < 2:
+                    continue
+                records.append(
+                    {
+                        "top": float(table.bbox[1]),
+                        "bottom": float(table.bbox[3]),
+                        "rows": rows,
+                    }
+                )
+            records.sort(key=lambda item: float(item["top"]))
+
+            accepted: list[dict[str, object]] = []
+            for index, record in enumerate(records):
+                rows = record["rows"]
+                inherited = False
+                if (
+                    index == 0
+                    and previous_header is not None
+                    and _row_looks_like_continuation(
+                        rows[0],
+                        previous_header,
+                        float(record["top"]),
+                        float(page.height),
+                    )
+                ):
+                    rows = [list(previous_header), *rows]
+                    inherited = True
+                if _looks_like_prose_table(rows) or not _is_meaningful_table(rows):
+                    continue
+                header = rows[0]
+                filled = _forward_fill_table(
+                    header,
+                    rows[1:],
+                    seed=previous_last_row if inherited else None,
+                )
+                if not filled:
+                    continue
+                accepted.append(
+                    {
+                        **record,
+                        "header": header,
+                        "last_row": filled[-1],
+                        "markdown": _table_to_markdown(header, filled),
+                    }
+                )
+
+            page_texts.append(_page_text_with_tables(page, accepted))
+            if accepted:
+                last = accepted[-1]
+                previous_header = list(last["header"])
+                previous_last_row = list(last["last_row"])
+
+    return _clean_pdf_pages(page_texts)
+
+
+def _extract_pdf_with_pypdf(data: bytes) -> str:
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
@@ -384,8 +824,20 @@ def _parse_pdf(data: bytes) -> tuple[str, str | None]:
         raise
     except Exception as exc:
         raise DocumentParseError("PDF 解析失败，文件可能已损坏") from exc
+    return _clean_pdf_pages(page_texts)
 
-    text = _clean_pdf_pages(page_texts)
+
+def _parse_pdf(data: bytes) -> tuple[str, str | None]:
+    text = ""
+    try:
+        text = _extract_pdf_with_pdfplumber(data)
+    except Exception as exc:
+        logger.warning("pdfplumber 解析 PDF 失败，降级到 pypdf：%s", exc)
+
+    if not text.strip():
+        text = _extract_pdf_with_pypdf(data)
+
+    text = normalize_text(text)
     if not text:
         raise DocumentParseError("PDF 未提取到文字，可能为扫描件或损坏文件")
     return text, _guess_title(text)

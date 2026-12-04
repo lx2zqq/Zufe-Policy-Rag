@@ -6,6 +6,7 @@ import type {
 } from '@/api/policies'
 import { computed } from 'vue'
 
+import ClauseContent from '@/components/policy/ClauseContent.vue'
 import {
   POLICY_STATUS_LABELS,
   RELATION_TYPE_LABELS,
@@ -84,6 +85,14 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
   return side === 'old'
     ? `${relation.old_title}${relation.old_doc_number ? ` · ${relation.old_doc_number}` : ''}`
     : `${relation.new_title}${relation.new_doc_number ? ` · ${relation.new_doc_number}` : ''}`
+}
+
+function clauseLabel(value: string | null): string {
+  if (!value) {
+    return '—'
+  }
+  const attachment = value.match(/^附件\s*\d*/)
+  return attachment?.[0] ?? value
 }
 </script>
 
@@ -195,8 +204,10 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
             {{ group.sectionTitle }}
           </h4>
           <article v-for="chunk in group.items" :key="chunk.id" class="clause-row">
-            <span>{{ chunk.clause_number ?? '—' }}</span>
-            <p>{{ chunk.content }}</p>
+            <span :title="chunk.clause_number ?? undefined">
+              {{ clauseLabel(chunk.clause_number) }}
+            </span>
+            <ClauseContent :content="chunk.content" />
           </article>
         </div>
       </section>
@@ -501,14 +512,6 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
 
 .clause-group:first-child .clause-group-title {
   margin-top: 0;
-}
-
-.clause-row p {
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 15px;
-  line-height: 1.8;
-  white-space: pre-wrap;
 }
 
 .version-list {
