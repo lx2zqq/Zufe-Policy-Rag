@@ -12,7 +12,8 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
-const mode = ref<AuthMode>('login')
+// 展示页的「注册」按钮通过 ?mode=register 直达注册页签。
+const mode = ref<AuthMode>(route.query.mode === 'register' ? 'register' : 'login')
 const errorMessage = ref('')
 const submitting = ref(false)
 
@@ -290,7 +291,7 @@ async function submitRegister(): Promise<void> {
           </form>
 
           <div class="guest-entry">
-            <RouterLink to="/chat">返回问答（访客浏览）</RouterLink>
+            <RouterLink to="/welcome">查看产品演示（无需登录）</RouterLink>
           </div>
         </div>
       </main>

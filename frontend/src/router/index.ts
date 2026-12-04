@@ -11,11 +11,22 @@ declare module 'vue-router' {
   }
 }
 
+// 已登录进入工作台，未登录先看产品展示页。
+function landingRoute() {
+  return useAuthStore().isAuthenticated ? { name: 'chat' } : { name: 'welcome' }
+}
+
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   // 浏览器前进/后退时恢复原滚动位置，直接进入新页面时回到顶部。
   scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 },
   routes: [
+    {
+      path: '/welcome',
+      name: 'welcome',
+      component: () => import('@/views/WelcomeView.vue'),
+      meta: { title: '浙财政策 · 智能政策问答' },
+    },
     {
       path: '/login',
       name: 'login',
@@ -25,31 +36,31 @@ const router = createRouter({
     {
       path: '/',
       component: MainLayout,
-      redirect: '/chat',
+      redirect: landingRoute,
       children: [
         {
           path: 'chat',
           name: 'chat',
           component: () => import('@/views/ChatView.vue'),
-          meta: { title: '问答' },
+          meta: { title: '问答', requiresAuth: true },
         },
         {
           path: 'versions',
           name: 'versions',
           component: () => import('@/views/VersionCompareView.vue'),
-          meta: { title: '政策库' },
+          meta: { title: '政策库', requiresAuth: true },
         },
         {
           path: 'processes',
           name: 'processes',
           component: () => import('@/views/ProcessView.vue'),
-          meta: { title: '办事清单' },
+          meta: { title: '办事清单', requiresAuth: true },
         },
         {
           path: 'notices',
           name: 'notices',
           component: () => import('@/views/NoticeView.vue'),
-          meta: { title: '通知' },
+          meta: { title: '通知', requiresAuth: true },
         },
         {
           path: 'admin',
@@ -61,7 +72,7 @@ const router = createRouter({
     },
     {
       path: '/:pathMatch(.*)*',
-      redirect: '/chat',
+      redirect: landingRoute,
     },
   ],
 })
@@ -97,8 +108,14 @@ router.beforeEach(async (to) => {
 })
 
 router.afterEach((to) => {
-  const title = to.meta.title ? `${to.meta.title} · 浙财政策` : '浙财政策'
-  document.title = title
+  if (!to.meta.title) {
+    document.title = '浙财政策'
+    return
+  }
+  // 展示页标题已包含品牌名，避免重复拼接。
+  document.title = to.meta.title.includes('浙财政策')
+    ? to.meta.title
+    : `${to.meta.title} · 浙财政策`
 })
 
 export default router
