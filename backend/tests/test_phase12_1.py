@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from app.services.ingestion import parser as parser_module
 from app.services.ingestion.chunker import MAX_CHUNK_CHARS, chunk_document
 from app.services.ingestion.parser import reflow_pdf_lines, reflow_plain_text
 
@@ -177,3 +180,101 @@ def test_note_numbers_stay_inside_existing_heading() -> None:
     assert any((chunk.clause_number or "").startswith("一、总则") for chunk in chunks)
     assert all(chunk.clause_number != "2" for chunk in chunks)
     assert any("| 专业 | 名额 |" in chunk.content for chunk in chunks)
+
+
+def test_reflow_keeps_doc_number_title_and_addressee_separate() -> None:
+    title = "关于印发《浙江财经大学 2026 级本科生大类分流与准入实施方案》的通知"
+    lines = [
+        "浙财大〔2026〕342 号",
+        title,
+        "各部门、各单位：",
+        "《浙江财经大学 2026 级本科生大类分流与准入实施方案》已经学校讨论通过，请遵照执行。",
+    ]
+
+    text = reflow_pdf_lines(lines)
+    rendered = text.splitlines()
+
+    assert rendered[:4] == [
+        "浙财大〔2026〕342 号",
+        title,
+        "各部门、各单位：",
+        "《浙江财经大学 2026 级本科生大类分流与准入实施方案》已经学校讨论通过，请遵照执行。",
+    ]
+    assert parser_module._guess_title(text) == title
+
+
+def test_single_row_table_at_page_top_inherits_previous_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdfplumber = pytest.importorskip("pdfplumber")
+
+    class FakeTable:
+        def __init__(self, top: float, rows: list[list[str]]) -> None:
+            self.bbox = (0.0, top, 500.0, top + 20.0)
+            self._rows = rows
+
+        def extract(self) -> list[list[str]]:
+            return [list(row) for row in self._rows]
+
+    class FakePage:
+        width = 595.0
+        height = 842.0
+
+        def __init__(self, tables: list[FakeTable]) -> None:
+            self._tables = tables
+
+        def find_tables(self) -> list[FakeTable]:
+            return self._tables
+
+        def extract_text(self) -> str:
+            return ""
+
+        def crop(self, _bbox: tuple[float, float, float, float]) -> FakePage:
+            return self
+
+    class FakePdf:
+        def __init__(self, pages: list[FakePage]) -> None:
+            self.pages = pages
+
+        def __enter__(self) -> FakePdf:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    header = [
+        "学院",
+        "申请时间",
+        "转入时间",
+        "专业",
+        "准入对象",
+        "准入比例",
+        "准入条件",
+        "筛选依据",
+    ]
+    pages = [
+        FakePage(
+            [
+                FakeTable(
+                    200.0,
+                    [
+                        header,
+                        ["艺术学院", "第2学期", "第3学期", "书法学", "院内", "学院自设", "条件", "依据"],
+                    ],
+                )
+            ]
+        ),
+        # 尾部空列必须保留，列数才能与上一页表头一致。
+        FakePage([FakeTable(60.0, [["", "", "", "书法学", "院内", "学院自设", "", ""]])]),
+    ]
+    monkeypatch.setattr(pdfplumber, "open", lambda _data: FakePdf(pages))
+
+    text = parser_module._extract_pdf_with_pdfplumber(b"%PDF-fake")
+
+    assert "| " + " | ".join(header) + " |" in text
+    calligraphy_lines = [line for line in text.splitlines() if "书法学" in line]
+    assert len(calligraphy_lines) == 2
+    assert all(line.startswith("|") for line in calligraphy_lines)
+    assert calligraphy_lines[1].startswith(
+        "| 艺术学院 | 第2学期 | 第3学期 | 书法学 | 院内 | 学院自设 |"
+    )

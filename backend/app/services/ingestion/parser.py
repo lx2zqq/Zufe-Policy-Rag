@@ -66,6 +66,11 @@ PDF_SIGNATURE_RE = re.compile(
     r"[^\s，。；：、]{2,24}(?:大学|学院|处|办公室|委员会|中心)"
     r")\s*$"
 )
+PDF_DOC_NUMBER_RE = re.compile(
+    r"[〔\[\(（]\s*(?:19|20)\d{2}\s*[〕\]\)）]\s*\d+\s*号"
+)
+PDF_ADDRESSEE_RE = re.compile(r"^各.+[：:]$")
+PDF_STANDALONE_MAX_CHARS = 40
 META_LINE_RE = re.compile(
     r"^\s*(?:来源(?:\s*/\s*作者)?|作者|发布(?:时间|日期)|发布时间|浏览次数|点击次数|"
     r"编辑|审核|字体|打印|关闭|分享|字号)\s*[：:]"
@@ -396,6 +401,20 @@ def _looks_like_pdf_heading(line: str) -> bool:
     return bool(PDF_NUMBERED_HEADING_RE.match(line))
 
 
+def _is_standalone_pdf_line(line: str) -> bool:
+    """文号行与主送机关称呼行必须独立成行，避免红头文件要素粘连。"""
+
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if PDF_ADDRESSEE_RE.match(stripped):
+        return True
+    return (
+        len(stripped) <= PDF_STANDALONE_MAX_CHARS
+        and bool(PDF_DOC_NUMBER_RE.search(stripped))
+    )
+
+
 def _join_reflow_lines(previous: str, current: str) -> str:
     # 英文断词：行末连字符 + 小写字母开头时直接拼接。
     if previous.endswith(("-", "‐")) and current[:1].isascii() and current[:1].islower():
@@ -429,6 +448,8 @@ def reflow_pdf_lines(lines: list[str]) -> str:
             if (
                 not previous.endswith(tuple(PDF_SENTENCE_END))
                 and not _looks_like_pdf_heading(previous)
+                and not _is_standalone_pdf_line(previous)
+                and not _is_standalone_pdf_line(line)
                 and not PDF_REFLOW_BOUNDARY_RE.match(line)
             ):
                 merged[-1] = _join_reflow_lines(previous, line)
@@ -538,13 +559,15 @@ def _clean_table_rows(raw_rows: list[list[object]]) -> tuple[list[list[str]], in
     for raw_row in raw_rows:
         if not raw_row:
             continue
+        raw_width = len(raw_row)
         values = [_clean_table_cell(cell) for cell in raw_row]
         while values and not values[-1]:
             values.pop()
         if not any(values):
             continue
         rows.append(values)
-        width = max(width, len(values))
+        # 按原始网格列数保留尾部空列，跨页续表才能与上一页表头对齐。
+        width = max(width, raw_width)
     if not rows:
         return [], 0
     for row in rows:
@@ -740,7 +763,7 @@ def _extract_pdf_with_pdfplumber(data: bytes) -> str:
         raise RuntimeError("pdfplumber 未安装") from exc
 
     page_texts: list[str] = []
-    previous_header: list[str] | None = None
+    previous_table_header: list[str] | None = None
     previous_last_row: list[str] | None = None
 
     with pdfplumber.open(io.BytesIO(data)) as pdf:
@@ -756,7 +779,7 @@ def _extract_pdf_with_pdfplumber(data: bytes) -> str:
                     rows, width = _clean_table_rows(table.extract())
                 except Exception:
                     continue
-                if len(rows) < 2 or width < 2:
+                if not rows or width < 2:
                     continue
                 records.append(
                     {
@@ -768,20 +791,30 @@ def _extract_pdf_with_pdfplumber(data: bytes) -> str:
             records.sort(key=lambda item: float(item["top"]))
 
             accepted: list[dict[str, object]] = []
+            page_height = float(page.height)
             for index, record in enumerate(records):
                 rows = record["rows"]
                 inherited = False
-                if (
+                top = float(record["top"])
+                # 页首仅 1 行数据的网格通常是跨页续表：列数一致时直接沿用上一页表头。
+                single_row_continuation = (
                     index == 0
-                    and previous_header is not None
-                    and _row_looks_like_continuation(
+                    and len(rows) == 1
+                    and previous_table_header is not None
+                    and len(rows[0]) == len(previous_table_header)
+                    and top <= max(120.0, page_height * PDF_TABLE_TOP_RATIO)
+                    and not _row_matches_header(rows[0], previous_table_header)
+                )
+                if index == 0 and previous_table_header is not None and (
+                    single_row_continuation
+                    or _row_looks_like_continuation(
                         rows[0],
-                        previous_header,
-                        float(record["top"]),
-                        float(page.height),
+                        previous_table_header,
+                        top,
+                        page_height,
                     )
                 ):
-                    rows = [list(previous_header), *rows]
+                    rows = [list(previous_table_header), *rows]
                     inherited = True
                 if _looks_like_prose_table(rows) or not _is_meaningful_table(rows):
                     continue
@@ -805,7 +838,7 @@ def _extract_pdf_with_pdfplumber(data: bytes) -> str:
             page_texts.append(_page_text_with_tables(page, accepted))
             if accepted:
                 last = accepted[-1]
-                previous_header = list(last["header"])
+                previous_table_header = list(last["header"])
                 previous_last_row = list(last["last_row"])
 
     return _clean_pdf_pages(page_texts)
