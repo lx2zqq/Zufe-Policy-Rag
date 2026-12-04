@@ -43,5 +43,8 @@ eval/results/
 .DS_Store
 Thumbs.db
 
+# Impeccable 本地工具配置，不入库
+.impeccable/
+
 # 日志
 *.log
