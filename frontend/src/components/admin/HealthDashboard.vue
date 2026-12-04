@@ -5,6 +5,7 @@ import type {
   HealthReportResponse,
   NoticeSyncMode,
   NoticeSyncStatusResponse,
+  NoticeSyncTrigger,
 } from '@/api/admin'
 import { formatDate, formatDateTime } from '@/utils/display'
 
@@ -27,6 +28,79 @@ const syncMode = ref<NoticeSyncMode>('incremental')
 
 const syncModeLabel = computed(() =>
   syncMode.value === 'incremental' ? '最近 2 天增量' : '本学期全量',
+)
+
+const TRIGGER_LABELS: Record<NoticeSyncTrigger, string> = {
+  scheduled: '定时',
+  startup: '启动补跑',
+  manual: '手动',
+}
+
+function triggerLabel(trigger: string | null): string {
+  if (!trigger) {
+    return '未标注'
+  }
+  return TRIGGER_LABELS[trigger as NoticeSyncTrigger] ?? trigger
+}
+
+function modeLabel(mode: string | null): string {
+  if (mode === 'full_semester') {
+    return '本学期全量'
+  }
+  if (mode === 'incremental') {
+    return '增量'
+  }
+  return mode ?? '未标注'
+}
+
+function isToday(value: string | null): boolean {
+  if (!value) {
+    return false
+  }
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) {
+    return false
+  }
+  const now = new Date()
+  return (
+    parsed.getFullYear() === now.getFullYear() &&
+    parsed.getMonth() === now.getMonth() &&
+    parsed.getDate() === now.getDate()
+  )
+}
+
+const scheduleHourLabel = computed(
+  () => `${String(props.syncStatus?.sync_hour ?? 2).padStart(2, '0')}:00`,
+)
+
+const todaySchedule = computed<{
+  label: string
+  tone: 'success' | 'failed' | 'idle'
+  title: string
+}>(() => {
+  const status = props.syncStatus
+  if (!status || !isToday(status.last_scheduled_at)) {
+    return { label: '今日未执行', tone: 'idle', title: '今日尚无定时同步记录' }
+  }
+  if (status.last_scheduled_status === 'success') {
+    return {
+      label: '已成功',
+      tone: 'success',
+      title: `上次定时执行：${formatDateTime(status.last_scheduled_at)}`,
+    }
+  }
+  if (status.last_scheduled_status === 'failed') {
+    return {
+      label: '失败',
+      tone: 'failed',
+      title: status.last_scheduled_error ?? '定时同步失败',
+    }
+  }
+  return { label: '今日未执行', tone: 'idle', title: '今日尚无定时同步记录' }
+})
+
+const recentRuns = computed(() =>
+  (props.syncStatus?.recent_runs ?? []).slice(0, 10),
 )
 
 interface KpiItem {
@@ -177,9 +251,26 @@ const metrics = computed<KpiItem[]>(() => {
       :class="{ 'is-warning': syncStatus.auth_expired || Boolean(syncStatus.last_error) }"
     >
       <div class="sync-row">
+        <span class="sync-item sync-schedule">
+          <span>今日定时 {{ scheduleHourLabel }}</span>
+          <strong
+            class="sync-badge"
+            :class="`is-${todaySchedule.tone}`"
+            :title="todaySchedule.title"
+          >
+            {{ todaySchedule.label }}
+          </strong>
+        </span>
         <span class="sync-item">
           <span>上次同步</span>
-          <strong>{{ formatDateTime(syncStatus.last_sync_at) }}</strong>
+          <strong>
+            {{ formatDateTime(syncStatus.last_sync_at) }}
+            <em v-if="syncStatus.last_trigger">· {{ triggerLabel(syncStatus.last_trigger) }}</em>
+          </strong>
+        </span>
+        <span class="sync-item">
+          <span>下次定时</span>
+          <strong>{{ formatDateTime(syncStatus.next_scheduled_at) }}</strong>
         </span>
         <span class="sync-item">
           <span>成功日期</span>
@@ -191,7 +282,7 @@ const metrics = computed<KpiItem[]>(() => {
         </span>
         <span class="sync-item">
           <span>同步模式</span>
-          <strong>{{ syncStatus.last_mode === 'full_semester' ? '本学期全量' : '增量' }}</strong>
+          <strong>{{ modeLabel(syncStatus.last_mode) }}</strong>
         </span>
       </div>
       <p v-if="syncStatus.auth_expired" class="sync-alert">
@@ -205,6 +296,38 @@ const metrics = computed<KpiItem[]>(() => {
       <p v-if="!syncStatus.sync_enabled" class="sync-hint">
         自动同步已关闭（NOTICE_SYNC_ENABLED=false），仍可手动触发。
       </p>
+
+      <details v-if="recentRuns.length" class="sync-runs">
+        <summary>
+          最近同步记录
+          <span class="sync-runs-count">{{ recentRuns.length }} 条</span>
+        </summary>
+        <ul class="run-list">
+          <li
+            v-for="(run, index) in recentRuns"
+            :key="`${run.ran_at}-${index}`"
+            class="run-row"
+            :class="{ 'is-failed': run.status === 'failed' }"
+          >
+            <span class="run-time">{{ formatDateTime(run.ran_at) }}</span>
+            <span class="run-trigger">{{ triggerLabel(run.trigger) }}</span>
+            <span class="run-mode">{{ modeLabel(run.mode) }}</span>
+            <span class="run-counts">
+              新增 {{ run.added_count }} / 更新 {{ run.updated_count }}
+              <template v-if="run.image_updated_count">
+                · 图片 {{ run.image_updated_count }}
+              </template>
+            </span>
+            <span class="run-elapsed">{{ run.elapsed_seconds.toFixed(1) }}s</span>
+            <span class="run-status" :class="`is-${run.status}`">
+              {{ run.status === 'success' ? '成功' : '失败' }}
+            </span>
+            <span v-if="run.error" class="run-error" :title="run.error">
+              {{ run.error }}
+            </span>
+          </li>
+        </ul>
+      </details>
     </section>
 
     <p v-if="syncStatusError" class="health-error">{{ syncStatusError }}</p>
@@ -486,6 +609,144 @@ const metrics = computed<KpiItem[]>(() => {
   font-size: 12.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+}
+
+.sync-item strong em {
+  color: var(--ink-faint);
+  font-style: normal;
+}
+
+.sync-badge {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+.sync-badge.is-success {
+  color: var(--success);
+  background: rgba(47, 125, 91, 0.08);
+  border-color: rgba(47, 125, 91, 0.16);
+}
+
+.sync-badge.is-failed {
+  color: var(--cinnabar);
+  background: rgba(184, 59, 42, 0.06);
+  border-color: rgba(184, 59, 42, 0.16);
+}
+
+.sync-badge.is-idle {
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+
+.sync-runs {
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.sync-runs summary {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  width: fit-content;
+  color: var(--ink-muted);
+  font-size: 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.sync-runs summary::-webkit-details-marker {
+  display: none;
+}
+
+.sync-runs summary::before {
+  width: 0;
+  height: 0;
+  content: '';
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid var(--ink-faint);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.sync-runs[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.sync-runs-count {
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.run-list {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  margin: 6px 0 0;
+  list-style: none;
+}
+
+.run-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  align-items: baseline;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-time,
+.run-counts,
+.run-elapsed {
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.run-time {
+  min-width: 116px;
+}
+
+.run-mode,
+.run-trigger {
+  color: var(--ink-faint);
+}
+
+.run-status {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.run-status.is-success {
+  color: var(--success);
+  background: rgba(47, 125, 91, 0.08);
+}
+
+.run-status.is-failed {
+  color: var(--cinnabar);
+  background: rgba(184, 59, 42, 0.07);
+}
+
+.run-error {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cinnabar);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sync-alert,

@@ -10,6 +10,7 @@ import {
   watch,
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { LocationQuery } from 'vue-router'
 
 import {
   comparePolicies,
@@ -95,6 +96,8 @@ let listRequestSeq = 0
 let detailRequestSeq = 0
 let compareRequestSeq = 0
 let hasAutoOpened = false
+// 记录已消费的 old/new 查询组合，避免重复执行同一对比请求。
+let appliedCompareQuery = ''
 
 const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -145,6 +148,7 @@ onMounted(() => {
   void loadPolicyMeta()
   void loadPolicies()
   void openRouteDocument()
+  void openRouteComparison()
 })
 
 onBeforeUnmount(() => {
@@ -154,9 +158,10 @@ onBeforeUnmount(() => {
 })
 
 onActivated(() => {
-  // 缓存页重新激活时补处理带 doc 进入的场景，并同步管理端改动。
+  // 缓存页重新激活时补处理带 doc / old+new 进入的场景，并同步管理端改动。
   if (route.name === 'versions') {
     void openRouteDocument()
+    void openRouteComparison()
   }
   if (seenPoliciesVersion.value !== freshness.policiesVersion) {
     seenPoliciesVersion.value = freshness.policiesVersion
@@ -172,6 +177,16 @@ watch(
       return
     }
     void openRouteDocument()
+  },
+)
+
+watch(
+  () => [route.query.old, route.query.new],
+  () => {
+    if (route.name !== 'versions') {
+      return
+    }
+    void openRouteComparison()
   },
 )
 
@@ -233,8 +248,7 @@ function clearSearch(): void {
   applyFilters()
 }
 
-function routeDocId(): number | null {
-  const raw = route.query.doc
+function parsePositiveId(raw: unknown): number | null {
   const value = Array.isArray(raw) ? raw[0] : raw
   if (typeof value !== 'string' || !value.trim()) {
     return null
@@ -243,11 +257,40 @@ function routeDocId(): number | null {
   return Number.isInteger(docId) && docId > 0 ? docId : null
 }
 
+function routeDocId(): number | null {
+  return parsePositiveId(route.query.doc)
+}
+
 async function openRouteDocument(): Promise<void> {
   const docId = routeDocId()
   if (docId && detail.value?.document.id !== docId && loadingDocId !== docId) {
     await openDetail(docId, { scroll: false })
   }
+}
+
+async function openRouteComparison(): Promise<void> {
+  const oldId = parsePositiveId(route.query.old)
+  const newId = parsePositiveId(route.query.new)
+  if (!oldId || !newId || oldId === newId) {
+    appliedCompareQuery = ''
+    return
+  }
+  const signature = `${oldId}-${newId}`
+  if (signature === appliedCompareQuery) {
+    return
+  }
+  appliedCompareQuery = signature
+  compareOldId.value = oldId
+  compareNewId.value = newId
+  viewMode.value = 'compare'
+  // 消费后清理查询参数，避免缓存页再次激活时覆盖用户手动选择。
+  const query = { ...route.query }
+  delete query.old
+  delete query.new
+  if (Object.keys(query).length !== Object.keys(route.query).length) {
+    void router.replace({ path: route.path, query })
+  }
+  await runCompare()
 }
 
 async function refreshPolicyData(): Promise<void> {
@@ -422,10 +465,11 @@ async function openDetail(
   detailError.value = ''
   detail.value = null
   if (route.query.doc !== String(docId)) {
-    void router.replace({
-      path: route.path,
-      query: { ...route.query, doc: String(docId) },
-    })
+    // 阅读模式不再保留对比参数，避免缓存页激活时误触发对比。
+    const query: LocationQuery = { ...route.query, doc: String(docId) }
+    delete query.old
+    delete query.new
+    void router.replace({ path: route.path, query })
   }
   try {
     const response = await getPolicy(docId)

@@ -2,7 +2,7 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { onMounted, reactive, ref, watch } from 'vue'
 
-import { patchNotice } from '@/api/admin'
+import { parseNoticeImage, patchNotice } from '@/api/admin'
 import type { NoticeUpdateRequest } from '@/api/admin'
 import { listNotices } from '@/api/notices'
 import type {
@@ -34,6 +34,8 @@ const typeOptions: Array<{ value: NoticeType | ''; label: string }> = [
   { value: 'calendar', label: NOTICE_TYPE_LABELS.calendar },
 ]
 
+const IMAGE_URL_RE = /\.(jpe?g|png|gif|webp|bmp)(?:[?#].*)?$/i
+
 const result = ref({
   items: [] as NoticeListItem[],
   page: 1,
@@ -44,6 +46,7 @@ const result = ref({
 const loading = ref(false)
 const loadError = ref('')
 const busyId = ref<number | null>(null)
+const parsingId = ref<number | null>(null)
 const filters = reactive<{ type: NoticeType | ''; keyword: string }>({
   type: '',
   keyword: '',
@@ -150,6 +153,37 @@ async function toggleExpired(notice: NoticeListItem): Promise<void> {
     ElMessage.error(errorMessage(error, '通知状态更新失败'))
   } finally {
     busyId.value = null
+  }
+}
+
+function isImageNotice(notice: NoticeListItem): boolean {
+  if (notice.notice_type === 'calendar') {
+    return true
+  }
+  return notice.attachment_links.some((link) => {
+    const url = (typeof link === 'string' ? link : link.url).trim().toLowerCase()
+    return url.startsWith('data:image/') || IMAGE_URL_RE.test(url)
+  })
+}
+
+async function reparseImage(notice: NoticeListItem): Promise<void> {
+  if (parsingId.value !== null) {
+    return
+  }
+  parsingId.value = notice.id
+  try {
+    const response = await parseNoticeImage(notice.id)
+    replaceNotice(response.notice)
+    ElMessage.success(response.message || '图片正文已重新识别')
+    if (response.warnings.length) {
+      ElMessage.warning(response.warnings.join('；'))
+    }
+    emit('changed')
+    await loadNotices()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '图片重新识别失败'))
+  } finally {
+    parsingId.value = null
   }
 }
 
@@ -342,6 +376,15 @@ function replaceNotice(notice: NoticeListItem): void {
 
         <div class="notice-actions">
           <el-button size="small" @click="openEdit(notice)">编辑元数据</el-button>
+          <el-button
+            v-if="isImageNotice(notice)"
+            size="small"
+            :loading="parsingId === notice.id"
+            :disabled="parsingId !== null && parsingId !== notice.id"
+            @click="reparseImage(notice)"
+          >
+            重新识别图片
+          </el-button>
           <el-button
             size="small"
             :type="notice.is_expired ? 'default' : 'warning'"

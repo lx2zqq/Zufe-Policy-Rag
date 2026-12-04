@@ -76,6 +76,28 @@ export interface PolicyRelationResponse {
   message: string
 }
 
+export interface PolicyRelationAdminItem {
+  id: number
+  relation_type: RelationType
+  evidence_clause: string | null
+  new_doc_id: number
+  new_title: string
+  new_doc_number: string | null
+  new_status: PolicyStatus
+  new_issue_date: string | null
+  old_doc_id: number
+  old_title: string
+  old_doc_number: string | null
+  old_status: PolicyStatus
+  old_issue_date: string | null
+  created_at: string
+}
+
+export interface PolicyRelationListResponse {
+  items: PolicyRelationAdminItem[]
+  total: number
+}
+
 export interface IndexRebuildRequest {
   batch_size?: number
   force?: boolean
@@ -109,10 +131,23 @@ export interface NoticeRefreshResponse {
 }
 
 export type NoticeSyncMode = 'incremental' | 'full_semester'
+export type NoticeSyncTrigger = 'scheduled' | 'startup' | 'manual'
 
 export interface NoticeSyncRequest {
   mode?: NoticeSyncMode
   since_days?: number
+}
+
+export interface NoticeSyncRunItem {
+  ran_at: string
+  trigger: NoticeSyncTrigger
+  mode: string
+  added_count: number
+  updated_count: number
+  image_updated_count: number
+  elapsed_seconds: number
+  status: 'success' | 'failed'
+  error: string | null
 }
 
 export interface NoticeSyncStatusResponse {
@@ -125,11 +160,25 @@ export interface NoticeSyncStatusResponse {
   last_error: string | null
   last_mode: string | null
   last_elapsed_seconds: number
+  sync_hour: number
+  next_scheduled_at: string | null
+  last_trigger: NoticeSyncTrigger | null
+  last_scheduled_at: string | null
+  last_scheduled_status: 'success' | 'failed' | null
+  last_scheduled_error: string | null
+  recent_runs: NoticeSyncRunItem[]
   running: boolean
   auth_state_exists: boolean
   semester_start_date: string | null
   sync_enabled: boolean
   message: string | null
+  warnings: string[]
+}
+
+export interface NoticeImageParseResponse {
+  notice: NoticeListItem
+  updated: boolean
+  message: string
   warnings: string[]
 }
 
@@ -259,6 +308,15 @@ export async function createPolicyRelation(
   return data
 }
 
+export async function listPolicyRelations(): Promise<PolicyRelationListResponse> {
+  const { data } = await http.get<PolicyRelationListResponse>('/admin/policy-relations')
+  return data
+}
+
+export async function deletePolicyRelation(relationId: number): Promise<void> {
+  await http.delete(`/admin/policy-relations/${relationId}`)
+}
+
 export async function rebuildIndex(
   payload: IndexRebuildRequest = {},
 ): Promise<IndexRebuildResponse> {
@@ -296,6 +354,15 @@ export async function patchNotice(
   payload: NoticeUpdateRequest,
 ): Promise<NoticeUpdateResponse> {
   const { data } = await http.patch<NoticeUpdateResponse>(`/admin/notices/${noticeId}`, payload)
+  return data
+}
+
+export async function parseNoticeImage(noticeId: number): Promise<NoticeImageParseResponse> {
+  const { data } = await http.post<NoticeImageParseResponse>(
+    `/admin/notices/${noticeId}/parse-image`,
+    null,
+    { timeout: 300_000 },
+  )
   return data
 }
 

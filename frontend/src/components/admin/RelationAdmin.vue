@@ -1,20 +1,28 @@
 <script setup lang="ts">
-import { ElMessage } from 'element-plus'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 
-import { createPolicyRelation } from '@/api/admin'
-import type { PolicyRelationResponse } from '@/api/admin'
+import {
+  createPolicyRelation,
+  deletePolicyRelation,
+  listPolicyRelations,
+} from '@/api/admin'
+import type { PolicyRelationAdminItem, PolicyRelationResponse } from '@/api/admin'
 import { listPolicies } from '@/api/policies'
 import type { PolicyListItem, PolicyStatus, RelationType } from '@/api/policies'
 import {
   POLICY_STATUS_LABELS,
-  RELATION_TYPE_LABELS,
   errorMessage,
+  statusToneClass,
+  truncate,
 } from '@/utils/display'
 
 const emit = defineEmits<{
   changed: []
 }>()
+
+const router = useRouter()
 
 interface RelationOption {
   value: RelationType
@@ -23,16 +31,31 @@ interface RelationOption {
 }
 
 const relationOptions: RelationOption[] = [
-  { value: 'repeals', label: RELATION_TYPE_LABELS.repeals, hint: '新版废止旧版，旧版自动标记为已废止' },
-  { value: 'amends', label: RELATION_TYPE_LABELS.amends, hint: '新版对旧版作出修订，保留旧版状态' },
-  { value: 'supersedes', label: RELATION_TYPE_LABELS.supersedes, hint: '新版替代旧版，人工确认效力状态' },
+  {
+    value: 'repeals',
+    label: '废止替代',
+    hint: '新版废止或替代旧版，旧版自动标记为已废止',
+  },
+  {
+    value: 'amends',
+    label: '局部修订',
+    hint: '新版对旧版局部修订或补充，保留旧版现行状态',
+  },
 ]
+
+const RELATION_TYPE_TEXT: Record<RelationType, string> = {
+  repeals: '废止替代',
+  amends: '局部修订',
+  supersedes: '替代',
+}
 
 const newPolicyOptions = ref<PolicyListItem[]>([])
 const oldPolicyOptions = ref<PolicyListItem[]>([])
 const newOptionsLoading = ref(false)
 const oldOptionsLoading = ref(false)
 const loadError = ref('')
+// 选定新版后自动带入的核心词，仅用于提示旧版候选已按其筛选。
+const oldAutoKeyword = ref('')
 const policyCache = reactive<Record<number, PolicyListItem>>({})
 let newSearchTimer: number | undefined
 let oldSearchTimer: number | undefined
@@ -55,16 +78,32 @@ const submitting = ref(false)
 const submitError = ref('')
 const result = ref<PolicyRelationResponse | null>(null)
 
+const relations = ref<PolicyRelationAdminItem[]>([])
+const relationsLoading = ref(false)
+const relationsError = ref('')
+const deletingId = ref<number | null>(null)
+
 const newOptions = computed(() =>
-  withSelectedPolicy(newPolicyOptions.value, form.new_doc_id),
+  withSelectedPolicy(newPolicyOptions.value, form.new_doc_id).filter(
+    (policy) => policy.id !== form.old_doc_id,
+  ),
 )
 const oldOptions = computed(() =>
-  withSelectedPolicy(oldPolicyOptions.value, form.old_doc_id),
+  withSelectedPolicy(oldPolicyOptions.value, form.old_doc_id).filter(
+    (policy) => policy.id !== form.new_doc_id,
+  ),
+)
+
+const oldSearchPlaceholder = computed(() =>
+  oldAutoKeyword.value
+    ? `已按「${oldAutoKeyword.value}」筛选`
+    : '搜索并选择旧版政策',
 )
 
 onMounted(() => {
   void searchNewPolicies('')
   void searchOldPolicies('')
+  void loadRelations()
 })
 
 onBeforeUnmount(() => {
@@ -75,6 +114,27 @@ onBeforeUnmount(() => {
     window.clearTimeout(oldSearchTimer)
   }
 })
+
+watch(
+  () => form.new_doc_id,
+  (value) => {
+    if (!value) {
+      oldAutoKeyword.value = ''
+      void searchOldPolicies('')
+      return
+    }
+    if (form.old_doc_id === value) {
+      form.old_doc_id = null
+    }
+    const policy = policyCache[value]
+    if (!policy) {
+      return
+    }
+    const keyword = corePolicyKeyword(policy.title)
+    oldAutoKeyword.value = keyword
+    void searchOldPolicies(keyword)
+  },
+)
 
 function scheduleNewSearch(keyword: string): void {
   if (newSearchTimer !== undefined) {
@@ -87,12 +147,19 @@ function scheduleNewSearch(keyword: string): void {
 }
 
 function scheduleOldSearch(keyword: string): void {
+  const query = keyword.trim()
+  if (!query && oldAutoKeyword.value) {
+    // Element Plus 展开下拉时会以空关键词回调，此时保留自动带入的核心词筛选结果。
+    return
+  }
+  // 用户开始手动输入后不再提示自动带入的核心词。
+  oldAutoKeyword.value = ''
   if (oldSearchTimer !== undefined) {
     window.clearTimeout(oldSearchTimer)
   }
   oldSearchTimer = window.setTimeout(() => {
     oldSearchTimer = undefined
-    void searchOldPolicies(keyword)
+    void searchOldPolicies(query)
   }, 250)
 }
 
@@ -148,6 +215,19 @@ async function searchOldPolicies(keyword: string): Promise<void> {
   }
 }
 
+async function loadRelations(): Promise<void> {
+  relationsLoading.value = true
+  relationsError.value = ''
+  try {
+    const response = await listPolicyRelations()
+    relations.value = response.items
+  } catch (error) {
+    relationsError.value = errorMessage(error, '版本关系加载失败')
+  } finally {
+    relationsLoading.value = false
+  }
+}
+
 function rememberPolicies(policies: PolicyListItem[]): void {
   for (const policy of policies) {
     policyCache[policy.id] = policy
@@ -156,6 +236,10 @@ function rememberPolicies(policies: PolicyListItem[]): void {
 
 function policyStatusLabel(status: string): string {
   return POLICY_STATUS_LABELS[status as PolicyStatus] ?? status
+}
+
+function relationTypeLabel(type: RelationType): string {
+  return RELATION_TYPE_TEXT[type] ?? type
 }
 
 function withSelectedPolicy(
@@ -174,10 +258,65 @@ function policyLabel(policy: PolicyListItem): string {
   return `${policy.title}${number}`
 }
 
+/**
+ * 从新版标题中提取主干名称，作为旧版搜索的初始关键词。
+ * 优先取书名号内的正式文件名，并去掉年份修订等括号说明。
+ */
+function corePolicyKeyword(title: string): string {
+  const text = title.trim()
+  if (!text) {
+    return ''
+  }
+  const quoted = text.match(/《([^》]+)》/)
+  const core = (quoted ? quoted[1] : text)
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/^(关于)?(印发|修订|废止|发布)/, '')
+    .replace(/(的)?(通知|决定|公告)$/, '')
+    .trim()
+  return core.length >= 2 ? core : text
+}
+
 function swapDocuments(): void {
   const oldValue = form.old_doc_id
   form.old_doc_id = form.new_doc_id
   form.new_doc_id = oldValue
+}
+
+function compareRelation(relation: PolicyRelationAdminItem): void {
+  void router.push({
+    path: '/versions',
+    query: {
+      old: String(relation.old_doc_id),
+      new: String(relation.new_doc_id),
+    },
+  })
+}
+
+async function removeRelation(relation: PolicyRelationAdminItem): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `删除「${relation.new_title} → ${relation.old_title}」的版本关系？仅移除登记关系，不会回滚政策状态。`,
+      '删除版本关系',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  deletingId.value = relation.id
+  try {
+    await deletePolicyRelation(relation.id)
+    ElMessage.success('版本关系已删除')
+    await loadRelations()
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '版本关系删除失败'))
+  } finally {
+    deletingId.value = null
+  }
 }
 
 async function submit(): Promise<void> {
@@ -200,6 +339,7 @@ async function submit(): Promise<void> {
       evidence_clause: form.evidence_clause.trim() || null,
     })
     ElMessage.success(result.value.message)
+    await loadRelations()
     emit('changed')
   } catch (error) {
     submitError.value = errorMessage(error, '版本关系登记失败')
@@ -213,15 +353,15 @@ async function submit(): Promise<void> {
   <div class="relation-admin">
     <section class="relation-panel surface">
       <div class="panel-heading">
-        <h2>版本关系登记</h2>
-        <span class="panel-kicker">repeals / amends / supersedes</span>
+        <h2>版本沿革登记</h2>
+        <span class="panel-kicker">废止替代 · 局部修订</span>
       </div>
 
       <div class="relation-body">
         <div class="rule-strip">
           <span class="rule-mark" aria-hidden="true">链</span>
           <p>
-            登记废止关系会自动标记旧版状态。
+            「废止替代」会将旧版自动标记为已废止；「局部修订」保留旧版现行状态。
           </p>
         </div>
 
@@ -237,7 +377,6 @@ async function submit(): Promise<void> {
             @click="form.relation_type = option.value"
           >
             <strong>{{ option.label }}</strong>
-            <span>{{ option.value }}</span>
             <small>{{ option.hint }}</small>
           </button>
         </div>
@@ -251,6 +390,7 @@ async function submit(): Promise<void> {
               remote
               reserve-keyword
               clearable
+              popper-class="relation-policy-popper"
               :remote-method="scheduleNewSearch"
               :loading="newOptionsLoading"
               placeholder="搜索并选择新版政策"
@@ -260,7 +400,18 @@ async function submit(): Promise<void> {
                 :key="policy.id"
                 :label="policyLabel(policy)"
                 :value="policy.id"
-              />
+              >
+                <div class="policy-option">
+                  <span class="policy-option-title">{{ policy.title }}</span>
+                  <span class="policy-option-meta">
+                    <span class="status-tag" :class="statusToneClass(policy.status)">
+                      {{ policyStatusLabel(policy.status) }}
+                    </span>
+                    <span>{{ policy.doc_number ?? '未标注文号' }}</span>
+                    <span v-if="policy.issue_date">{{ policy.issue_date.slice(0, 4) }} 年</span>
+                  </span>
+                </div>
+              </el-option>
             </el-select>
           </label>
 
@@ -276,19 +427,35 @@ async function submit(): Promise<void> {
               remote
               reserve-keyword
               clearable
+              popper-class="relation-policy-popper"
               :remote-method="scheduleOldSearch"
               :loading="oldOptionsLoading"
-              placeholder="搜索并选择旧版政策"
+              :placeholder="oldSearchPlaceholder"
             >
               <el-option
                 v-for="policy in oldOptions"
                 :key="policy.id"
                 :label="policyLabel(policy)"
                 :value="policy.id"
-              />
+              >
+                <div class="policy-option">
+                  <span class="policy-option-title">{{ policy.title }}</span>
+                  <span class="policy-option-meta">
+                    <span class="status-tag" :class="statusToneClass(policy.status)">
+                      {{ policyStatusLabel(policy.status) }}
+                    </span>
+                    <span>{{ policy.doc_number ?? '未标注文号' }}</span>
+                    <span v-if="policy.issue_date">{{ policy.issue_date.slice(0, 4) }} 年</span>
+                  </span>
+                </div>
+              </el-option>
             </el-select>
           </label>
         </div>
+
+        <p v-if="oldAutoKeyword" class="search-hint">
+          旧版候选已按新版核心词「{{ oldAutoKeyword }}」筛选，可继续输入调整。
+        </p>
 
         <label class="form-field is-wide">
           <span>废止 / 修订依据条款</span>
@@ -322,7 +489,7 @@ async function submit(): Promise<void> {
               <small>{{ result.relation.new_doc_number ?? '未标注文号' }}</small>
             </div>
             <div class="result-arrow">
-              {{ RELATION_TYPE_LABELS[result.relation.relation_type] ?? result.relation.relation_type }} →
+              {{ relationTypeLabel(result.relation.relation_type) }} →
             </div>
             <div class="result-node">
               <span>旧版 · {{ policyStatusLabel(result.old_status) }}</span>
@@ -336,10 +503,102 @@ async function submit(): Promise<void> {
         </div>
       </div>
     </section>
+
+    <section class="relation-panel surface relation-registry">
+      <div class="panel-heading">
+        <h2>已登记版本关系</h2>
+        <span class="panel-kicker">共 {{ relations.length }} 条</span>
+      </div>
+
+      <div class="registry-body">
+        <div v-if="relationsLoading && !relations.length" class="registry-loading">
+          <span v-for="index in 3" :key="index" class="skeleton-line"></span>
+        </div>
+
+        <div v-else-if="relationsError" class="registry-error">
+          <p>{{ relationsError }}</p>
+          <el-button size="small" @click="loadRelations">重试</el-button>
+        </div>
+
+        <div v-else-if="!relations.length" class="registry-empty">
+          <div class="empty-mark" aria-hidden="true">版</div>
+          <strong>尚未登记版本关系</strong>
+          <p>在上方选择新旧版政策与关系类型后保存。</p>
+        </div>
+
+        <div v-else class="relation-list">
+          <article
+            v-for="relation in relations"
+            :key="relation.id"
+            class="relation-row"
+          >
+            <div class="relation-track">
+              <div class="relation-node is-new">
+                <span class="node-role">新版</span>
+                <strong>{{ relation.new_title }}</strong>
+                <div class="node-meta">
+                  <span class="status-tag" :class="statusToneClass(relation.new_status)">
+                    {{ policyStatusLabel(relation.new_status) }}
+                  </span>
+                  <span>{{ relation.new_doc_number ?? '未标注文号' }}</span>
+                  <span v-if="relation.new_issue_date">
+                    {{ relation.new_issue_date.slice(0, 4) }} 年
+                  </span>
+                </div>
+              </div>
+
+              <div class="relation-arrow">
+                <span class="relation-kind">{{ relationTypeLabel(relation.relation_type) }}</span>
+                <span aria-hidden="true">→</span>
+              </div>
+
+              <div class="relation-node">
+                <span class="node-role">旧版</span>
+                <strong>{{ relation.old_title }}</strong>
+                <div class="node-meta">
+                  <span class="status-tag" :class="statusToneClass(relation.old_status)">
+                    {{ policyStatusLabel(relation.old_status) }}
+                  </span>
+                  <span>{{ relation.old_doc_number ?? '未标注文号' }}</span>
+                  <span v-if="relation.old_issue_date">
+                    {{ relation.old_issue_date.slice(0, 4) }} 年
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <p v-if="relation.evidence_clause" class="relation-evidence">
+              依据：{{ truncate(relation.evidence_clause, 120) }}
+            </p>
+            <p v-else class="relation-evidence is-empty">未登记依据条款</p>
+
+            <div class="relation-row-actions">
+              <el-button size="small" @click="compareRelation(relation)">对比</el-button>
+              <el-button
+                size="small"
+                type="danger"
+                plain
+                :loading="deletingId === relation.id"
+                :disabled="deletingId !== null && deletingId !== relation.id"
+                @click="removeRelation(relation)"
+              >
+                删除
+              </el-button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
+.relation-admin {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 .relation-panel {
   overflow: hidden;
 }
@@ -385,15 +644,9 @@ async function submit(): Promise<void> {
   line-height: 1.8;
 }
 
-.rule-strip strong {
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 13px;
-}
-
 .relation-types {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-top: 14px;
 }
@@ -401,7 +654,7 @@ async function submit(): Promise<void> {
 .relation-type {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   padding: 11px 12px;
   text-align: left;
   background: var(--surface);
@@ -427,12 +680,6 @@ async function submit(): Promise<void> {
   font-family: var(--font-display);
   font-size: 13px;
   font-weight: 600;
-}
-
-.relation-type span {
-  color: var(--indigo);
-  font-family: var(--font-mono);
-  font-size: 12px;
 }
 
 .relation-type small {
@@ -484,6 +731,13 @@ async function submit(): Promise<void> {
 
 .form-field.is-wide {
   margin-top: 14px;
+}
+
+.search-hint {
+  margin: 7px 0 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+  line-height: 1.65;
 }
 
 .form-error {
@@ -576,11 +830,188 @@ async function submit(): Promise<void> {
   line-height: 1.75;
 }
 
-@media (max-width: 760px) {
-  .relation-types {
-    grid-template-columns: 1fr;
-  }
+.registry-body {
+  padding: 0 16px 6px;
+}
 
+.registry-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 0;
+}
+
+.registry-error,
+.registry-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 12px;
+  color: var(--ink-faint);
+  text-align: center;
+}
+
+.registry-error p {
+  margin: 0 0 4px;
+  color: var(--cinnabar);
+  font-size: 13px;
+}
+
+.registry-empty strong {
+  color: var(--ink-soft);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.registry-empty p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.registry-empty .empty-mark {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 4px;
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-family: var(--font-display);
+  font-size: 14px;
+  place-items: center;
+}
+
+.relation-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.relation-row {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.relation-row:first-child {
+  border-top: 0;
+}
+
+.relation-track {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.relation-node {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 11px;
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--line-strong);
+}
+
+.relation-node.is-new {
+  border-left-color: var(--indigo);
+}
+
+.node-role {
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.relation-node strong {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.node-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  color: var(--ink-faint);
+  font-size: 11.5px;
+}
+
+.node-meta .status-tag {
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+.relation-arrow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: center;
+  color: var(--indigo);
+  font-size: 15px;
+}
+
+.relation-kind {
+  color: var(--ink-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.relation-evidence {
+  margin: 8px 0 0;
+  color: var(--ink-faint);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.relation-evidence.is-empty {
+  opacity: 0.75;
+}
+
+.relation-row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.policy-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.45;
+}
+
+.policy-option-title {
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.policy-option-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  color: var(--ink-faint);
+  font-size: 11.5px;
+}
+
+.policy-option-meta .status-tag {
+  padding: 1px 7px;
+  font-size: 10.5px;
+}
+
+@media (max-width: 760px) {
+  .relation-types,
   .document-pair {
     grid-template-columns: 1fr;
   }
@@ -590,12 +1021,26 @@ async function submit(): Promise<void> {
     width: 36px;
   }
 
-  .result-track {
+  .result-track,
+  .relation-track {
     grid-template-columns: 1fr;
   }
 
-  .result-arrow {
+  .result-arrow,
+  .relation-arrow {
+    flex-direction: row;
+    justify-content: flex-start;
     text-align: left;
   }
+}
+</style>
+
+<style>
+/* 下拉弹层被 teleport 到 body，需用 popper-class 限定作用域放开两行选项高度。 */
+.relation-policy-popper .el-select-dropdown__item {
+  height: auto;
+  min-height: 34px;
+  padding: 6px 12px;
+  line-height: 1.45;
 }
 </style>
