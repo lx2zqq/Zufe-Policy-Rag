@@ -1,6 +1,6 @@
 """用户表。"""
 
-from sqlalchemy import CheckConstraint, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import ID_TYPE, Base, CreatedAtMixin
@@ -22,4 +22,7 @@ class User(Base, CreatedAtMixin):
     grade: Mapped[str | None] = mapped_column(String(10), nullable=True)
     student_type: Mapped[str] = mapped_column(
         String(20), nullable=False, default="本科生", server_default="本科生"
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
     )

@@ -1,8 +1,10 @@
 """认证闭环测试：注册、登录、JWT 鉴权与管理员种子账号。"""
 
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.models.user import User
 from app.services.admin_seed import seed_admin
 
 
@@ -109,3 +111,133 @@ async def test_admin_seed_is_idempotent_and_can_login(
     )
     assert login_response.status_code == 200
     assert login_response.json()["user"]["role"] == "admin"
+
+
+async def test_disabled_account_cannot_login_or_use_token(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    register = await client.post(
+        "/api/v1/auth/register",
+        json={"username": "disabled_user", "password": "SecurePass123"},
+    )
+    token = register.json()["access_token"]
+
+    async with session_factory() as session:
+        user = await session.scalar(
+            select(User).where(User.username == "disabled_user")
+        )
+        assert user is not None
+        user.is_active = False
+        await session.commit()
+
+    login_response = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "disabled_user", "password": "SecurePass123"},
+    )
+    assert login_response.status_code == 403
+    assert login_response.json()["code"] == "ACCOUNT_DISABLED"
+    assert login_response.json()["message"] == "该账号已被停用，请联系管理员"
+
+    me_response = await client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert me_response.status_code == 403
+    assert me_response.json()["code"] == "ACCOUNT_DISABLED"
+
+
+async def test_update_profile_and_change_password(client: AsyncClient) -> None:
+    register = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "profile_user",
+            "password": "SecurePass123",
+            "grade": "2023",
+            "student_type": "本科生",
+        },
+    )
+    token = register.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    updated = await client.patch(
+        "/api/v1/auth/me",
+        json={"grade": "2024", "student_type": "研究生"},
+        headers=headers,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["grade"] == "2024"
+    assert updated.json()["student_type"] == "研究生"
+    assert updated.json()["is_active"] is True
+
+    cleared = await client.patch(
+        "/api/v1/auth/me",
+        json={"grade": None},
+        headers=headers,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["grade"] is None
+
+    invalid_grade = await client.patch(
+        "/api/v1/auth/me",
+        json={"grade": "24"},
+        headers=headers,
+    )
+    assert invalid_grade.status_code == 422
+
+    empty_update = await client.patch("/api/v1/auth/me", json={}, headers=headers)
+    assert empty_update.status_code == 422
+
+    same_password = await client.post(
+        "/api/v1/auth/change-password",
+        json={
+            "current_password": "SecurePass123",
+            "new_password": "SecurePass123",
+        },
+        headers=headers,
+    )
+    assert same_password.status_code == 422
+
+    wrong_current = await client.post(
+        "/api/v1/auth/change-password",
+        json={
+            "current_password": "WrongPass123",
+            "new_password": "NewSecurePass456",
+        },
+        headers=headers,
+    )
+    assert wrong_current.status_code == 400
+    assert wrong_current.json()["code"] == "INVALID_CURRENT_PASSWORD"
+
+    too_long_bytes = await client.post(
+        "/api/v1/auth/change-password",
+        json={
+            "current_password": "SecurePass123",
+            "new_password": "密" * 25,
+        },
+        headers=headers,
+    )
+    assert too_long_bytes.status_code == 422
+
+    changed = await client.post(
+        "/api/v1/auth/change-password",
+        json={
+            "current_password": "SecurePass123",
+            "new_password": "NewSecurePass456",
+        },
+        headers=headers,
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["message"] == "密码修改成功"
+
+    old_login = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "profile_user", "password": "SecurePass123"},
+    )
+    assert old_login.status_code == 401
+
+    new_login = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "profile_user", "password": "NewSecurePass456"},
+    )
+    assert new_login.status_code == 200

@@ -10,7 +10,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_optional_current_user, get_qa_service
+from app.api.deps import (
+    get_current_user,
+    get_qa_rate_limiter,
+    get_qa_service,
+)
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.feedback import Feedback
@@ -26,6 +30,7 @@ from app.schemas.qa import (
     QaSessionListResponse,
     QaSessionSummary,
 )
+from app.services.qa.rate_limit import QaRateLimiter
 from app.services.qa.service import QAService
 
 logger = logging.getLogger(__name__)
@@ -35,11 +40,11 @@ router = APIRouter(prefix="/qa", tags=["问答"])
 
 def _request_mode(
     payload: AskRequest,
-    current_user: User | None,
+    current_user: User,
 ) -> tuple[str, str | None]:
     """内部评测直接调用 QAService.evaluate，不经过本接口；公开问答仅管理员可自选模式。"""
 
-    if current_user is not None and current_user.role == "admin":
+    if current_user.role == "admin":
         return payload.mode, payload.ablation
     return "G3", None
 
@@ -72,25 +77,23 @@ def _to_ask_response(payload: AskRequest, result: object) -> AskResponse:
 async def ask(
     payload: AskRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
     service: QAService = Depends(get_qa_service),
+    rate_limiter: QaRateLimiter = Depends(get_qa_rate_limiter),
 ) -> AskResponse:
+    await rate_limiter.check(current_user.id, current_user.role)
     mode, ablation = _request_mode(payload, current_user)
-    persist = current_user is not None
     result = await service.ask(
         db,
         question=payload.question,
         mode=mode,
-        session_id=payload.session_id if persist else None,
-        grade=payload.grade or (current_user.grade if current_user else None),
-        student_type=(
-            payload.student_type
-            or (current_user.student_type if current_user else None)
-        ),
-        user_id=current_user.id if current_user else None,
+        session_id=payload.session_id,
+        grade=payload.grade or current_user.grade,
+        student_type=payload.student_type or current_user.student_type,
+        user_id=current_user.id,
         clarification_asked=payload.clarification_asked,
         ablation=ablation,
-        persist=persist,
+        persist=True,
     )
     return _to_ask_response(payload, result)
 
@@ -109,18 +112,18 @@ async def ask(
 async def stream(
     payload: AskRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
     service: QAService = Depends(get_qa_service),
+    rate_limiter: QaRateLimiter = Depends(get_qa_rate_limiter),
 ) -> StreamingResponse:
+    await rate_limiter.check(current_user.id, current_user.role)
     mode, ablation = _request_mode(payload, current_user)
-    persist = current_user is not None
-    session_id = payload.session_id if persist else None
-    if persist:
-        await service.validate_session_access(
-            db,
-            session_id=session_id,
-            user_id=current_user.id,
-        )
+    session_id = payload.session_id
+    await service.validate_session_access(
+        db,
+        session_id=session_id,
+        user_id=current_user.id,
+    )
 
     async def event_generator():
         try:
@@ -129,15 +132,12 @@ async def stream(
                 question=payload.question,
                 mode=mode,
                 session_id=session_id,
-                grade=payload.grade or (current_user.grade if current_user else None),
-                student_type=(
-                    payload.student_type
-                    or (current_user.student_type if current_user else None)
-                ),
-                user_id=current_user.id if current_user else None,
+                grade=payload.grade or current_user.grade,
+                student_type=payload.student_type or current_user.student_type,
+                user_id=current_user.id,
                 clarification_asked=payload.clarification_asked,
                 ablation=ablation,
-                persist=persist,
+                persist=True,
             ):
                 if event.event == "__heartbeat__":
                     yield ": ping\n\n"

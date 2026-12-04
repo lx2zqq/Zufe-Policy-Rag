@@ -7,11 +7,15 @@ Playwright storage_state 保存到本地；绝不保存明文密码，也不尝�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlparse
+
+import httpx
 
 from app.core.config import PROJECT_ROOT, settings
 
@@ -31,6 +35,19 @@ AUTH_URL_MARKERS = (
 )
 LOGIN_POLL_SECONDS = 2.0
 DEFAULT_LOGIN_TIMEOUT_SECONDS = 600
+AUTH_VERIFY_TIMEOUT_SECONDS = 15.0
+DEFAULT_COOKIE_DOMAIN = "jwc.zufe.edu.cn"
+DEFAULT_COOKIE_PATH = "/"
+COOKIE_ATTRIBUTE_NAMES = {
+    "path",
+    "domain",
+    "expires",
+    "max-age",
+    "samesite",
+    "secure",
+    "httponly",
+}
+SAME_SITE_VALUES = {"lax": "Lax", "strict": "Strict", "none": "None"}
 
 
 class ZufeAuthError(RuntimeError):
@@ -63,6 +80,195 @@ def resolve_login_portal_url(value: str | None) -> str:
 def _is_auth_url(url: str) -> bool:
     lowered = unquote(url).lower()
     return any(marker in lowered for marker in AUTH_URL_MARKERS)
+
+
+def parse_cookie_header(cookie_header: str) -> list[dict[str, Any]]:
+    """把浏览器 Cookie 请求头解析为 Playwright cookies 列表。
+
+    除标准 ``name=value`` 外，也兼容 ``path=/``、``domain=...``、
+    ``Secure``、``HttpOnly`` 等附加属性。
+    """
+
+    raw = (cookie_header or "").strip()
+    if raw.lower().startswith("cookie:"):
+        raw = raw[7:].strip()
+    if not raw:
+        raise ZufeAuthError("Cookie 请求头不能为空")
+
+    cookies: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for segment in raw.split(";"):
+        item = segment.strip()
+        if not item:
+            continue
+        name, separator, value = item.partition("=")
+        name = name.strip()
+        lowered = name.lower()
+        if not separator or not name:
+            if current is not None and lowered in {"secure", "httponly"}:
+                current["secure" if lowered == "secure" else "httpOnly"] = True
+            continue
+        value = value.strip().strip('"')
+        if lowered in COOKIE_ATTRIBUTE_NAMES:
+            if current is not None:
+                _apply_cookie_attribute(current, lowered, value)
+            continue
+        current = {
+            "name": name,
+            "value": value,
+            "domain": DEFAULT_COOKIE_DOMAIN,
+            "path": DEFAULT_COOKIE_PATH,
+        }
+        cookies.append(current)
+
+    if not cookies:
+        raise ZufeAuthError("未从 Cookie 中解析到任何有效条目")
+    return cookies
+
+
+def _apply_cookie_attribute(
+    cookie: dict[str, Any],
+    name: str,
+    value: str,
+) -> None:
+    if name == "path":
+        cookie["path"] = value or DEFAULT_COOKIE_PATH
+    elif name == "domain":
+        cookie["domain"] = value or DEFAULT_COOKIE_DOMAIN
+    elif name == "expires":
+        try:
+            cookie["expires"] = float(value)
+        except ValueError:
+            return
+    elif name == "max-age":
+        try:
+            cookie["expires"] = time.time() + int(value)
+        except ValueError:
+            return
+    elif name == "samesite":
+        normalized = SAME_SITE_VALUES.get(value.lower())
+        if normalized:
+            cookie["sameSite"] = normalized
+    elif name in {"secure", "httponly"}:
+        key = "secure" if name == "secure" else "httpOnly"
+        cookie[key] = value.lower() not in {"false", "0"}
+
+
+def cookie_header_to_storage_state(cookie_header: str) -> dict[str, Any]:
+    """把纯 Cookie 请求头转换为标准 Playwright storage_state。"""
+
+    return {"cookies": parse_cookie_header(cookie_header), "origins": []}
+
+
+def normalize_storage_state(
+    storage_state: str | dict[str, Any],
+) -> dict[str, Any]:
+    """校验并补全已上传的 storage_state，允许传 JSON 字符串或对象。"""
+
+    payload: Any = storage_state
+    if isinstance(storage_state, str):
+        text = storage_state.strip()
+        if not text:
+            raise ZufeAuthError("storage_state 不能为空")
+        if not text.startswith("{"):
+            return cookie_header_to_storage_state(text)
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ZufeAuthError("storage_state 不是合法 JSON") from exc
+
+    if not isinstance(payload, dict):
+        raise ZufeAuthError("storage_state 必须是 JSON 对象")
+    raw_cookies = payload.get("cookies")
+    if not isinstance(raw_cookies, list) or not raw_cookies:
+        raise ZufeAuthError("storage_state 中缺少有效 cookies")
+
+    cookies = [
+        _normalize_cookie_entry(item, index)
+        for index, item in enumerate(raw_cookies)
+    ]
+    origins = payload.get("origins", [])
+    if not isinstance(origins, list):
+        origins = []
+    return {"cookies": cookies, "origins": origins}
+
+
+def _normalize_cookie_entry(raw: Any, index: int) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ZufeAuthError(f"storage_state.cookies[{index}] 必须是对象")
+    name = str(raw.get("name") or "").strip()
+    value = raw.get("value")
+    if not name or value is None:
+        raise ZufeAuthError(f"storage_state.cookies[{index}] 缺少 name 或 value")
+
+    cookie: dict[str, Any] = {
+        "name": name,
+        "value": str(value),
+        "domain": str(raw.get("domain") or DEFAULT_COOKIE_DOMAIN).strip()
+        or DEFAULT_COOKIE_DOMAIN,
+        "path": str(raw.get("path") or DEFAULT_COOKIE_PATH).strip()
+        or DEFAULT_COOKIE_PATH,
+    }
+    expires = raw.get("expires")
+    if expires is not None:
+        try:
+            cookie["expires"] = float(expires)
+        except (TypeError, ValueError):
+            pass
+    for key in ("httpOnly", "secure"):
+        if key in raw:
+            cookie[key] = bool(raw[key])
+    same_site = raw.get("sameSite")
+    if isinstance(same_site, str) and same_site.lower() in SAME_SITE_VALUES:
+        cookie["sameSite"] = SAME_SITE_VALUES[same_site.lower()]
+    return cookie
+
+
+def parse_auth_session_input(
+    *,
+    cookie_header: str | None = None,
+    storage_state: str | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """统一处理管理端上传的 Cookie 请求头或 storage_state。"""
+
+    if (cookie_header is None) == (storage_state is None):
+        raise ZufeAuthError("必须且只能提供 cookie_header 或 storage_state")
+    if cookie_header is not None:
+        return cookie_header_to_storage_state(cookie_header)
+    assert storage_state is not None
+    return normalize_storage_state(storage_state)
+
+
+async def verify_zufe_cookies(cookies: list[dict[str, Any]]) -> None:
+    """请求教务处登录页验证会话；无效时抛出带明确原因的 ZufeAuthError。"""
+
+    cookie_values = {
+        str(cookie["name"]): str(cookie["value"])
+        for cookie in cookies
+        if cookie.get("name")
+    }
+    if not cookie_values:
+        raise ZufeAuthError("没有可用于探活的 Cookie")
+
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=False,
+            timeout=AUTH_VERIFY_TIMEOUT_SECONDS,
+        ) as client:
+            response = await client.get(
+                DEFAULT_LOGIN_PORTAL_URL,
+                cookies=cookie_values,
+            )
+    except httpx.HTTPError as exc:
+        raise ZufeAuthError(f"登录页探活请求失败：{exc}") from exc
+
+    location = response.headers.get("location", "")
+    if _is_auth_url(location) or _is_auth_url(str(response.url)):
+        raise ZufeAuthError("会话无效：请求被重定向到统一身份认证")
+    if response.status_code != 200:
+        raise ZufeAuthError(f"会话无效：登录页返回 HTTP {response.status_code}")
+    if _is_auth_url(response.text):
+        raise ZufeAuthError("会话无效：登录页内容仍包含统一身份认证入口")
 
 
 def _login_completed(current_url: str, portal_url: str) -> bool:

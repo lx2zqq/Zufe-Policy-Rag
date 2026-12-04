@@ -1,26 +1,35 @@
 # ZUFE Policy RAG 后端镜像：FastAPI + Alembic + 白名单采集脚本
 FROM python:3.11-slim
 
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+
 ENV TZ=Asia/Shanghai \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_INDEX_URL=${PIP_INDEX_URL} \
+    PIP_DEFAULT_TIMEOUT=60 \
     APP_DATA_DIR=/app/data
 
 WORKDIR /app
 
-COPY backend/pyproject.toml backend/alembic.ini ./
+# 1. 系统时区层（独立缓存，不随业务代码变动重建）
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. Python 依赖层（仅在 pyproject.toml 变化时重装）
+COPY backend/pyproject.toml ./
+RUN python -c "import tomllib, subprocess, sys; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', 'setuptools>=69', *deps])"
+
+# 3. 业务代码层（日常改代码只重跑这一层，1-2 秒完成）
+COPY backend/alembic.ini ./
 COPY backend/app ./app
 COPY backend/alembic ./alembic
 COPY scripts ./scripts
 
-# 容器与定时同步统一使用北京时间；tzdata 供 zoneinfo.ZoneInfo("Asia/Shanghai") 使用。
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata \
-    && rm -rf /var/lib/apt/lists/* \
-    && python -m pip install --upgrade pip \
-    && python -m pip install . \
+RUN python -m pip install --no-deps --no-build-isolation . \
     && mkdir -p /app/data
 
 EXPOSE 8000

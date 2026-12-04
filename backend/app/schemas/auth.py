@@ -1,9 +1,11 @@
 """认证相关请求与响应模型。"""
 
+from __future__ import annotations
+
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.security import MAX_PASSWORD_BYTES
 
@@ -53,7 +55,65 @@ class UserPublic(BaseModel):
     role: Literal["student", "admin"]
     grade: str | None
     student_type: str
+    is_active: bool
     created_at: datetime
+
+
+class ProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    grade: str | None = Field(default=None, pattern=r"^\d{4}$")
+    student_type: str | None = Field(default=None, min_length=1, max_length=20)
+
+    @field_validator("grade", mode="before")
+    @classmethod
+    def blank_grade_to_none(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("student_type")
+    @classmethod
+    def normalize_student_type(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("学生类别不能为空")
+        return normalized
+
+    @model_validator(mode="after")
+    def require_change(self) -> ProfileUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("至少提供一个待修改字段")
+        if "student_type" in self.model_fields_set and self.student_type is None:
+            raise ValueError("学生类别不能为空")
+        return self
+
+
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1, max_length=72)
+    new_password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            raise ValueError("密码 UTF-8 编码后不得超过 72 字节")
+        return value
+
+    @model_validator(mode="after")
+    def ensure_password_changed(self) -> ChangePasswordRequest:
+        if self.new_password == self.current_password:
+            raise ValueError("新密码不能与当前密码相同")
+        return self
+
+
+class PasswordChangeResponse(BaseModel):
+    message: str
 
 
 class AuthResponse(BaseModel):

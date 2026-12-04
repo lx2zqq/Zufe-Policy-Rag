@@ -518,6 +518,7 @@ def _user(user_id: int = 1, role: str = "student") -> User:
         role=role,
         grade=None,
         student_type="本科生",
+        is_active=True,
     )
 
 
@@ -1454,16 +1455,15 @@ async def test_public_readonly_endpoints_and_invalid_token(
 
 
 @pytest.mark.asyncio
-async def test_guest_qa_forces_g3_without_persistence(
+async def test_guest_qa_requires_authentication(
     api_db: async_sessionmaker[AsyncSession],
 ) -> None:
-    ids = await _seed_corpus(api_db)
-    policy_evidence = [_policy_evidence(ids["old"], chunk_id=3)]
+    await _seed_corpus(api_db)
     service = QAService(
         deepseek=ScriptedDeepSeek(_g3_planner_responses()),
         embedding=None,
         reranker=None,
-        retriever_factory=_retriever_factory(policy_evidence, [], []),
+        retriever_factory=_retriever_factory([], [], []),
     )
     async with _api_client(
         api_db,
@@ -1471,7 +1471,7 @@ async def test_guest_qa_forces_g3_without_persistence(
         qa_service=service,
         authenticate=False,
     ) as client:
-        response = await client.post(
+        ask_response = await client.post(
             "/api/v1/qa/ask",
             json={
                 "question": "勤工助学 2020 版还能用吗？",
@@ -1480,36 +1480,15 @@ async def test_guest_qa_forces_g3_without_persistence(
                 "student_type": "本科生",
             },
         )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["mode"] == "G3"
-    assert body["session_id"] is None
-    assert body["record_id"] is None
-    assert body["trace"]["requested_mode"] == "G3"
-    assert body["trace"]["execution_mode"] == "G3"
-    assert body["trace"]["ablation"]["name"] is None
-
-    stream_service = QAService(
-        deepseek=ScriptedDeepSeek(_g3_planner_responses()),
-        embedding=None,
-        reranker=None,
-        retriever_factory=_retriever_factory(policy_evidence, [], []),
-    )
-    async with _api_client(
-        api_db,
-        {},
-        qa_service=stream_service,
-        authenticate=False,
-    ) as client:
         stream_response = await client.post(
             "/api/v1/qa/stream",
             json={"question": "勤工助学 2020 版还能用吗？", "mode": "G0"},
         )
-    assert stream_response.status_code == 200
-    done = _parse_sse(stream_response.text)[-1][1]
-    assert done["mode"] == "G3"
-    assert done["session_id"] is None
-    assert done["qa_record_id"] is None
+
+    assert ask_response.status_code == 401
+    assert ask_response.json()["code"] == "NOT_AUTHENTICATED"
+    assert stream_response.status_code == 401
+    assert stream_response.json()["code"] == "NOT_AUTHENTICATED"
 
     async with api_db() as session:
         assert int(await session.scalar(select(func.count(QaRecord.id))) or 0) == 2
@@ -1944,15 +1923,22 @@ async def test_stream_invalid_session_returns_unified_error(
     assert response.json()["code"] == "SESSION_NOT_FOUND"
 
 
-def test_openapi_contains_all_34_operations() -> None:
+def test_openapi_contains_all_41_operations() -> None:
     spec = create_app().openapi()
     operations = {
         (method.upper(), path)
         for path, methods in spec["paths"].items()
         for method in methods
     }
-    assert len(operations) == 34
+    assert len(operations) == 41
     expected = {
+        ("PATCH", "/api/v1/auth/me"),
+        ("POST", "/api/v1/auth/change-password"),
+        ("GET", "/api/v1/health/public-stats"),
+        ("GET", "/api/v1/admin/users"),
+        ("PATCH", "/api/v1/admin/users/{user_id}"),
+        ("POST", "/api/v1/admin/users/{user_id}/reset-password"),
+        ("POST", "/api/v1/admin/notices/auth-session"),
         ("POST", "/api/v1/qa/ask"),
         ("POST", "/api/v1/qa/stream"),
         ("GET", "/api/v1/qa/sessions"),

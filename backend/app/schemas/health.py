@@ -27,3 +27,10 @@ class HealthResponse(BaseModel):
     database: ComponentHealth
     pgvector: ComponentHealth
     bm25: Bm25Health
+
+
+class PublicStatsResponse(BaseModel):
+    effective_policies: int
+    total_policy_chunks: int
+    total_notices: int
+    total_processes: int

@@ -24,19 +24,27 @@ from app.api.v1.notices import build_process_checklist_items
 from app.core.config import PROJECT_ROOT, settings
 from app.core.database import get_db
 from app.core.errors import AppError
+from app.core.security import hash_password
 from app.models.feedback import Feedback
 from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
-from app.models.qa import QaRecord
+from app.models.qa import QaRecord, QaSession
 from app.models.user import User
 from app.schemas.admin import (
     AdminFeedbackItem,
     AdminFeedbackListResponse,
     AdminFeedbackResponse,
     AdminFeedbackUpdate,
+    AdminPasswordResetRequest,
+    AdminPasswordResetResponse,
+    AdminUserItem,
+    AdminUserListResponse,
+    AdminUserResponse,
+    AdminUserUpdateRequest,
     HealthReportResponse,
     IndexRebuildRequest,
     IndexRebuildResponse,
+    NoticeAuthSessionRequest,
     NoticeImageParseResponse,
     NoticeRefreshRequest,
     NoticeRefreshResponse,
@@ -81,6 +89,12 @@ from app.services.ingestion.notice_sync import (
 from app.services.ingestion.process_defaults import (
     CHECKLIST_KEYS,
     normalize_checklist_fields,
+)
+from app.services.ingestion.zufe_auth import (
+    ZufeAuthError,
+    parse_auth_session_input,
+    resolve_auth_state_path,
+    verify_zufe_cookies,
 )
 from app.services.llm import LLMClients
 from app.services.llm.client import LLMError
@@ -137,6 +151,52 @@ def _notice_item(notice: NoticeSnapshot) -> NoticeListItem:
         content=notice.content,
         attachment_links=list(notice.attachment_links or []),
         is_expired=notice.is_expired,
+    )
+
+
+def _admin_user_item(
+    user: User,
+    *,
+    session_count: int = 0,
+    qa_count: int = 0,
+) -> AdminUserItem:
+    return AdminUserItem(
+        id=user.id,
+        username=user.username,
+        role=user.role,
+        grade=user.grade,
+        student_type=user.student_type,
+        is_active=user.is_active,
+        created_at=user.created_at,
+        session_count=int(session_count),
+        qa_count=int(qa_count),
+    )
+
+
+async def _user_activity_counts(
+    db: AsyncSession,
+    user_ids: list[int],
+) -> tuple[dict[int, int], dict[int, int]]:
+    if not user_ids:
+        return {}, {}
+    session_rows = (
+        await db.execute(
+            select(QaSession.user_id, func.count(QaSession.id))
+            .where(QaSession.user_id.in_(user_ids))
+            .group_by(QaSession.user_id)
+        )
+    ).all()
+    qa_rows = (
+        await db.execute(
+            select(QaSession.user_id, func.count(QaRecord.id))
+            .join(QaRecord, QaRecord.session_id == QaSession.id)
+            .where(QaSession.user_id.in_(user_ids))
+            .group_by(QaSession.user_id)
+        )
+    ).all()
+    return (
+        {int(user_id): int(count) for user_id, count in session_rows},
+        {int(user_id): int(count) for user_id, count in qa_rows},
     )
 
 
@@ -641,6 +701,55 @@ def _sync_status_response(
     )
 
 
+@router.post(
+    "/notices/auth-session",
+    response_model=NoticeSyncStatusResponse,
+    summary="上传并校验教务处登录会话",
+)
+async def update_notice_auth_session(
+    payload: NoticeAuthSessionRequest,
+    service: NoticeSyncService = Depends(get_notice_sync_service),
+    _: User = Depends(require_admin),
+) -> NoticeSyncStatusResponse:
+    try:
+        storage_state = parse_auth_session_input(
+            cookie_header=payload.cookie_header,
+            storage_state=payload.storage_state,
+        )
+        await verify_zufe_cookies(storage_state["cookies"])
+    except ZufeAuthError as exc:
+        # 探活失败时保持原会话文件不变，避免把可用会话覆盖成无效内容。
+        raise AppError(
+            422,
+            "INVALID_AUTH_SESSION",
+            f"登录会话校验失败：{exc}",
+        ) from exc
+
+    target = resolve_auth_state_path()
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f"{target.name}.tmp")
+        temporary.write_text(
+            json.dumps(storage_state, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(target)
+    except OSError as exc:
+        logger.exception("保存教务处登录会话失败")
+        raise AppError(
+            500,
+            "AUTH_SESSION_SAVE_FAILED",
+            "登录会话保存失败，请稍后重试",
+        ) from exc
+
+    state = service.mark_auth_session_refreshed()
+    return _sync_status_response(
+        service,
+        state,
+        message="登录会话已手动更新",
+    )
+
+
 @router.patch(
     "/notices/{notice_id}",
     response_model=NoticeUpdateResponse,
@@ -832,6 +941,142 @@ async def update_feedback(
 
 
 @router.get(
+    "/users",
+    response_model=AdminUserListResponse,
+    summary="分页查看用户",
+)
+async def list_users(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    q: str | None = Query(default=None, max_length=50),
+    role: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminUserListResponse:
+    conditions = []
+    keyword = (q or "").strip()
+    if keyword:
+        conditions.append(User.username.ilike(f"%{keyword}%"))
+    if role is not None:
+        if role not in {"student", "admin"}:
+            raise AppError(422, "INVALID_USER_ROLE", "用户角色筛选不合法")
+        conditions.append(User.role == role)
+
+    count_statement = select(func.count(User.id))
+    if conditions:
+        count_statement = count_statement.where(*conditions)
+    total = int(await db.scalar(count_statement) or 0)
+
+    statement = select(User)
+    if conditions:
+        statement = statement.where(*conditions)
+    users = list(
+        await db.scalars(
+            statement.order_by(User.created_at.desc(), User.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    session_counts, qa_counts = await _user_activity_counts(
+        db,
+        [user.id for user in users],
+    )
+    return AdminUserListResponse(
+        items=[
+            _admin_user_item(
+                user,
+                session_count=session_counts.get(user.id, 0),
+                qa_count=qa_counts.get(user.id, 0),
+            )
+            for user in users
+        ],
+        page=page,
+        page_size=page_size,
+        total=total,
+        pages=math.ceil(total / page_size) if total else 0,
+    )
+
+
+@router.patch(
+    "/users/{user_id}",
+    response_model=AdminUserResponse,
+    summary="编辑用户资料与启用状态",
+)
+async def update_user(
+    user_id: int,
+    payload: AdminUserUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+) -> AdminUserResponse:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise AppError(404, "USER_NOT_FOUND", "用户不存在")
+
+    fields = payload.model_fields_set
+    if user.id == current_admin.id:
+        if "role" in fields and payload.role != user.role:
+            raise AppError(
+                400,
+                "CANNOT_MODIFY_SELF_ROLE",
+                "不能修改自己的管理员角色",
+            )
+        if "is_active" in fields and payload.is_active is False:
+            raise AppError(400, "CANNOT_DISABLE_SELF", "不能停用自己的账号")
+
+    demoting = "role" in fields and payload.role != "admin"
+    disabling = "is_active" in fields and payload.is_active is False
+    if user.role == "admin" and user.is_active and (demoting or disabling):
+        active_admins = int(
+            await db.scalar(
+                select(func.count(User.id)).where(
+                    User.role == "admin",
+                    User.is_active.is_(True),
+                )
+            )
+            or 0
+        )
+        if active_admins <= 1:
+            raise AppError(
+                400,
+                "LAST_ADMIN_REQUIRED",
+                "系统必须保留至少一个启用状态的管理员",
+            )
+
+    for field_name in fields:
+        setattr(user, field_name, getattr(payload, field_name))
+    await db.commit()
+    await db.refresh(user)
+    session_counts, qa_counts = await _user_activity_counts(db, [user.id])
+    return AdminUserResponse(
+        user=_admin_user_item(
+            user,
+            session_count=session_counts.get(user.id, 0),
+            qa_count=qa_counts.get(user.id, 0),
+        ),
+        message="用户信息已更新",
+    )
+
+
+@router.post(
+    "/users/{user_id}/reset-password",
+    response_model=AdminPasswordResetResponse,
+    summary="管理员重置用户密码",
+)
+async def reset_user_password(
+    user_id: int,
+    payload: AdminPasswordResetRequest,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminPasswordResetResponse:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise AppError(404, "USER_NOT_FOUND", "用户不存在")
+    user.password_hash = hash_password(payload.new_password)
+    await db.commit()
+    return AdminPasswordResetResponse(user_id=user.id, message="密码已重置")
+
+
+@router.get(
     "/health-report",
     response_model=HealthReportResponse,
     summary="知识库健康检查报告",
@@ -854,6 +1099,8 @@ async def health_report(
         NoticeSnapshot.embedding.is_(None),
     )
     pending_feedbacks = await _count(db, Feedback, Feedback.admin_status == "pending")
+    total_users = await _count(db, User)
+    active_users = await _count(db, User, User.is_active.is_(True))
     total_chunks = await _count(db, PolicyChunk)
     total_notices = await _count(db, NoticeSnapshot)
     bm25 = bm25_index.health()
@@ -870,6 +1117,8 @@ async def health_report(
         missing_policy_embeddings=missing_policy_embeddings,
         missing_notice_embeddings=missing_notice_embeddings,
         pending_feedbacks=pending_feedbacks,
+        total_users=total_users,
+        active_users=active_users,
         total_policy_chunks=total_chunks,
         total_notices=total_notices,
         bm25=bm25,

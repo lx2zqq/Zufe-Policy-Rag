@@ -11,6 +11,7 @@ from app.models.user import User
 from app.services.admin.notice_refresh import NoticeRefreshService
 from app.services.ingestion.notice_sync import NoticeSyncService
 from app.services.llm import LLMClients
+from app.services.qa.rate_limit import QaRateLimiter
 from app.services.qa.service import QAService
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -38,6 +39,12 @@ async def _resolve_user_from_credentials(
             code="USER_NOT_FOUND",
             message="登录用户不存在，请重新登录",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.is_active:
+        raise AppError(
+            status_code=403,
+            code="ACCOUNT_DISABLED",
+            message="该账号已被停用，请联系管理员",
         )
     return user
 
@@ -96,6 +103,16 @@ def get_qa_service(request: Request) -> QAService:
             message="问答服务尚未初始化，请稍后重试",
         )
     return service
+
+
+def get_qa_rate_limiter(request: Request) -> QaRateLimiter:
+    """每个应用实例持有独立的进程内限流器，测试之间互不影响。"""
+
+    limiter = getattr(request.app.state, "qa_rate_limiter", None)
+    if limiter is None:
+        limiter = QaRateLimiter()
+        request.app.state.qa_rate_limiter = limiter
+    return limiter
 
 
 def get_llm_clients(request: Request) -> LLMClients:

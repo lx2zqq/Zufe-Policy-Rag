@@ -4,13 +4,20 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Response, status
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
 from app.core.config import settings
 from app.core.database import get_db
-from app.schemas.health import Bm25Health, ComponentHealth, HealthResponse
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyChunk, PolicyDocument
+from app.schemas.health import (
+    Bm25Health,
+    ComponentHealth,
+    HealthResponse,
+    PublicStatsResponse,
+)
 from app.services.retrieval.bm25_index import bm25_index
 
 DATABASE_ERROR_MESSAGE = "PostgreSQL 连接失败，请检查数据库服务"
@@ -81,3 +88,28 @@ async def health_check(
         pgvector=pgvector,
         bm25=bm25,
     )
+
+
+@router.get(
+    "/health/public-stats",
+    response_model=PublicStatsResponse,
+    summary="公开内容统计（无需登录）",
+)
+async def public_stats(db: AsyncSession = Depends(get_db)) -> PublicStatsResponse:
+    return PublicStatsResponse(
+        effective_policies=await _count(
+            db,
+            PolicyDocument,
+            PolicyDocument.status == "effective",
+        ),
+        total_policy_chunks=await _count(db, PolicyChunk),
+        total_notices=await _count(db, NoticeSnapshot),
+        total_processes=await _count(db, ProcessChecklist),
+    )
+
+
+async def _count(db: AsyncSession, model: type, *conditions: object) -> int:
+    statement = select(func.count(model.id))
+    if conditions:
+        statement = statement.where(*conditions)
+    return int(await db.scalar(statement) or 0)

@@ -289,6 +289,18 @@ class NoticeSyncService:
             return NoticeSyncState()
         return NoticeSyncState.from_payload(payload)
 
+    def mark_auth_session_refreshed(
+        self,
+        message: str = "登录会话已手动更新",
+    ) -> NoticeSyncState:
+        """人工更新会话成功后同步清理状态文件中的过期提醒。"""
+
+        state = self.read_state()
+        state.auth_expired = False
+        state.auth_message = message
+        self._write_state(state)
+        return state
+
     def _write_state(self, state: NoticeSyncState) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.state_path.with_name(f"{self.state_path.name}.tmp")

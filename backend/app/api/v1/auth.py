@@ -10,7 +10,15 @@ from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.user import User
-from app.schemas.auth import AuthResponse, LoginRequest, RegisterRequest, UserPublic
+from app.schemas.auth import (
+    AuthResponse,
+    ChangePasswordRequest,
+    LoginRequest,
+    PasswordChangeResponse,
+    ProfileUpdateRequest,
+    RegisterRequest,
+    UserPublic,
+)
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 
@@ -76,9 +84,57 @@ async def login(
             message="用户名或密码错误",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise AppError(
+            status_code=403,
+            code="ACCOUNT_DISABLED",
+            message="该账号已被停用，请联系管理员",
+        )
     return _build_auth_response(user)
 
 
 @router.get("/me", response_model=UserPublic, summary="获取当前登录用户")
 async def read_current_user(current_user: User = Depends(get_current_user)) -> User:
     return current_user
+
+
+@router.patch("/me", response_model=UserPublic, summary="更新当前用户资料")
+async def update_current_user(
+    payload: ProfileUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    if "grade" in payload.model_fields_set:
+        current_user.grade = payload.grade
+    if "student_type" in payload.model_fields_set:
+        current_user.student_type = payload.student_type
+    await db.commit()
+    await db.refresh(current_user)
+    return current_user
+
+
+@router.post(
+    "/change-password",
+    response_model=PasswordChangeResponse,
+    summary="修改当前用户密码",
+)
+async def change_password(
+    payload: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PasswordChangeResponse:
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise AppError(
+            status_code=400,
+            code="INVALID_CURRENT_PASSWORD",
+            message="当前密码不正确",
+        )
+    if verify_password(payload.new_password, current_user.password_hash):
+        raise AppError(
+            status_code=422,
+            code="PASSWORD_UNCHANGED",
+            message="新密码不能与当前密码相同",
+        )
+    current_user.password_hash = hash_password(payload.new_password)
+    await db.commit()
+    return PasswordChangeResponse(message="密码修改成功")

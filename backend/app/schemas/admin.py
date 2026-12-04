@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.security import MAX_PASSWORD_BYTES
+from app.schemas.auth import UserPublic
 from app.schemas.feedback import AdminStatus, IssueTag, Rating
 from app.schemas.notices import AttachmentLink, NoticeListItem
 from app.schemas.policies import (
@@ -230,6 +232,34 @@ class NoticeSyncStatusResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class NoticeAuthSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cookie_header: str | None = Field(default=None, max_length=20000)
+    storage_state: dict[str, Any] | str | None = None
+
+    @field_validator("cookie_header", mode="before")
+    @classmethod
+    def blank_cookie_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("storage_state")
+    @classmethod
+    def limit_storage_state(cls, value: dict[str, Any] | str | None) -> Any:
+        if isinstance(value, str) and len(value) > 1_000_000:
+            raise ValueError("storage_state 内容过大")
+        return value
+
+    @model_validator(mode="after")
+    def require_single_source(self) -> NoticeAuthSessionRequest:
+        if (self.cookie_header is None) == (self.storage_state is None):
+            raise ValueError("必须且只能提供 cookie_header 或 storage_state")
+        return self
+
+
 class NoticeUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -331,6 +361,68 @@ class AdminFeedbackResponse(BaseModel):
     message: str
 
 
+class AdminUserItem(UserPublic):
+    session_count: int = 0
+    qa_count: int = 0
+
+
+class AdminUserListResponse(BaseModel):
+    items: list[AdminUserItem]
+    page: int
+    page_size: int
+    total: int
+    pages: int
+
+
+class AdminUserUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    role: Literal["student", "admin"] | None = None
+    grade: str | None = Field(default=None, pattern=r"^\d{4}$")
+    student_type: str | None = Field(default=None, min_length=1, max_length=20)
+    is_active: bool | None = None
+
+    @field_validator("grade", mode="before")
+    @classmethod
+    def blank_grade_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @model_validator(mode="after")
+    def require_change(self) -> AdminUserUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("至少提供一个待修改字段")
+        for field_name in ("role", "student_type", "is_active"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} 不能置空")
+        return self
+
+
+class AdminUserResponse(BaseModel):
+    user: AdminUserItem
+    message: str
+
+
+class AdminPasswordResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            raise ValueError("密码 UTF-8 编码后不得超过 72 字节")
+        return value
+
+
+class AdminPasswordResetResponse(BaseModel):
+    user_id: int
+    message: str
+
+
 class HealthReportResponse(BaseModel):
     generated_at: datetime
     pending_review_documents: int
@@ -339,6 +431,8 @@ class HealthReportResponse(BaseModel):
     missing_policy_embeddings: int
     missing_notice_embeddings: int
     pending_feedbacks: int
+    total_users: int
+    active_users: int
     total_policy_chunks: int
     total_notices: int
     bm25: dict[str, Any]
