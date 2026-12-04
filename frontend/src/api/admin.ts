@@ -9,7 +9,13 @@ import type {
   PolicyStatus,
   RelationType,
 } from './policies'
-import type { Bm25Health, PageQuery, PaginatedResponse } from './types'
+import type {
+  Bm25Health,
+  PageQuery,
+  PaginatedResponse,
+  User,
+  UserRole,
+} from './types'
 
 export interface PolicyUploadMetadata {
   title?: string | null
@@ -240,6 +246,40 @@ export interface ProcessChecklistCreatePayload {
 
 export type ProcessChecklistUpdatePayload = Partial<ProcessChecklistCreatePayload>
 
+export interface AdminUserItem extends User {
+  session_count: number
+  qa_count: number
+}
+
+export interface AdminUserListQuery extends PageQuery {
+  q?: string
+  role?: UserRole
+}
+
+export type AdminUserListResponse = PaginatedResponse<AdminUserItem>
+
+export interface AdminUserUpdate {
+  role?: UserRole
+  grade?: string | null
+  student_type?: string
+  is_active?: boolean
+}
+
+export interface AdminUserResponse {
+  user: AdminUserItem
+  message: string
+}
+
+export interface AdminPasswordResetResponse {
+  user_id: number
+  message: string
+}
+
+export interface ZufeAuthSessionPayload {
+  cookie_header?: string
+  storage_state?: Record<string, unknown> | string
+}
+
 export interface HealthReportResponse {
   generated_at: string
   pending_review_documents: number
@@ -248,6 +288,8 @@ export interface HealthReportResponse {
   missing_policy_embeddings: number
   missing_notice_embeddings: number
   pending_feedbacks: number
+  total_users: number
+  active_users: number
   total_policy_chunks: number
   total_notices: number
   bm25: Bm25Health
@@ -382,6 +424,45 @@ export async function updateAdminFeedback(
   const { data } = await http.patch<AdminFeedbackResponse>(
     `/admin/feedbacks/${feedbackId}`,
     payload,
+  )
+  return data
+}
+
+export async function fetchAdminUsers(
+  query: AdminUserListQuery = {},
+): Promise<AdminUserListResponse> {
+  const { data } = await http.get<AdminUserListResponse>('/admin/users', {
+    params: query,
+  })
+  return data
+}
+
+export async function updateAdminUser(
+  userId: number,
+  payload: AdminUserUpdate,
+): Promise<AdminUserResponse> {
+  const { data } = await http.patch<AdminUserResponse>(`/admin/users/${userId}`, payload)
+  return data
+}
+
+export async function resetAdminUserPassword(
+  userId: number,
+  newPassword: string,
+): Promise<AdminPasswordResetResponse> {
+  const { data } = await http.post<AdminPasswordResetResponse>(
+    `/admin/users/${userId}/reset-password`,
+    { new_password: newPassword },
+  )
+  return data
+}
+
+export async function updateZufeAuthSession(
+  payload: ZufeAuthSessionPayload,
+): Promise<NoticeSyncStatusResponse> {
+  const { data } = await http.post<NoticeSyncStatusResponse>(
+    '/admin/notices/auth-session',
+    payload,
+    { timeout: 60_000 },
   )
   return data
 }

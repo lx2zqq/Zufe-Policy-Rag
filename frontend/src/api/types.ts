@@ -6,6 +6,7 @@ export interface User {
   role: UserRole
   grade: string | null
   student_type: string
+  is_active: boolean
   created_at: string
 }
 

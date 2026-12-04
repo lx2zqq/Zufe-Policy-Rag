@@ -7,6 +7,7 @@ import type {
   NoticeSyncStatusResponse,
   NoticeSyncTrigger,
 } from '@/api/admin'
+import ZufeSessionDialog from '@/components/admin/ZufeSessionDialog.vue'
 import { formatDate, formatDateTime } from '@/utils/display'
 
 const props = defineProps<{
@@ -22,13 +23,37 @@ const emit = defineEmits<{
   refresh: []
   rebuild: []
   'sync-notices': [mode: NoticeSyncMode]
+  'sync-status-refresh': []
 }>()
 
-const syncMode = ref<NoticeSyncMode>('incremental')
+const sessionDialogVisible = ref(false)
 
-const syncModeLabel = computed(() =>
-  syncMode.value === 'incremental' ? '最近 2 天增量' : '本学期全量',
-)
+const missingVectors = computed(() => {
+  const report = props.report
+  if (!report) {
+    return 0
+  }
+  return report.missing_policy_embeddings + report.missing_notice_embeddings
+})
+
+const needsRebuild = computed(() => {
+  const report = props.report
+  return Boolean(report && (missingVectors.value > 0 || !report.bm25_synced))
+})
+
+function handleSyncCommand(command: string | number | object): void {
+  if (command === 'full_semester') {
+    emit('sync-notices', 'full_semester')
+    return
+  }
+  if (command === 'auth_session') {
+    sessionDialogVisible.value = true
+  }
+}
+
+function handleSessionUpdated(): void {
+  emit('sync-status-refresh')
+}
 
 const TRIGGER_LABELS: Record<NoticeSyncTrigger, string> = {
   scheduled: '定时',
@@ -117,8 +142,6 @@ const metrics = computed<KpiItem[]>(() => {
   if (!report) {
     return []
   }
-  const missingVectors =
-    report.missing_policy_embeddings + report.missing_notice_embeddings
   return [
     {
       key: 'pending',
@@ -140,8 +163,8 @@ const metrics = computed<KpiItem[]>(() => {
     {
       key: 'vectors',
       label: '缺失向量',
-      value: missingVectors,
-      warn: missingVectors > 0,
+      value: missingVectors.value,
+      warn: missingVectors.value > 0,
     },
     {
       key: 'feedback',
@@ -167,6 +190,12 @@ const metrics = computed<KpiItem[]>(() => {
       label: '通知',
       value: report.total_notices,
     },
+    {
+      key: 'users',
+      label: '注册用户',
+      value: report.total_users,
+      title: `共 ${report.total_users} 名，其中启用 ${report.active_users} 名`,
+    },
   ]
 })
 </script>
@@ -185,47 +214,44 @@ const metrics = computed<KpiItem[]>(() => {
       </div>
 
       <div class="kpi-actions">
-        <button
-          type="button"
-          class="ghost-button"
-          :disabled="loading || Boolean(busy)"
-          @click="emit('refresh')"
+        <el-tooltip
+          content="仅重新拉取当前统计与同步状态，不修改数据"
+          placement="top"
+          :show-after="120"
         >
-          重新检测
-        </button>
-        <button
-          type="button"
-          class="action-button"
-          :disabled="Boolean(busy)"
-          @click="emit('rebuild')"
+          <span class="action-wrap">
+            <button
+              type="button"
+              class="ghost-button"
+              :disabled="loading || Boolean(busy)"
+              @click="emit('refresh')"
+            >
+              刷新状态
+            </button>
+          </span>
+        </el-tooltip>
+        <el-tooltip
+          content="补全缺失的语义向量并重建全文检索索引，日常上传与同步已自动维护"
+          placement="top"
+          :show-after="120"
         >
-          {{ busy === 'rebuild' ? '重建中…' : '重建索引' }}
-        </button>
-        <div class="refresh-group">
-          <el-select
-            v-model="syncMode"
-            class="refresh-mode-select"
-            aria-label="同步模式"
-            :disabled="Boolean(busy)"
-          >
-            <el-option label="增量" value="incremental" />
-            <el-option label="本学期" value="full_semester" />
-          </el-select>
-          <button
-            type="button"
-            class="action-button is-primary"
-            :disabled="Boolean(busy)"
-            :title="`立即同步通知：${syncModeLabel}`"
-            @click="emit('sync-notices', syncMode)"
-          >
-            {{ busy === 'sync' ? '同步中…' : '立即同步通知' }}
-          </button>
-        </div>
+          <span class="action-wrap">
+            <button
+              type="button"
+              class="action-button"
+              :class="{ 'is-attention': needsRebuild }"
+              :disabled="Boolean(busy)"
+              @click="emit('rebuild')"
+            >
+              {{ busy === 'rebuild' ? '重建中…' : '重建索引' }}
+            </button>
+          </span>
+        </el-tooltip>
       </div>
     </header>
 
     <div v-if="loading && !report" class="kpi-grid" aria-hidden="true">
-      <div v-for="index in 8" :key="index" class="kpi-card is-skeleton">
+      <div v-for="index in 9" :key="index" class="kpi-card is-skeleton">
         <span class="skeleton-line short"></span>
         <span class="skeleton-line"></span>
       </div>
@@ -250,44 +276,78 @@ const metrics = computed<KpiItem[]>(() => {
       class="sync-strip"
       :class="{ 'is-warning': syncStatus.auth_expired || Boolean(syncStatus.last_error) }"
     >
-      <div class="sync-row">
-        <span class="sync-item sync-schedule">
-          <span>今日定时 {{ scheduleHourLabel }}</span>
-          <strong
-            class="sync-badge"
-            :class="`is-${todaySchedule.tone}`"
-            :title="todaySchedule.title"
+      <div class="sync-strip-head">
+        <div class="sync-row">
+          <span class="sync-item sync-schedule">
+            <span>今日定时 {{ scheduleHourLabel }}</span>
+            <strong
+              class="sync-badge"
+              :class="`is-${todaySchedule.tone}`"
+              :title="todaySchedule.title"
+            >
+              {{ todaySchedule.label }}
+            </strong>
+          </span>
+          <span class="sync-item">
+            <span>上次同步</span>
+            <strong>
+              {{ formatDateTime(syncStatus.last_sync_at) }}
+              <em v-if="syncStatus.last_trigger">· {{ triggerLabel(syncStatus.last_trigger) }}</em>
+            </strong>
+          </span>
+          <span class="sync-item">
+            <span>下次定时</span>
+            <strong>{{ formatDateTime(syncStatus.next_scheduled_at) }}</strong>
+          </span>
+          <span class="sync-item">
+            <span>成功日期</span>
+            <strong>{{ formatDate(syncStatus.last_success_date) }}</strong>
+          </span>
+          <span class="sync-item">
+            <span>新增 / 更新</span>
+            <strong>{{ syncStatus.added_count }} / {{ syncStatus.updated_count }}</strong>
+          </span>
+          <span class="sync-item">
+            <span>同步模式</span>
+            <strong>{{ modeLabel(syncStatus.last_mode) }}</strong>
+          </span>
+        </div>
+
+        <div class="sync-actions">
+          <el-dropdown
+            split-button
+            size="small"
+            type="primary"
+            trigger="click"
+            placement="bottom-end"
+            :disabled="Boolean(busy)"
+            @click="emit('sync-notices', 'incremental')"
+            @command="handleSyncCommand"
           >
-            {{ todaySchedule.label }}
-          </strong>
-        </span>
-        <span class="sync-item">
-          <span>上次同步</span>
-          <strong>
-            {{ formatDateTime(syncStatus.last_sync_at) }}
-            <em v-if="syncStatus.last_trigger">· {{ triggerLabel(syncStatus.last_trigger) }}</em>
-          </strong>
-        </span>
-        <span class="sync-item">
-          <span>下次定时</span>
-          <strong>{{ formatDateTime(syncStatus.next_scheduled_at) }}</strong>
-        </span>
-        <span class="sync-item">
-          <span>成功日期</span>
-          <strong>{{ formatDate(syncStatus.last_success_date) }}</strong>
-        </span>
-        <span class="sync-item">
-          <span>新增 / 更新</span>
-          <strong>{{ syncStatus.added_count }} / {{ syncStatus.updated_count }}</strong>
-        </span>
-        <span class="sync-item">
-          <span>同步模式</span>
-          <strong>{{ modeLabel(syncStatus.last_mode) }}</strong>
-        </span>
+            {{ busy === 'sync' ? '同步中…' : '同步最新通知' }}
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="full_semester">
+                  本学期全量同步（耗时较长）
+                </el-dropdown-item>
+                <el-dropdown-item command="auth_session" divided>
+                  更新教务处会话
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
       </div>
+
       <p v-if="syncStatus.auth_expired" class="sync-alert">
-        教务处「校内通知」登录会话已过期或缺失，请运行
-        <code>python -m app.cli login-zufe</code> 重新登录；公开栏目同步不受影响。
+        <span>教务处「校内通知」登录会话已过期或缺失，公开栏目同步不受影响。</span>
+        <button
+          type="button"
+          class="sync-alert-button"
+          @click="sessionDialogVisible = true"
+        >
+          更新登录会话
+        </button>
       </p>
       <p v-else-if="syncStatus.auth_message" class="sync-hint">{{ syncStatus.auth_message }}</p>
       <p v-if="syncStatus.last_error" class="sync-error">
@@ -338,6 +398,11 @@ const metrics = computed<KpiItem[]>(() => {
       <span>{{ report.bm25.detail }}</span>
     </footer>
   </section>
+
+  <ZufeSessionDialog
+    v-model="sessionDialogVisible"
+    @updated="handleSessionUpdated"
+  />
 </template>
 
 <style scoped>
@@ -411,6 +476,10 @@ const metrics = computed<KpiItem[]>(() => {
   align-items: center;
 }
 
+.action-wrap {
+  display: inline-flex;
+}
+
 .ghost-button,
 .action-button {
   height: 32px;
@@ -458,26 +527,22 @@ const metrics = computed<KpiItem[]>(() => {
   border-color: transparent;
 }
 
-.refresh-group {
-  display: flex;
-  gap: 4px;
-  align-items: center;
+.action-button.is-attention {
+  color: #8a4b0f;
+  background: linear-gradient(180deg, #fffaf1, var(--amber-faint));
+  border-color: rgba(180, 83, 9, 0.24);
+  box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.06);
 }
 
-.refresh-mode-select {
-  width: 88px;
-}
-
-.refresh-group :deep(.el-select__wrapper) {
-  min-height: 32px;
-  height: 32px;
-  border-radius: 9px;
-  font-size: 13px;
+.action-button.is-attention:hover:not(:disabled) {
+  color: #6f3c0b;
+  background: #fcedd4;
+  border-color: rgba(180, 83, 9, 0.34);
 }
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -587,11 +652,31 @@ const metrics = computed<KpiItem[]>(() => {
   border-color: rgba(180, 83, 9, 0.16);
 }
 
+.sync-strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
 .sync-row {
   display: flex;
+  flex: 1 1 520px;
   flex-wrap: wrap;
   gap: 8px 28px;
   align-items: center;
+}
+
+.sync-actions {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.sync-actions :deep(.el-button) {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
 }
 
 .sync-item {
@@ -758,6 +843,11 @@ const metrics = computed<KpiItem[]>(() => {
 }
 
 .sync-alert {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  justify-content: space-between;
   padding: 8px 10px;
   color: #8a4b0f;
   background: var(--amber-faint);
@@ -765,14 +855,25 @@ const metrics = computed<KpiItem[]>(() => {
   border-radius: 8px;
 }
 
-.sync-alert code {
-  padding: 1px 5px;
+.sync-alert-button {
+  padding: 3px 10px;
   color: #6f3c0b;
-  background: rgba(255, 255, 255, 0.62);
-  border: 1px solid rgba(180, 83, 9, 0.14);
-  border-radius: 5px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  background: rgba(255, 255, 255, 0.66);
+  border: 1px solid rgba(180, 83, 9, 0.2);
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.sync-alert-button:hover {
+  color: #fff;
+  background: var(--amber);
+  border-color: var(--amber);
 }
 
 .sync-hint {

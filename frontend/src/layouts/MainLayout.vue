@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
 import BrandMark from '@/components/BrandMark.vue'
+import ProfileDialog from '@/components/ProfileDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 
@@ -17,6 +18,7 @@ const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 const chat = useChatStore()
+const profileVisible = ref(false)
 
 const navItems: NavItem[] = [
   { path: '/chat', title: '问答' },
@@ -39,6 +41,10 @@ const userMeta = computed(() => {
   }
   return parts.join(' · ')
 })
+
+function openProfile(): void {
+  profileVisible.value = true
+}
 
 function handleLogout(): void {
   chat.reset()
@@ -99,15 +105,16 @@ function goLogin(): void {
             {{ userInitial }}
           </button>
           <template #dropdown>
-            <div class="user-menu">
-              <div class="user-summary">
+            <el-dropdown-menu class="user-menu">
+              <li class="user-summary">
                 <strong>{{ auth.user?.username ?? '未登录' }}</strong>
                 <span>{{ userMeta }}</span>
-              </div>
-              <button type="button" class="logout-button" @click="handleLogout">
+              </li>
+              <el-dropdown-item @click="openProfile">个人设置</el-dropdown-item>
+              <el-dropdown-item divided class="logout-item" @click="handleLogout">
                 退出登录
-              </button>
-            </div>
+              </el-dropdown-item>
+            </el-dropdown-menu>
           </template>
         </el-dropdown>
       </div>
@@ -120,6 +127,8 @@ function goLogin(): void {
         </KeepAlive>
       </RouterView>
     </main>
+
+    <ProfileDialog v-model="profileVisible" />
   </div>
 </template>
 
@@ -343,12 +352,14 @@ function goLogin(): void {
   box-shadow: var(--shadow-pop) !important;
 }
 
-.user-menu {
+.user-dropdown .user-menu {
   min-width: 196px;
   padding: 6px;
+  margin: 0;
   overflow: hidden;
   background: var(--surface);
   border-radius: 14px;
+  list-style: none;
 }
 
 .user-summary {
@@ -373,22 +384,22 @@ function goLogin(): void {
   font-size: 12px;
 }
 
-.logout-button {
-  width: 100%;
+.user-menu .el-dropdown-menu__item {
   padding: 8px 12px;
   color: var(--ink-soft);
-  text-align: left;
-  background: transparent;
-  border: 0;
   border-radius: 8px;
   font-size: 13px;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
+  line-height: 1.5;
 }
 
-.logout-button:hover {
+.user-menu .el-dropdown-menu__item:not(.is-disabled):hover,
+.user-menu .el-dropdown-menu__item:not(.is-disabled):focus {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+}
+
+.user-menu .logout-item:not(.is-disabled):hover,
+.user-menu .logout-item:not(.is-disabled):focus {
   color: var(--cinnabar);
   background: var(--cinnabar-faint);
 }

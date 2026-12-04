@@ -19,12 +19,19 @@ import HealthDashboard from '@/components/admin/HealthDashboard.vue'
 import NoticeAdmin from '@/components/admin/NoticeAdmin.vue'
 import ProcessAdmin from '@/components/admin/ProcessAdmin.vue'
 import RelationAdmin from '@/components/admin/RelationAdmin.vue'
+import UserAdmin from '@/components/admin/UserAdmin.vue'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage } from '@/utils/display'
 
 defineOptions({ name: 'AdminView' })
 
-type TabKey = 'documents' | 'relations' | 'notices' | 'feedbacks' | 'processes'
+type TabKey =
+  | 'documents'
+  | 'relations'
+  | 'notices'
+  | 'feedbacks'
+  | 'processes'
+  | 'users'
 
 interface TabItem {
   key: TabKey
@@ -37,6 +44,7 @@ const tabs: TabItem[] = [
   { key: 'notices', label: '通知' },
   { key: 'feedbacks', label: '反馈' },
   { key: 'processes', label: '办事清单' },
+  { key: 'users', label: '用户' },
 ]
 
 const freshness = useFreshnessStore()
@@ -182,6 +190,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
       @refresh="handleRefresh"
       @rebuild="handleRebuild"
       @sync-notices="handleSyncNotices"
+      @sync-status-refresh="loadSyncStatus"
     />
 
     <nav class="admin-tabs" aria-label="管理模块">
@@ -215,7 +224,11 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
           v-else-if="activeTab === 'feedbacks'"
           @changed="loadReport"
         />
-        <ProcessAdmin v-else @changed="handleProcessesChanged" />
+        <ProcessAdmin
+          v-else-if="activeTab === 'processes'"
+          @changed="handleProcessesChanged"
+        />
+        <UserAdmin v-else @changed="loadReport" />
       </KeepAlive>
     </div>
   </section>

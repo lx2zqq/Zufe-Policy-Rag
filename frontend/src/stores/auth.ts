@@ -1,7 +1,8 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { fetchMeApi, loginApi, registerApi } from '@/api/auth'
+import { fetchMeApi, loginApi, registerApi, updateProfileApi } from '@/api/auth'
+import type { ProfileUpdatePayload } from '@/api/auth'
 import { TOKEN_STORAGE_KEY, clearToken, readToken, saveToken } from '@/api/token'
 import type { AuthResponse, LoginPayload, RegisterPayload, User } from '@/api/types'
 import { useChatStore } from '@/stores/chat'
@@ -52,6 +53,18 @@ export const useAuthStore = defineStore('auth', () => {
     return currentUser
   }
 
+  async function updateProfile(payload: ProfileUpdatePayload): Promise<User> {
+    loading.value = true
+    try {
+      const updated = await updateProfileApi(payload)
+      // 保存成功后直接同步当前会话里的用户资料，避免各页面继续使用旧年级/类别。
+      user.value = updated
+      return updated
+    } finally {
+      loading.value = false
+    }
+  }
+
   function logout(): void {
     token.value = null
     user.value = null
@@ -94,6 +107,7 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     register,
     fetchCurrentUser,
+    updateProfile,
     logout,
   }
 })
