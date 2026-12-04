@@ -114,7 +114,7 @@ def test_old_sync_state_file_reads_with_defaults(tmp_path: Path) -> None:
     assert state.recent_runs == []
 
 
-def test_calendar_and_placeholder_cache_entries_are_refetched(
+def test_notice_cache_refetch_rules(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -124,20 +124,37 @@ def test_calendar_and_placeholder_cache_entries_are_refetched(
     raw_path.parent.mkdir(parents=True)
     raw_path.write_text("<html></html>", encoding="utf-8")
 
+    long_content = "第一学期9月7日开学，考试安排以教务处通知为准。" * 8
     base = {
         "download_status": "downloaded",
         "file_path": "raw/notice.html",
         "title": "2026-2027学年校历",
         "notice_type": "notice",
-        "content": "这是一段足够长的正常通知正文，用于验证普通缓存仍可断点跳过。" * 3,
+        "content": long_content,
         "attachment_links": [{"name": "配图", "url": CALENDAR_IMAGE}],
     }
+    # 普通通知正文完整即可断点跳过，不要求图片附件。
     assert crawl._already_downloaded(base) is True
-    assert crawl._already_downloaded({**base, "notice_type": "calendar"}) is False
+    assert crawl._already_downloaded({**base, "attachment_links": []}) is True
+
+    calendar = {**base, "notice_type": "calendar"}
+    # 校历正文完整且含图片时可断点跳过。
+    assert crawl._already_downloaded(calendar) is True
+    # 校历正文过短、为空、重复标题、占位文本或缺少图片时重抓。
+    assert crawl._already_downloaded({**calendar, "content": "校历" * 10}) is False
+    assert crawl._already_downloaded({**calendar, "content": ""}) is False
+    assert crawl._already_downloaded({**calendar, "content": base["title"]}) is False
+    assert crawl._already_downloaded({**calendar, "content": "正文暂未采集"}) is False
+    assert (
+        crawl._already_downloaded({**calendar, "content": "正文以图片或附件形式发布"})
+        is False
+    )
+    assert crawl._already_downloaded({**calendar, "attachment_links": []}) is False
+
+    # 普通通知正文异常仍重抓。
     assert crawl._already_downloaded({**base, "content": ""}) is False
     assert crawl._already_downloaded({**base, "content": base["title"]}) is False
     assert crawl._already_downloaded({**base, "content": "正文暂未采集"}) is False
-    assert crawl._already_downloaded({**base, "attachment_links": []}) is False
 
 
 def test_image_extraction_supports_lazy_load_attributes() -> None:

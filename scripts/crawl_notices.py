@@ -111,6 +111,7 @@ ATTACHMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".txt"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 IMAGE_SOURCE_ATTRIBUTES = ("orisrc", "data-original", "vurl", "src")
 DYNAMIC_ATTACHMENT_MARKERS = ("download.jsp", "downloadattachurl", "wbfileid")
+CALENDAR_MIN_CONTENT_LENGTH = 120
 NOTICE_TYPE_PRIORITY = {"calendar": 0, "guide": 1, "notice": 2}
 
 
@@ -598,13 +599,15 @@ def _build_notice_item(
 
 
 def _notice_needs_refetch(existing: dict[str, Any]) -> bool:
-    """旧缓存缺少正文或图片时重抓，避免校历转写结果与图片线索丢失。"""
+    """旧缓存正文异常或校历缺图时重抓，避免占位正文与图片线索丢失。"""
 
-    if existing.get("notice_type") == "calendar":
-        return True
     content = str(existing.get("content") or "").strip()
     title = str(existing.get("title") or "").strip()
     if not content or content == title or content in PLACEHOLDER_CONTENTS:
+        return True
+    if existing.get("notice_type") != "calendar":
+        return False
+    if len(content) < CALENDAR_MIN_CONTENT_LENGTH:
         return True
     links = existing.get("attachment_links")
     return not image_attachment_urls(links if isinstance(links, list) else [])

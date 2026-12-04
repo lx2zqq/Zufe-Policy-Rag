@@ -163,6 +163,15 @@ function scheduleOldSearch(keyword: string): void {
   }, 250)
 }
 
+function showAllOldPolicies(): void {
+  if (oldSearchTimer !== undefined) {
+    window.clearTimeout(oldSearchTimer)
+    oldSearchTimer = undefined
+  }
+  oldAutoKeyword.value = ''
+  void searchOldPolicies('')
+}
+
 async function searchNewPolicies(keyword: string): Promise<void> {
   const seq = ++newSearchSeq
   newOptionsLoading.value = true
@@ -455,6 +464,9 @@ async function submit(): Promise<void> {
 
         <p v-if="oldAutoKeyword" class="search-hint">
           旧版候选已按新版核心词「{{ oldAutoKeyword }}」筛选，可继续输入调整。
+          <button type="button" class="search-hint-action" @click="showAllOldPolicies">
+            显示全部
+          </button>
         </p>
 
         <label class="form-field is-wide">
@@ -738,6 +750,23 @@ async function submit(): Promise<void> {
   color: var(--ink-faint);
   font-size: 12px;
   line-height: 1.65;
+}
+
+.search-hint-action {
+  padding: 0;
+  margin-left: 5px;
+  color: var(--indigo);
+  background: none;
+  border: 0;
+  font-family: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.search-hint-action:hover {
+  color: var(--indigo-deep);
 }
 
 .form-error {
