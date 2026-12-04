@@ -1,6 +1,11 @@
 import http from './http'
 import type { AdminStatus, IssueTag, Rating } from './feedback'
-import type { NoticeAttachmentLink, NoticeListItem, NoticeType } from './notices'
+import type {
+  NoticeAttachmentLink,
+  NoticeListItem,
+  NoticeSourcePortal,
+  NoticeType,
+} from './notices'
 import type { ProcessChecklistItem } from './processes'
 import type {
   PolicyListItem,
@@ -66,6 +71,44 @@ export interface PolicyMutationResponse {
   document: PolicyListItem
   chunk_count: number
   message: string
+}
+
+export interface PolicyToNoticeRequest {
+  notice_type?: NoticeType
+  source_portal?: NoticeSourcePortal | null
+  source_url?: string | null
+  is_pinned?: boolean
+}
+
+export interface NoticeToPolicyRequest {
+  source_portal?: PolicySourcePortal | null
+  category?: string | null
+  status?: PolicyStatus | null
+  applicable_grades?: string[] | null
+}
+
+export interface ContentConversionResponse {
+  source_kind: 'policy' | 'notice'
+  target_kind: 'notice' | 'policy'
+  notice: NoticeListItem | null
+  document: PolicyListItem | null
+  chunk_count: number
+  source_portal: string
+  migrated_checklists: number[]
+  message: string
+  warnings: string[]
+}
+
+export interface PolicyRechunkRequest {
+  policy_id?: number | null
+}
+
+export interface PolicyRechunkResponse {
+  policy_ids: number[]
+  chunk_count: number
+  embedded_chunks: number
+  message: string
+  warnings: string[]
 }
 
 export interface PolicyRelationRequest {
@@ -346,6 +389,41 @@ export async function patchPolicy(
 
 export async function deletePolicy(docId: number): Promise<void> {
   await http.delete(`/admin/policies/${docId}`)
+}
+
+export async function convertPolicyToNotice(
+  policyId: number,
+  payload: PolicyToNoticeRequest = {},
+): Promise<ContentConversionResponse> {
+  const { data } = await http.post<ContentConversionResponse>(
+    `/admin/policies/${policyId}/convert-to-notice`,
+    payload,
+    { timeout: 300_000 },
+  )
+  return data
+}
+
+export async function convertNoticeToPolicy(
+  noticeId: number,
+  payload: NoticeToPolicyRequest = {},
+): Promise<ContentConversionResponse> {
+  const { data } = await http.post<ContentConversionResponse>(
+    `/admin/notices/${noticeId}/convert-to-policy`,
+    payload,
+    { timeout: 300_000 },
+  )
+  return data
+}
+
+export async function rechunkPolicy(
+  payload: PolicyRechunkRequest = {},
+): Promise<PolicyRechunkResponse> {
+  const { data } = await http.post<PolicyRechunkResponse>(
+    '/admin/policies/rechunk',
+    payload,
+    { timeout: 300_000 },
+  )
+  return data
 }
 
 export async function createProcess(

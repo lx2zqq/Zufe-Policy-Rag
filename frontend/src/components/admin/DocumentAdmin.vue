@@ -2,17 +2,27 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 
-import { deletePolicy, patchPolicy, uploadPolicy } from '@/api/admin'
+import {
+  convertPolicyToNotice,
+  deletePolicy,
+  patchPolicy,
+  rechunkPolicy,
+  uploadPolicy,
+} from '@/api/admin'
 import type {
+  PolicyToNoticeRequest,
   PolicyUpdateRequest,
   PolicyUploadMetadata,
   PolicyUploadResponse,
 } from '@/api/admin'
-import { listPolicies } from '@/api/policies'
+import type { NoticeSourcePortal, NoticeType } from '@/api/notices'
+import { getPolicy, listPolicies } from '@/api/policies'
 import type { PolicyListItem, PolicySourcePortal, PolicyStatus } from '@/api/policies'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
 import {
+  NOTICE_SOURCE_PORTAL_LABELS,
+  NOTICE_TYPE_LABELS,
   POLICY_STATUS_LABELS,
   SOURCE_PORTAL_LABELS,
   errorMessage,
@@ -21,13 +31,31 @@ import {
 } from '@/utils/display'
 
 const emit = defineEmits<{
-  changed: []
+  changed: [payload?: { notices?: boolean }]
 }>()
 
 const sourceOptions: Array<{ value: PolicySourcePortal; label: string }> = [
   { value: 'open', label: SOURCE_PORTAL_LABELS.open },
   { value: 'xsgl', label: SOURCE_PORTAL_LABELS.xsgl },
   { value: 'jwc', label: SOURCE_PORTAL_LABELS.jwc },
+]
+
+const noticePortalByPolicy: Record<PolicySourcePortal, NoticeSourcePortal> = {
+  open: 'zufe',
+  xsgl: 'xsgl',
+  jwc: 'jwc',
+}
+
+const noticePortalOptions: Array<{ value: NoticeSourcePortal; label: string }> = [
+  { value: 'xsgl', label: NOTICE_SOURCE_PORTAL_LABELS.xsgl },
+  { value: 'jwc', label: NOTICE_SOURCE_PORTAL_LABELS.jwc },
+  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
+]
+
+const noticeTypeOptions: Array<{ value: NoticeType; label: string }> = [
+  { value: 'notice', label: NOTICE_TYPE_LABELS.notice },
+  { value: 'guide', label: NOTICE_TYPE_LABELS.guide },
+  { value: 'calendar', label: NOTICE_TYPE_LABELS.calendar },
 ]
 
 const uploadStatusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
@@ -52,6 +80,28 @@ const uploadLoading = ref(false)
 const uploadError = ref('')
 const uploadResult = ref<PolicyUploadResponse | null>(null)
 const deletingId = ref<number | null>(null)
+const rechunkingId = ref<number | null>(null)
+
+const convertVisible = ref(false)
+const convertSaving = ref(false)
+const convertError = ref('')
+const convertTarget = ref<PolicyListItem | null>(null)
+const convertHints = reactive({
+  relationCount: 0,
+  chunkCount: 0,
+  charCount: 0,
+})
+const convertForm = reactive<{
+  notice_type: NoticeType
+  source_portal: NoticeSourcePortal
+  source_url: string
+  is_pinned: boolean
+}>({
+  notice_type: 'notice',
+  source_portal: 'zufe',
+  source_url: '',
+  is_pinned: false,
+})
 
 const uploadForm = reactive<{
   title: string
@@ -122,6 +172,11 @@ const selectedFileSize = computed(() => {
     return ''
   }
   return `${(selectedFile.value.size / 1024 / 1024).toFixed(2)} MB`
+})
+
+const convertNeedsSourceUrl = computed(() => {
+  const target = convertTarget.value
+  return Boolean(target && !target.source_url && !target.attachment_url)
 })
 
 onMounted(() => {
@@ -271,6 +326,116 @@ async function removePolicy(policy: PolicyListItem): Promise<void> {
     ElMessage.error(errorMessage(error, '政策删除失败'))
   } finally {
     deletingId.value = null
+  }
+}
+
+function openConvert(policy: PolicyListItem): void {
+  convertTarget.value = policy
+  convertForm.notice_type = 'notice'
+  convertForm.source_portal = noticePortalByPolicy[policy.source_portal]
+  convertForm.source_url = ''
+  convertForm.is_pinned = false
+  convertHints.relationCount = 0
+  convertHints.chunkCount = 0
+  convertHints.charCount = 0
+  convertError.value = ''
+  convertVisible.value = true
+  void loadConvertHints(policy.id)
+}
+
+async function loadConvertHints(policyId: number): Promise<void> {
+  // 关系与正文长度只用于弹窗提示，加载失败不阻塞转换。
+  const detail = await getPolicy(policyId).catch(() => null)
+  if (!detail || convertTarget.value?.id !== policyId) {
+    return
+  }
+  convertHints.chunkCount = detail.chunks.length
+  convertHints.charCount = detail.chunks.reduce(
+    (total, chunk) => total + chunk.content.length,
+    0,
+  )
+  convertHints.relationCount = detail.relations.length
+}
+
+async function submitConvert(): Promise<void> {
+  const target = convertTarget.value
+  if (!target) {
+    return
+  }
+  const manualUrl = convertForm.source_url.trim()
+  if (!manualUrl && !target.source_url && !target.attachment_url) {
+    convertError.value = '原政策缺少原文链接，请补填来源链接'
+    return
+  }
+  const payload: PolicyToNoticeRequest = {
+    notice_type: convertForm.notice_type,
+    source_portal: convertForm.source_portal,
+    is_pinned: convertForm.is_pinned,
+  }
+  if (manualUrl) {
+    payload.source_url = manualUrl
+  }
+  convertSaving.value = true
+  convertError.value = ''
+  try {
+    const response = await convertPolicyToNotice(target.id, payload)
+    const checklistNote = response.migrated_checklists.length
+      ? `，已迁移 ${response.migrated_checklists.length} 条办事清单引用`
+      : ''
+    ElMessage.success(
+      `${response.message} · 生成 ${response.chunk_count} 条通知切片${checklistNote}`,
+    )
+    if (response.warnings.length) {
+      ElMessage.warning(response.warnings.join('；'))
+    }
+    convertVisible.value = false
+    if (uploadResult.value?.document.id === target.id) {
+      uploadResult.value = null
+    }
+    if (listResult.value.items.length === 1 && listResult.value.page > 1) {
+      listResult.value.page -= 1
+    }
+    emit('changed', { notices: true })
+    await loadPolicies()
+  } catch (error) {
+    convertError.value = errorMessage(error, '政策转通知失败')
+  } finally {
+    convertSaving.value = false
+  }
+}
+
+async function rechunkPolicyRow(policy: PolicyListItem): Promise<void> {
+  if (rechunkingId.value !== null) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将按新的清洗规则重排《${policy.title}》正文并重建条款切片，现有切片与向量会被替换。`,
+      '重新切分政策',
+      {
+        confirmButtonText: '重新切分',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  rechunkingId.value = policy.id
+  try {
+    const response = await rechunkPolicy({ policy_id: policy.id })
+    ElMessage.success(
+      `${response.message} · ${response.chunk_count} 条切片，向量化 ${response.embedded_chunks} 条`,
+    )
+    if (response.warnings.length) {
+      ElMessage.warning(response.warnings.join('；'))
+    }
+    emit('changed')
+    await loadPolicies()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '政策重新切分失败'))
+  } finally {
+    rechunkingId.value = null
   }
 }
 
@@ -677,6 +842,15 @@ async function saveEdit(): Promise<void> {
           </div>
           <div class="policy-row-actions">
             <el-button size="small" @click="openEdit(policy)">编辑元数据</el-button>
+            <el-button size="small" @click="openConvert(policy)">转为通知</el-button>
+            <el-button
+              size="small"
+              :loading="rechunkingId === policy.id"
+              :disabled="rechunkingId !== null && rechunkingId !== policy.id"
+              @click="rechunkPolicyRow(policy)"
+            >
+              重新切分
+            </el-button>
             <el-button
               size="small"
               type="danger"
@@ -786,6 +960,88 @@ async function saveEdit(): Promise<void> {
           <el-button @click="editVisible = false">取消</el-button>
           <el-button type="primary" :loading="editSaving" @click="saveEdit">
             保存修改
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="convertVisible"
+      title="转为通知快照"
+      width="min(560px, 94vw)"
+      class="admin-dialog"
+      destroy-on-close
+    >
+      <p v-if="convertTarget" class="convert-lead">
+        将《{{ convertTarget.title }}》转为通知后，原政策及其条款、版本关系会被删除。
+      </p>
+
+      <div class="edit-form">
+        <label class="form-field">
+          <span>通知类型</span>
+          <el-select v-model="convertForm.notice_type">
+            <el-option
+              v-for="option in noticeTypeOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </label>
+        <label class="form-field">
+          <span>来源站点</span>
+          <el-select v-model="convertForm.source_portal">
+            <el-option
+              v-for="option in noticePortalOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </label>
+        <label v-if="convertTarget && !convertTarget.source_url" class="form-field is-wide">
+          <span>
+            通知原文链接
+            <template v-if="convertNeedsSourceUrl">（必填）</template>
+          </span>
+          <input
+            v-model="convertForm.source_url"
+            type="url"
+            placeholder="https://..."
+          />
+          <small v-if="convertTarget.attachment_url" class="form-hint">
+            留空将使用原政策的附件地址作为通知来源。
+          </small>
+        </label>
+        <label class="convert-check is-wide">
+          <el-checkbox v-model="convertForm.is_pinned">
+            长期保留（不随学期清理）
+          </el-checkbox>
+        </label>
+      </div>
+
+      <ul
+        v-if="convertHints.relationCount || convertHints.charCount > 3000 || convertHints.chunkCount > 6"
+        class="warning-list convert-hints"
+      >
+        <li v-if="convertHints.relationCount">
+          该政策存在 {{ convertHints.relationCount }} 条版本关系，转换后关系记录会一并删除。
+        </li>
+        <li v-if="convertHints.charCount > 3000 || convertHints.chunkCount > 6">
+          正文约 {{ convertHints.charCount }} 字、{{ convertHints.chunkCount }} 条切片，
+          转为通知后会按长文重新拆分。
+        </li>
+      </ul>
+
+      <p v-if="convertError" class="form-error">{{ convertError }}</p>
+
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button :disabled="convertSaving" @click="convertVisible = false">
+            取消
+          </el-button>
+          <el-button type="primary" :loading="convertSaving" @click="submitConvert">
+            确认转换
           </el-button>
         </div>
       </template>
@@ -954,6 +1210,24 @@ async function saveEdit(): Promise<void> {
   color: var(--ink-faint);
   font-size: 13px;
   line-height: 1.55;
+}
+
+.convert-lead {
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.convert-check {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.convert-hints {
+  padding-left: 16px;
+  margin-bottom: 0;
 }
 
 .form-error {

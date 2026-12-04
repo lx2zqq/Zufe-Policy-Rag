@@ -13,6 +13,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { listNotices } from '@/api/notices'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
+import ClauseContent from '@/components/policy/ClauseContent.vue'
 import type {
   NoticeAttachmentLink,
   NoticeListItem,
@@ -517,9 +518,14 @@ function typeClass(type: NoticeType): string {
               <p class="notice-sub">
                 {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal }}
               </p>
-              <p class="notice-content" :class="{ expanded: isExpanded(notice.id) }">
+              <p v-if="!isExpanded(notice.id)" class="notice-content">
                 {{ contentText(notice) }}
               </p>
+              <ClauseContent
+                v-else
+                class="notice-content-rich"
+                :content="notice.content ?? ''"
+              />
 
               <button
                 v-if="isLongContent(notice)"
@@ -615,9 +621,16 @@ function typeClass(type: NoticeType): string {
             </a>
             <span v-else class="calendar-title">{{ notice.title }}</span>
             <p class="calendar-sub">{{ formatDate(notice.publish_date) }}</p>
-            <p v-if="notice.content" class="calendar-excerpt">
-              {{ calendarContentText(notice) }}
-            </p>
+            <template v-if="notice.content">
+              <p v-if="!isCalendarExpanded(notice.id)" class="calendar-excerpt">
+                {{ calendarContentText(notice) }}
+              </p>
+              <ClauseContent
+                v-else
+                class="calendar-content-rich"
+                :content="notice.content"
+              />
+            </template>
             <button
               v-if="isCalendarLong(notice)"
               type="button"
@@ -982,6 +995,23 @@ function typeClass(type: NoticeType): string {
   display: block;
   overflow: visible;
   -webkit-line-clamp: unset;
+}
+
+.notice-content-rich {
+  margin-top: 10px;
+}
+
+.calendar-content-rich {
+  margin-top: 5px;
+}
+
+.calendar-content-rich :deep(.clause-paragraph) {
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.calendar-content-rich :deep(.clause-table) {
+  font-size: 12px;
 }
 
 .expand-button {

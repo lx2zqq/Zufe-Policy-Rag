@@ -42,6 +42,7 @@ from app.schemas.admin import (
     AdminUserListResponse,
     AdminUserResponse,
     AdminUserUpdateRequest,
+    ContentConversionResponse,
     HealthReportResponse,
     IndexRebuildRequest,
     IndexRebuildResponse,
@@ -53,14 +54,18 @@ from app.schemas.admin import (
     NoticeSemesterRolloverResponse,
     NoticeSyncRequest,
     NoticeSyncStatusResponse,
+    NoticeToPolicyRequest,
     NoticeUpdateRequest,
     NoticeUpdateResponse,
     PolicyChunkPreview,
     PolicyMutationResponse,
+    PolicyRechunkRequest,
+    PolicyRechunkResponse,
     PolicyRelationAdminItem,
     PolicyRelationListResponse,
     PolicyRelationRequest,
     PolicyRelationResponse,
+    PolicyToNoticeRequest,
     PolicyUpdateRequest,
     PolicyUploadMetadata,
     PolicyUploadResponse,
@@ -69,6 +74,11 @@ from app.schemas.admin import (
 )
 from app.schemas.notices import NoticeAttachment, NoticeListItem, ProcessChecklistItem
 from app.schemas.policies import PolicyListItem, PolicyRelationLink
+from app.services.admin.content_conversion import (
+    convert_notice_to_policy,
+    convert_policy_to_notice,
+    rechunk_policy_document,
+)
 from app.services.admin.notice_lifecycle import (
     NoticeLifecycleError,
     execute_semester_rollover,
@@ -374,6 +384,212 @@ async def delete_policy(
     await db.commit()
     await bm25_index.rebuild_from_db(db)
     return Response(status_code=204)
+
+
+@router.post(
+    "/policies/{policy_id}/convert-to-notice",
+    response_model=ContentConversionResponse,
+    summary="将政策文档一键转为通知快照",
+)
+async def convert_policy_to_notice_endpoint(
+    policy_id: int,
+    payload: PolicyToNoticeRequest,
+    db: AsyncSession = Depends(get_db),
+    clients: LLMClients = Depends(get_llm_clients),
+    _: User = Depends(require_admin),
+) -> ContentConversionResponse:
+    result = await convert_policy_to_notice(
+        db,
+        policy_id,
+        notice_type=payload.notice_type,
+        source_portal=payload.source_portal,
+        source_url=payload.source_url,
+        is_pinned=payload.is_pinned,
+    )
+    notice_id = result.notice.id if result.notice is not None else None
+    if notice_id is None:
+        raise AppError(500, "POLICY_CONVERSION_FAILED", "政策转换后未生成通知快照")
+    await db.commit()
+
+    warnings: list[str] = []
+    if getattr(clients.embedding, "is_configured", False):
+        try:
+            stats = await embed_notice_snapshots(
+                db,
+                client=clients.embedding,
+                notice_ids=[notice_id],
+            )
+            if stats.failed:
+                warnings.append(
+                    f"通知已生成，但 {stats.failed} 条切片向量化失败。"
+                )
+        except Exception:
+            await db.rollback()
+            logger.exception("政策转通知后向量化失败 notice_id=%s", notice_id)
+            warnings.append(
+                "通知已生成，但自动向量化失败；请稍后通过索引重建重试。"
+            )
+
+    await bm25_index.rebuild_from_db(db)
+    notice = await db.get(NoticeSnapshot, notice_id)
+    if notice is None:
+        raise AppError(500, "POLICY_CONVERSION_FAILED", "转换后的通知读取失败")
+    await db.refresh(notice)
+    return ContentConversionResponse(
+        source_kind="policy",
+        target_kind="notice",
+        notice=_notice_item(notice),
+        document=None,
+        chunk_count=result.chunk_count,
+        source_portal=result.source_portal,
+        migrated_checklists=result.migrated_checklists,
+        message="政策已转为通知快照",
+        warnings=warnings,
+    )
+
+
+@router.post(
+    "/notices/{notice_id}/convert-to-policy",
+    response_model=ContentConversionResponse,
+    summary="将通知快照一键转为政策文档",
+)
+async def convert_notice_to_policy_endpoint(
+    notice_id: int,
+    payload: NoticeToPolicyRequest,
+    db: AsyncSession = Depends(get_db),
+    clients: LLMClients = Depends(get_llm_clients),
+    _: User = Depends(require_admin),
+) -> ContentConversionResponse:
+    result = await convert_notice_to_policy(
+        db,
+        notice_id,
+        source_portal=payload.source_portal,
+        category=payload.category,
+        status=payload.status,
+        applicable_grades=payload.applicable_grades,
+    )
+    document_id = result.document.id if result.document is not None else None
+    if document_id is None:
+        raise AppError(500, "NOTICE_CONVERSION_FAILED", "通知转换后未生成政策文档")
+    await db.commit()
+
+    warnings: list[str] = []
+    if getattr(clients.embedding, "is_configured", False):
+        try:
+            stats = await embed_document_chunks(
+                db,
+                client=clients.embedding,
+                document_id=document_id,
+            )
+            if stats.failed:
+                warnings.append(
+                    f"政策已生成，但 {stats.failed} 条条款向量化失败。"
+                )
+        except Exception:
+            await db.rollback()
+            logger.exception("通知转政策后向量化失败 document_id=%s", document_id)
+            warnings.append(
+                "政策已生成，但自动向量化失败；请稍后通过索引重建重试。"
+            )
+
+    await bm25_index.rebuild_from_db(db)
+    document = await db.get(PolicyDocument, document_id)
+    if document is None:
+        raise AppError(500, "NOTICE_CONVERSION_FAILED", "转换后的政策读取失败")
+    await db.refresh(document)
+    return ContentConversionResponse(
+        source_kind="notice",
+        target_kind="policy",
+        notice=None,
+        document=_document_item(document),
+        chunk_count=result.chunk_count,
+        source_portal=result.source_portal,
+        migrated_checklists=result.migrated_checklists,
+        message="通知已转为政策文档",
+        warnings=warnings,
+    )
+
+
+@router.post(
+    "/policies/rechunk",
+    response_model=PolicyRechunkResponse,
+    summary="对存量政策重新清洗正文并重建条款切片",
+)
+async def rechunk_policies(
+    payload: PolicyRechunkRequest,
+    db: AsyncSession = Depends(get_db),
+    clients: LLMClients = Depends(get_llm_clients),
+    _: User = Depends(require_admin),
+) -> PolicyRechunkResponse:
+    if payload.policy_id is not None:
+        document = await db.get(PolicyDocument, payload.policy_id)
+        if document is None:
+            raise AppError(404, "POLICY_NOT_FOUND", "政策文档不存在")
+        documents = [document]
+    else:
+        documents = list(
+            await db.scalars(select(PolicyDocument).order_by(PolicyDocument.id))
+        )
+
+    warnings: list[str] = []
+    targets: list[tuple[int, int]] = []
+    skipped = 0
+    for document in documents:
+        if not (document.raw_text or "").strip():
+            skipped += 1
+            continue
+        chunk_count = await rechunk_policy_document(db, document)
+        targets.append((document.id, chunk_count))
+
+    if skipped:
+        warnings.append(f"已跳过 {skipped} 篇没有正文的政策。")
+    if not targets:
+        return PolicyRechunkResponse(
+            policy_ids=[],
+            chunk_count=0,
+            embedded_chunks=0,
+            message="没有可重新切分的政策正文",
+            warnings=warnings,
+        )
+
+    await db.commit()
+    policy_ids = [policy_id for policy_id, _ in targets]
+    chunk_count = sum(count for _, count in targets)
+
+    embedded_chunks = 0
+    if getattr(clients.embedding, "is_configured", False):
+        for policy_id in policy_ids:
+            try:
+                stats = await embed_document_chunks(
+                    db,
+                    client=clients.embedding,
+                    document_id=policy_id,
+                )
+                embedded_chunks += stats.policy_embedded
+                if stats.failed:
+                    warnings.append(
+                        f"政策 #{policy_id} 有 {stats.failed} 条切片向量化失败。"
+                    )
+            except Exception:
+                await db.rollback()
+                logger.exception("政策重切后向量化失败 policy_id=%s", policy_id)
+                warnings.append(
+                    f"政策 #{policy_id} 向量化失败；请稍后通过索引重建重试。"
+                )
+
+    await bm25_index.rebuild_from_db(db)
+    message = (
+        "政策正文已重新清洗并切分"
+        if payload.policy_id is not None
+        else f"已重新切分 {len(policy_ids)} 篇政策"
+    )
+    return PolicyRechunkResponse(
+        policy_ids=policy_ids,
+        chunk_count=chunk_count,
+        embedded_chunks=embedded_chunks,
+        message=message,
+        warnings=warnings,
+    )
 
 
 @router.post(

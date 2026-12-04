@@ -2,21 +2,31 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { onMounted, reactive, ref, watch } from 'vue'
 
-import { parseNoticeImage, patchNotice, rolloverNotices } from '@/api/admin'
+import {
+  convertNoticeToPolicy,
+  parseNoticeImage,
+  patchNotice,
+  rolloverNotices,
+} from '@/api/admin'
 import type {
   NoticeSemesterRolloverRequest,
   NoticeSemesterRolloverResponse,
+  NoticeToPolicyRequest,
   NoticeUpdateRequest,
 } from '@/api/admin'
 import { listNotices } from '@/api/notices'
 import type {
   NoticeAttachmentLink,
   NoticeListItem,
+  NoticeSourcePortal,
   NoticeType,
 } from '@/api/notices'
+import type { PolicySourcePortal, PolicyStatus } from '@/api/policies'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import {
   NOTICE_TYPE_LABELS,
+  POLICY_STATUS_LABELS,
+  SOURCE_PORTAL_LABELS,
   errorMessage,
   formatDate,
   formatDateTime,
@@ -28,8 +38,29 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  changed: []
+  changed: [payload?: { policies?: boolean }]
 }>()
+
+const policyPortalByNotice: Record<NoticeSourcePortal, PolicySourcePortal> = {
+  zufe: 'open',
+  xsgl: 'xsgl',
+  jwc: 'jwc',
+}
+
+const policyPortalOptions: Array<{ value: PolicySourcePortal; label: string }> = [
+  { value: 'open', label: SOURCE_PORTAL_LABELS.open },
+  { value: 'xsgl', label: SOURCE_PORTAL_LABELS.xsgl },
+  { value: 'jwc', label: SOURCE_PORTAL_LABELS.jwc },
+]
+
+const policyStatusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
+  { value: '', label: '自动判定' },
+  { value: 'effective', label: POLICY_STATUS_LABELS.effective },
+  { value: 'repealed', label: POLICY_STATUS_LABELS.repealed },
+  { value: 'pending_review', label: POLICY_STATUS_LABELS.pending_review },
+]
+
+const gradeChoices = ['all', '2022', '2023', '2024', '2025', '2026']
 
 const typeOptions: Array<{ value: NoticeType | ''; label: string }> = [
   { value: '', label: '全部类型' },
@@ -54,6 +85,22 @@ const parsingId = ref<number | null>(null)
 const filters = reactive<{ type: NoticeType | ''; keyword: string }>({
   type: '',
   keyword: '',
+})
+
+const convertVisible = ref(false)
+const convertSaving = ref(false)
+const convertError = ref('')
+const convertTarget = ref<NoticeListItem | null>(null)
+const convertForm = reactive<{
+  source_portal: PolicySourcePortal
+  category: string
+  status: PolicyStatus | ''
+  applicable_grades: string[]
+}>({
+  source_portal: 'open',
+  category: '',
+  status: '',
+  applicable_grades: [],
 })
 
 const editVisible = ref(false)
@@ -201,6 +248,68 @@ async function reparseImage(notice: NoticeListItem): Promise<void> {
     ElMessage.error(errorMessage(error, '图片重新识别失败'))
   } finally {
     parsingId.value = null
+  }
+}
+
+function openConvert(notice: NoticeListItem): void {
+  convertTarget.value = notice
+  convertForm.source_portal = policyPortalByNotice[notice.source_portal]
+  convertForm.category = ''
+  convertForm.status = ''
+  convertForm.applicable_grades = []
+  convertError.value = notice.content?.trim()
+    ? ''
+    : '该通知正文为空，暂不能转为政策。'
+  convertVisible.value = true
+}
+
+async function submitConvert(): Promise<void> {
+  const target = convertTarget.value
+  if (!target) {
+    return
+  }
+  if (!target.content?.trim()) {
+    convertError.value = '该通知正文为空，暂不能转为政策'
+    return
+  }
+
+  const payload: NoticeToPolicyRequest = {
+    source_portal: convertForm.source_portal,
+  }
+  const category = convertForm.category.trim()
+  if (category) {
+    payload.category = category
+  }
+  if (convertForm.status) {
+    payload.status = convertForm.status
+  }
+  if (convertForm.applicable_grades.length) {
+    payload.applicable_grades = [...convertForm.applicable_grades]
+  }
+
+  convertSaving.value = true
+  convertError.value = ''
+  try {
+    const response = await convertNoticeToPolicy(target.id, payload)
+    const checklistNote = response.migrated_checklists.length
+      ? `，已迁移 ${response.migrated_checklists.length} 条办事清单引用`
+      : ''
+    ElMessage.success(
+      `${response.message} · 生成 ${response.chunk_count} 条政策切片${checklistNote}`,
+    )
+    if (response.warnings.length) {
+      ElMessage.warning(response.warnings.join('；'))
+    }
+    convertVisible.value = false
+    if (result.value.items.length === 1 && result.value.page > 1) {
+      result.value.page -= 1
+    }
+    emit('changed', { policies: true })
+    await loadNotices()
+  } catch (error) {
+    convertError.value = errorMessage(error, '通知转政策失败')
+  } finally {
+    convertSaving.value = false
   }
 }
 
@@ -478,6 +587,7 @@ function replaceNotice(notice: NoticeListItem): void {
 
         <div class="notice-actions">
           <el-button size="small" @click="openEdit(notice)">编辑元数据</el-button>
+          <el-button size="small" @click="openConvert(notice)">转为政策</el-button>
           <el-button
             v-if="isImageNotice(notice)"
             size="small"
@@ -571,6 +681,87 @@ function replaceNotice(notice: NoticeListItem): void {
           <el-button @click="editVisible = false">取消</el-button>
           <el-button type="primary" :loading="editSaving" @click="saveEdit">
             保存修改
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="convertVisible"
+      title="转为政策文档"
+      width="min(620px, 94vw)"
+      class="admin-dialog"
+      destroy-on-close
+    >
+      <p v-if="convertTarget" class="convert-lead">
+        将「{{ convertTarget.title }}」转为政策后，原通知及其切片会被删除。
+      </p>
+
+      <div class="edit-form">
+        <label class="form-field">
+          <span>政策来源站点</span>
+          <el-select v-model="convertForm.source_portal">
+            <el-option
+              v-for="option in policyPortalOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </label>
+        <label class="form-field">
+          <span>效力状态</span>
+          <el-select v-model="convertForm.status" placeholder="自动判定">
+            <el-option
+              v-for="option in policyStatusOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </label>
+        <label class="form-field is-wide">
+          <span>分类</span>
+          <input v-model="convertForm.category" type="text" placeholder="如 学生资助" />
+        </label>
+        <label class="form-field is-wide">
+          <span>适用年级</span>
+          <el-select
+            v-model="convertForm.applicable_grades"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            placeholder="留空则从正文自动识别"
+          >
+            <el-option
+              v-for="grade in gradeChoices"
+              :key="grade"
+              :label="grade === 'all' ? '全部年级' : `${grade}级`"
+              :value="grade"
+            />
+          </el-select>
+        </label>
+      </div>
+
+      <p class="form-hint convert-hint">
+        发文文号、发文日期与适用范围会从通知正文自动提取；正文为空时无法转换。
+      </p>
+
+      <p v-if="convertError" class="form-error">{{ convertError }}</p>
+
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button :disabled="convertSaving" @click="convertVisible = false">
+            取消
+          </el-button>
+          <el-button
+            type="primary"
+            :loading="convertSaving"
+            :disabled="!convertTarget?.content?.trim()"
+            @click="submitConvert"
+          >
+            确认转换
           </el-button>
         </div>
       </template>
@@ -859,6 +1050,20 @@ function replaceNotice(notice: NoticeListItem): void {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.convert-lead {
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.convert-hint {
+  margin: 10px 0 0;
+  color: var(--ink-faint);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .form-field {

@@ -9,6 +9,7 @@
     python -m app.cli login-zufe [--state-path data/auth/zufe_state.json]
     python -m app.cli sync-notices [--full-semester | --since-days 2]
     python -m app.cli rollover-notices [--current-start 2026-09-01] [--archive-start 2026-02-20] [--apply]
+    python -m app.cli reparse-policies --manifest data/manifests/reparse_manifest.json
     zufe-seed-admin
 """
 
@@ -253,6 +254,150 @@ def _run_sync_notices(full_semester: bool, since_days: int | None) -> int:
     return asyncio.run(scenario())
 
 
+def _resolve_reparse_file(
+    item: dict[str, object],
+    manifest_path: Path,
+    project_root: Path,
+) -> Path | None:
+    raw_path = str(item.get("file_path") or "").strip()
+    if not raw_path:
+        return None
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        return candidate
+    project_candidate = project_root / candidate
+    if project_candidate.exists():
+        return project_candidate
+    return manifest_path.parent / candidate
+
+
+async def _run_reparse_policies(manifest_path: Path, batch_size: int) -> int:
+    from sqlalchemy import select
+
+    from app.models.policy import PolicyDocument
+    from app.services.admin.content_conversion import reparse_policy_from_file
+    from app.services.embedding.service import embed_document_chunks
+    from app.services.ingestion.manifest_io import ManifestError, read_manifest
+    from app.services.llm.zhipu import ZhipuEmbeddingClient
+
+    try:
+        items = read_manifest(manifest_path)
+    except ManifestError as exc:
+        print(f"重解析失败：{exc}", file=sys.stderr)
+        return 1
+
+    resolved_manifest = manifest_path.resolve()
+    succeeded = 0
+    chunk_total = 0
+    failures: list[str] = []
+    affected: list[int] = []
+
+    async with AsyncSessionLocal() as db:
+        for item in items:
+            label = str(item.get("title") or item.get("source_url") or item.get("policy_id") or "未命名")
+            try:
+                async with db.begin_nested():
+                    raw_id = item.get("policy_id")
+                    document: PolicyDocument | None = None
+                    if raw_id not in (None, ""):
+                        try:
+                            policy_id = int(str(raw_id))
+                        except ValueError as exc:
+                            raise AppError(
+                                422,
+                                "INVALID_POLICY_ID",
+                                f"policy_id 不合法：{raw_id}",
+                            ) from exc
+                        document = await db.get(PolicyDocument, policy_id)
+                    else:
+                        source_url = str(item.get("source_url") or "").strip()
+                        if not source_url:
+                            raise AppError(
+                                422,
+                                "POLICY_TARGET_REQUIRED",
+                                "条目缺少 policy_id 或 source_url",
+                            )
+                        document = await db.scalar(
+                            select(PolicyDocument)
+                            .where(PolicyDocument.source_url == source_url)
+                            .limit(1)
+                        )
+                    if document is None:
+                        raise AppError(404, "POLICY_NOT_FOUND", "未匹配到库内政策")
+
+                    file_path = _resolve_reparse_file(
+                        item,
+                        resolved_manifest,
+                        PROJECT_ROOT,
+                    )
+                    if file_path is None:
+                        raise AppError(
+                            422,
+                            "POLICY_FILE_REQUIRED",
+                            "条目缺少 file_path",
+                        )
+                    chunk_count = await reparse_policy_from_file(
+                        db,
+                        document,
+                        file_path,
+                        content_type=str(item.get("content_type") or "") or None,
+                    )
+                    affected.append(document.id)
+                    succeeded += 1
+                    chunk_total += chunk_count
+            except AppError as exc:
+                failures.append(f"{label}：{exc.message}")
+            except Exception as exc:
+                failures.append(f"{label}：{exc}")
+
+        try:
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            print(f"重解析提交失败：{exc}", file=sys.stderr)
+            return 1
+
+    embedded_chunks = 0
+    embed_failed = 0
+    if affected and settings.zhipu_api_key:
+        client = ZhipuEmbeddingClient()
+        try:
+            async with AsyncSessionLocal() as db:
+                for policy_id in affected:
+                    stats = await embed_document_chunks(
+                        db,
+                        client=client,
+                        document_id=policy_id,
+                        batch_size=batch_size,
+                    )
+                    embedded_chunks += stats.policy_embedded
+                    embed_failed += stats.failed
+        except Exception as exc:
+            print(f"重解析后向量化失败：{exc}", file=sys.stderr)
+            return 1
+        finally:
+            await client.aclose()
+    elif affected:
+        print(
+            "提示：未设置 ZHIPU_API_KEY，已跳过向量重算",
+            file=sys.stderr,
+        )
+
+    lines = [
+        "存量政策重解析完成",
+        f"- 清单条目：{len(items)}",
+        f"- 成功：{succeeded}",
+        f"- 失败：{len(failures)}",
+        f"- 切片总数：{chunk_total}",
+        f"- 向量化切片：{embedded_chunks}（失败 {embed_failed}）",
+    ]
+    if failures:
+        lines.append("失败明细：")
+        lines.extend(f"  - {failure}" for failure in failures)
+    print("\n".join(lines))
+    return 1 if failures or embed_failed else 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ZUFE Policy RAG 后端维护命令")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -369,6 +514,23 @@ def main() -> None:
         help="真正执行归档与删除；默认仅预览",
     )
 
+    reparse_parser = subparsers.add_parser(
+        "reparse-policies",
+        help="按清单用本地原始文件重新解析、重切并重算存量政策向量",
+    )
+    reparse_parser.add_argument(
+        "--manifest",
+        type=Path,
+        required=True,
+        help="重解析清单 JSON/CSV，条目需含 policy_id 或 source_url 与 file_path",
+    )
+    reparse_parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=16,
+        help="单次 Embedding 批大小，默认 16",
+    )
+
     args = parser.parse_args()
     if args.command == "seed-admin":
         if not args.password:
@@ -430,6 +592,14 @@ def main() -> None:
                     args.apply,
                 )
             )
+        )
+
+    if args.command == "reparse-policies":
+        if args.batch_size < 1:
+            print("重解析失败：--batch-size 必须大于 0", file=sys.stderr)
+            raise SystemExit(1)
+        raise SystemExit(
+            asyncio.run(_run_reparse_policies(args.manifest, args.batch_size))
         )
 
 

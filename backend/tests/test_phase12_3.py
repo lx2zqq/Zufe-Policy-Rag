@@ -1,0 +1,513 @@
+"""Phase 12.3：政策 ↔ 通知互转与存量政策清洗重切。"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.api.deps import get_current_user, get_llm_clients
+from app.api.v1 import admin as admin_module
+from app.core.database import get_db
+from app.main import create_app
+from app.models import (
+    Base,
+    NoticeChunk,
+    NoticeSnapshot,
+    PolicyChunk,
+    PolicyDocument,
+    PolicyRelation,
+    ProcessChecklist,
+    User,
+)
+from app.services.ingestion.notice_chunker import replace_notice_chunks
+from app.services.ingestion.parser import sha256_text
+from app.services.llm import EmbeddingOutcome
+from app.services.llm.client import CallMetadata
+
+ADMIN = User(
+    id=1,
+    username="admin",
+    password_hash="not-used",
+    role="admin",
+    student_type="本科生",
+    is_active=True,
+)
+
+
+class FakeBM25:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def rebuild_from_db(self, _session: AsyncSession) -> None:
+        self.calls += 1
+
+    def health(self) -> dict[str, Any]:
+        return {"status": "ready", "notices": 0, "rebuilt_at": "fake"}
+
+
+@pytest.fixture(autouse=True)
+def fake_bm25(monkeypatch: pytest.MonkeyPatch) -> FakeBM25:
+    """转换与重切路由会重建 BM25，测试中隔离全局索引状态。"""
+
+    fake = FakeBM25()
+    monkeypatch.setattr(admin_module, "bm25_index", fake)
+    return fake
+
+
+class FakeEmbeddingClient:
+    is_configured = True
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def embed_texts(
+        self,
+        texts: list[str],
+        *,
+        batch_size: int = 16,
+    ) -> EmbeddingOutcome:
+        self.calls += 1
+        return EmbeddingOutcome(
+            vectors=[
+                [1.0, float(index % 5 + 1)] for index, _ in enumerate(texts)
+            ],
+            metadata=CallMetadata(
+                provider="zhipu",
+                model="fake-embedding",
+                prompt_tokens=len(texts),
+            ),
+        )
+
+
+@pytest_asyncio.fixture
+async def full_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    yield factory
+    await engine.dispose()
+
+
+@asynccontextmanager
+async def _client(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    embedding: Any | None = None,
+) -> AsyncIterator[AsyncClient]:
+    app = create_app()
+
+    async def override_get_db() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            try:
+                yield session
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def override_user() -> User:
+        return ADMIN
+
+    clients = SimpleNamespace(
+        embedding=embedding or FakeEmbeddingClient(),
+        deepseek=None,
+    )
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_user
+    app.dependency_overrides[get_llm_clients] = lambda: clients
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+def _policy(
+    title: str,
+    *,
+    source_portal: str = "open",
+    source_url: str | None = None,
+    attachment_url: str | None = None,
+    raw_text: str | None = None,
+    issue_date: date | None = date(2025, 9, 1),
+    status: str = "effective",
+) -> PolicyDocument:
+    return PolicyDocument(
+        title=title,
+        source_portal=source_portal,
+        category=None,
+        source_url=source_url,
+        attachment_url=attachment_url,
+        issue_date=issue_date,
+        effective_date=None,
+        status=status,
+        applicable_grades=["all"],
+        applicable_student_types=["本科生"],
+        raw_text=raw_text,
+        content_hash=sha256_text(f"{title}|{source_portal}|{raw_text}|{source_url}"),
+    )
+
+
+def _notice(
+    title: str,
+    *,
+    content: str | None,
+    source_portal: str = "zufe",
+    publish_date: date | None = date(2025, 10, 8),
+    attachment_links: list[Any] | None = None,
+) -> NoticeSnapshot:
+    return NoticeSnapshot(
+        title=title,
+        source_portal=source_portal,
+        notice_type="notice",
+        source_url=f"https://www.zufe.edu.cn/info/{abs(hash(title))}.htm",
+        publish_date=publish_date,
+        fetched_at=datetime(2026, 12, 4, tzinfo=UTC),
+        content=content,
+        attachment_links=attachment_links or [],
+        is_expired=False,
+        is_pinned=False,
+        embedding=None,
+    )
+
+
+async def _count(session: AsyncSession, model: type, *conditions: Any) -> int:
+    statement = select(func.count(model.id))
+    if conditions:
+        statement = statement.where(*conditions)
+    return int(await session.scalar(statement) or 0)
+
+
+@pytest.mark.asyncio
+async def test_convert_policy_to_notice_maps_open_to_zufe(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    attachment_url = "https://open.zufe.edu.cn/files/qingong.pdf"
+    async with full_db() as session:
+        policy = _policy(
+            "勤工助学管理办法",
+            source_url=None,
+            attachment_url=attachment_url,
+            raw_text=None,
+        )
+        previous = _policy("旧版勤工助学办法", status="repealed")
+        session.add_all([policy, previous])
+        await session.flush()
+        session.add_all(
+            [
+                PolicyChunk(
+                    document_id=policy.id,
+                    content="第一条 为规范勤工助学岗位管理，制定本办法。",
+                    chunk_index=0,
+                    metadata_json={},
+                ),
+                PolicyChunk(
+                    document_id=policy.id,
+                    content="第二条 申请材料包括岗位申请表与家庭经济困难证明。",
+                    chunk_index=1,
+                    metadata_json={},
+                ),
+                PolicyRelation(
+                    new_doc_id=policy.id,
+                    old_doc_id=previous.id,
+                    relation_type="supersedes",
+                    evidence_clause="原《旧版勤工助学办法》同时废止。",
+                ),
+            ]
+        )
+        await session.commit()
+        policy_id = policy.id
+
+    embedding = FakeEmbeddingClient()
+    async with _client(full_db, embedding=embedding) as client:
+        response = await client.post(
+            f"/api/v1/admin/policies/{policy_id}/convert-to-notice",
+            json={"notice_type": "guide", "is_pinned": True},
+        )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["source_kind"] == "policy"
+    assert data["target_kind"] == "notice"
+    assert data["notice"]["source_portal"] == "zufe"
+    assert data["notice"]["source_url"] == attachment_url
+    assert data["notice"]["notice_type"] == "guide"
+    assert data["notice"]["is_pinned"] is True
+    assert data["notice"]["publish_date"] == "2025-09-01"
+    assert data["chunk_count"] > 0
+    assert embedding.calls > 0
+
+    async with full_db() as session:
+        assert await session.get(PolicyDocument, policy_id) is None
+        assert await _count(session, PolicyChunk) == 0
+        assert await _count(session, PolicyRelation) == 0
+        notice = await session.scalar(select(NoticeSnapshot))
+        assert notice is not None
+        assert notice.source_portal == "zufe"
+        assert notice.attachment_links == [attachment_url]
+        assert "第一条" in (notice.content or "")
+        chunks = list(
+            await session.scalars(
+                select(NoticeChunk).where(NoticeChunk.notice_id == notice.id)
+            )
+        )
+        assert len(chunks) == data["chunk_count"]
+        assert all(chunk.embedding for chunk in chunks)
+
+
+@pytest.mark.asyncio
+async def test_convert_policy_to_notice_requires_source_url(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with full_db() as session:
+        policy = _policy("无链接政策", source_url=None, attachment_url=None)
+        session.add(policy)
+        await session.commit()
+        policy_id = policy.id
+
+    async with _client(full_db) as client:
+        response = await client.post(
+            f"/api/v1/admin/policies/{policy_id}/convert-to-notice",
+            json={"notice_type": "notice"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "SOURCE_URL_REQUIRED"
+
+    async with full_db() as session:
+        assert await session.get(PolicyDocument, policy_id) is not None
+        assert await _count(session, NoticeSnapshot) == 0
+
+
+@pytest.mark.asyncio
+async def test_convert_notice_to_policy_maps_zufe_and_migrates_checklist(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    first_attachment = "https://www.zufe.edu.cn/files/apply.docx"
+    async with full_db() as session:
+        notice = _notice(
+            "关于开展2025年勤工助学岗位申请的通知",
+            content=(
+                "浙江财经大学文件\n"
+                "浙财大学〔2025〕12号\n"
+                "第一条 为规范勤工助学岗位申请，制定本通知。\n"
+                "第二条 申请材料包括岗位申请表和家庭经济困难证明。"
+            ),
+            attachment_links=[
+                {"name": "岗位申请表", "url": first_attachment},
+                "javascript:alert(1)",
+            ],
+        )
+        session.add(notice)
+        await session.flush()
+        await replace_notice_chunks(session, notice)
+        checklist = ProcessChecklist(
+            process_name="勤工助学申请",
+            category="学生资助",
+            steps_json={"steps": ["提交申请"]},
+            source_doc_ids=[],
+            source_notice_ids=[notice.id],
+        )
+        session.add(checklist)
+        await session.commit()
+        notice_id = notice.id
+        checklist_id = checklist.id
+
+    embedding = FakeEmbeddingClient()
+    async with _client(full_db, embedding=embedding) as client:
+        response = await client.post(
+            f"/api/v1/admin/notices/{notice_id}/convert-to-policy",
+            json={
+                "category": "学生资助",
+                "status": "effective",
+                "applicable_grades": ["2024"],
+            },
+        )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["source_kind"] == "notice"
+    assert data["target_kind"] == "policy"
+    assert data["document"]["source_portal"] == "open"
+    assert data["document"]["category"] == "学生资助"
+    assert data["document"]["status"] == "effective"
+    assert data["document"]["applicable_grades"] == ["2024"]
+    assert data["document"]["issue_date"] == "2025-10-08"
+    assert data["document"]["attachment_url"] == first_attachment
+    assert data["chunk_count"] > 0
+    assert data["migrated_checklists"] == [checklist_id]
+    assert embedding.calls > 0
+
+    async with full_db() as session:
+        assert await session.get(NoticeSnapshot, notice_id) is None
+        assert await _count(session, NoticeChunk) == 0
+        document = await session.scalar(select(PolicyDocument))
+        assert document is not None
+        assert document.source_portal == "open"
+        assert document.source_url is not None
+        assert document.attachment_url == first_attachment
+        chunks = list(
+            await session.scalars(
+                select(PolicyChunk).where(PolicyChunk.document_id == document.id)
+            )
+        )
+        assert len(chunks) == data["chunk_count"]
+        assert all(chunk.embedding for chunk in chunks)
+        migrated = await session.get(ProcessChecklist, checklist_id)
+        assert migrated is not None
+        assert migrated.source_notice_ids == []
+        assert migrated.source_doc_ids == [document.id]
+
+
+@pytest.mark.asyncio
+async def test_convert_notice_to_policy_rejects_empty_content(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with full_db() as session:
+        notice = _notice("纯图片通知", content=None)
+        session.add(notice)
+        await session.commit()
+        notice_id = notice.id
+
+    async with _client(full_db) as client:
+        response = await client.post(
+            f"/api/v1/admin/notices/{notice_id}/convert-to-policy",
+            json={},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "NOTICE_CONTENT_EMPTY"
+
+    async with full_db() as session:
+        assert await session.get(NoticeSnapshot, notice_id) is not None
+
+
+@pytest.mark.asyncio
+async def test_rechunk_single_and_batch_is_idempotent(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    raw_one = (
+        "关于开展勤工助学工作的通知\n"
+        "第一条 勤工助学岗位申请材料包括\n"
+        "岗位申请表和家庭经济困难证明。\n"
+        "第二条 学院初审后报学生处复审。"
+    )
+    raw_two = "第一条 奖学金评审坚持公开公平公正。\n第二条 公示期不少于五个工作日。"
+    async with full_db() as session:
+        first = _policy("勤工助学通知", raw_text=raw_one)
+        second = _policy("奖学金评审办法", source_portal="jwc", raw_text=raw_two)
+        session.add_all([first, second])
+        await session.flush()
+        session.add_all(
+            [
+                PolicyChunk(
+                    document_id=first.id,
+                    content=raw_one,
+                    chunk_index=0,
+                    metadata_json={},
+                ),
+                PolicyChunk(
+                    document_id=second.id,
+                    content=raw_two,
+                    chunk_index=0,
+                    metadata_json={},
+                ),
+            ]
+        )
+        await session.commit()
+        first_id, second_id = first.id, second.id
+
+    embedding = FakeEmbeddingClient()
+    async with _client(full_db, embedding=embedding) as client:
+        single_first = await client.post(
+            "/api/v1/admin/policies/rechunk",
+            json={"policy_id": first_id},
+        )
+        assert single_first.status_code == 200
+        first_payload = single_first.json()
+        assert first_payload["policy_ids"] == [first_id]
+        assert first_payload["chunk_count"] > 0
+        assert first_payload["embedded_chunks"] == first_payload["chunk_count"]
+
+        async with full_db() as session:
+            first_snapshot = list(
+                await session.scalars(
+                    select(PolicyChunk.content)
+                    .where(PolicyChunk.document_id == first_id)
+                    .order_by(PolicyChunk.chunk_index)
+                )
+            )
+            first_raw = (
+                await session.get(PolicyDocument, first_id)
+            ).raw_text
+            second_snapshot = list(
+                await session.scalars(
+                    select(PolicyChunk.content)
+                    .where(PolicyChunk.document_id == second_id)
+                    .order_by(PolicyChunk.chunk_index)
+                )
+            )
+            second_raw = (
+                await session.get(PolicyDocument, second_id)
+            ).raw_text
+
+        single_second = await client.post(
+            "/api/v1/admin/policies/rechunk",
+            json={"policy_id": first_id},
+        )
+        assert single_second.status_code == 200
+        assert single_second.json()["chunk_count"] == first_payload["chunk_count"]
+
+        async with full_db() as session:
+            assert (
+                list(
+                    await session.scalars(
+                        select(PolicyChunk.content)
+                        .where(PolicyChunk.document_id == first_id)
+                        .order_by(PolicyChunk.chunk_index)
+                    )
+                )
+                == first_snapshot
+            )
+            assert (await session.get(PolicyDocument, first_id)).raw_text == first_raw
+            # 单篇重切不影响未指定的政策。
+            assert (
+                list(
+                    await session.scalars(
+                        select(PolicyChunk.content)
+                        .where(PolicyChunk.document_id == second_id)
+                        .order_by(PolicyChunk.chunk_index)
+                    )
+                )
+                == second_snapshot
+            )
+            assert (await session.get(PolicyDocument, second_id)).raw_text == second_raw
+
+        batch_first = await client.post("/api/v1/admin/policies/rechunk", json={})
+        assert batch_first.status_code == 200
+        batch_payload = batch_first.json()
+        assert sorted(batch_payload["policy_ids"]) == [first_id, second_id]
+        # 第二篇重切后会按条款拆成多片，只需保证批量结果稳定且包含两篇。
+        assert batch_payload["chunk_count"] >= first_payload["chunk_count"] + 1
+
+        batch_second = await client.post("/api/v1/admin/policies/rechunk", json={})
+        assert batch_second.status_code == 200
+        assert batch_second.json()["chunk_count"] == batch_payload["chunk_count"]
+
+    async with full_db() as session:
+        chunks = list(await session.scalars(select(PolicyChunk)))
+        assert len(chunks) == batch_payload["chunk_count"]
+        assert all(chunk.embedding for chunk in chunks)

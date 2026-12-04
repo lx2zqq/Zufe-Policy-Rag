@@ -114,6 +114,74 @@ class PolicyMutationResponse(BaseModel):
     message: str
 
 
+class PolicyToNoticeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    notice_type: NoticeType = "notice"
+    source_portal: Literal["xsgl", "jwc", "zufe"] | None = None
+    source_url: str | None = Field(default=None, max_length=2000)
+    is_pinned: bool = False
+
+    @field_validator("source_url", mode="before")
+    @classmethod
+    def blank_url_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+
+class NoticeToPolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    source_portal: SourcePortal | None = None
+    category: str | None = Field(default=None, max_length=100)
+    status: PolicyStatus | None = None
+    applicable_grades: list[str] | None = None
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def blank_category_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("applicable_grades")
+    @classmethod
+    def normalize_grades(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized = [item.strip() for item in value if item.strip()]
+        return normalized or None
+
+
+class ContentConversionResponse(BaseModel):
+    source_kind: Literal["policy", "notice"]
+    target_kind: Literal["notice", "policy"]
+    notice: NoticeListItem | None = None
+    document: PolicyListItem | None = None
+    chunk_count: int
+    source_portal: str
+    migrated_checklists: list[int] = Field(default_factory=list)
+    message: str
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PolicyRechunkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy_id: int | None = Field(default=None, gt=0)
+
+
+class PolicyRechunkResponse(BaseModel):
+    policy_ids: list[int] = Field(default_factory=list)
+    chunk_count: int = 0
+    embedded_chunks: int = 0
+    message: str
+    warnings: list[str] = Field(default_factory=list)
+
+
 class PolicyRelationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 

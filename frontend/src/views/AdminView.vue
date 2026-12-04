@@ -88,13 +88,21 @@ async function handleRefresh(): Promise<void> {
   await Promise.all([loadReport(), loadSyncStatus()])
 }
 
-function handlePoliciesChanged(): void {
+function handlePoliciesChanged(payload?: { notices?: boolean }): void {
   freshness.bumpPolicies()
+  // 政策转通知后通知库同样变化，需要让前台通知页静默刷新。
+  if (payload?.notices) {
+    freshness.bumpNotices()
+  }
   void loadReport()
 }
 
-function handleNoticesChanged(): void {
+function handleNoticesChanged(payload?: { policies?: boolean }): void {
   freshness.bumpNotices()
+  // 通知转政策后政策库同样变化。
+  if (payload?.policies) {
+    freshness.bumpPolicies()
+  }
   void loadReport()
 }
 
