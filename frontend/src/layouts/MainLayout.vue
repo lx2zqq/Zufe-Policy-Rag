@@ -26,6 +26,10 @@ const navItems: NavItem[] = [
   { path: '/admin', title: '管理', adminOnly: true },
 ]
 
+const cachedViews = ['ChatView', 'VersionCompareView', 'ProcessView', 'NoticeView', 'AdminView']
+// 退出登录或切换账号时 key 变化，KeepAlive 实例重建并清空全部页面缓存。
+const keepAliveKey = computed(() => auth.user?.id ?? 'guest')
+
 const visibleNav = computed(() => navItems.filter((item) => !item.adminOnly || auth.isAdmin))
 const userInitial = computed(() => auth.user?.username.slice(0, 1).toUpperCase() ?? '访')
 const userMeta = computed(() => {
@@ -110,7 +114,11 @@ function goLogin(): void {
     </header>
 
     <main class="app-main">
-      <RouterView />
+      <RouterView v-slot="{ Component }">
+        <KeepAlive :include="cachedViews" :key="keepAliveKey">
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
     </main>
   </div>
 </template>

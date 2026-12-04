@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  onActivated,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -18,15 +19,17 @@ import type {
   NoticeSourcePortal,
   NoticeType,
 } from '@/api/notices'
+import { useFreshnessStore } from '@/stores/freshness'
 import {
   NOTICE_SOURCE_PORTAL_LABELS,
   NOTICE_TYPE_LABELS,
   errorMessage,
   formatDate,
-  formatDateTime,
   safeExternalUrl,
   truncate,
 } from '@/utils/display'
+
+defineOptions({ name: 'NoticeView' })
 
 interface ResolvedAttachment {
   name: string
@@ -55,6 +58,9 @@ const filters = reactive<{
 
 const route = useRoute()
 const router = useRouter()
+const freshness = useFreshnessStore()
+// 记录最近一次同步通知数据的版本，激活时据此判断是否需要静默刷新。
+const seenNoticesVersion = ref(freshness.noticesVersion)
 const result = ref({
   items: [] as NoticeListItem[],
   page: 1,
@@ -65,6 +71,7 @@ const result = ref({
 const loading = ref(false)
 const loadError = ref('')
 const expandedIds = ref<number[]>([])
+const calendarExpandedIds = ref<number[]>([])
 let searchTimer: number | undefined
 let loadRequestSeq = 0
 
@@ -97,18 +104,41 @@ onBeforeUnmount(() => {
   }
 })
 
+onActivated(() => {
+  // 缓存页重新激活时补处理带 keyword 进入的场景，并同步管理端改动。
+  const keywordApplied = route.name === 'notices' ? applyRouteKeyword() : false
+  if (seenNoticesVersion.value !== freshness.noticesVersion) {
+    seenNoticesVersion.value = freshness.noticesVersion
+    // keyword 触发的加载已拿到最新数据，此时只需刷新校历。
+    if (!keywordApplied) {
+      void loadNotices({ silent: true, preserveExpanded: true })
+    }
+    void loadCalendar()
+  }
+})
+
 watch(
   () => route.query.keyword,
   () => {
-    const keyword = routeKeyword()
-    if (!keyword || keyword === filters.keyword) {
+    // 缓存期间 watch 仍会触发，非当前页时忽略其他路由的 query 变化。
+    if (route.name !== 'notices') {
       return
     }
-    filters.keyword = keyword
-    filters.semesterOnly = false
-    applyFilters()
+    applyRouteKeyword()
   },
 )
+
+function applyRouteKeyword(): boolean {
+  const keyword = routeKeyword()
+  if (!keyword || keyword === filters.keyword) {
+    return false
+  }
+  filters.keyword = keyword
+  // 从办事清单跳到往期来源通知时，关闭“本学期”筛选避免显示空页。
+  filters.semesterOnly = false
+  applyFilters()
+  return true
+}
 
 function routeKeyword(): string {
   const raw = route.query.keyword
@@ -150,10 +180,14 @@ function askAboutNotice(notice: NoticeListItem): void {
   })
 }
 
-async function loadNotices(): Promise<void> {
+async function loadNotices(
+  options: { silent?: boolean; preserveExpanded?: boolean } = {},
+): Promise<void> {
   const requestId = ++loadRequestSeq
-  loading.value = true
-  loadError.value = ''
+  if (!options.silent) {
+    loading.value = true
+    loadError.value = ''
+  }
   try {
     const response = await listNotices({
       page: result.value.page,
@@ -168,12 +202,20 @@ async function loadNotices(): Promise<void> {
       return
     }
     result.value = response
-    expandedIds.value = []
+    if (options.preserveExpanded) {
+      // 刷新后仅保留仍存在的通知的展开状态。
+      const validIds = new Set(response.items.map((item) => item.id))
+      expandedIds.value = expandedIds.value.filter((id) => validIds.has(id))
+    } else {
+      expandedIds.value = []
+    }
   } catch (error) {
     if (requestId !== loadRequestSeq) {
       return
     }
-    loadError.value = errorMessage(error, '通知加载失败')
+    if (!options.silent) {
+      loadError.value = errorMessage(error, '通知加载失败')
+    }
   } finally {
     if (requestId === loadRequestSeq) {
       loading.value = false
@@ -192,6 +234,9 @@ async function loadCalendar(): Promise<void> {
       page_size: 5,
     })
     calendarNotices.value = response.items
+    // 刷新后仅保留仍存在的校历的展开状态。
+    const validIds = new Set(response.items.map((item) => item.id))
+    calendarExpandedIds.value = calendarExpandedIds.value.filter((id) => validIds.has(id))
   } catch {
     calendarNotices.value = []
   } finally {
@@ -251,6 +296,30 @@ function contentText(notice: NoticeListItem): string {
     return '正文暂未采集'
   }
   return isExpanded(notice.id) ? content : truncate(content, 240)
+}
+
+function isCalendarLong(notice: NoticeListItem): boolean {
+  return Boolean(notice.content && notice.content.trim().length > 120)
+}
+
+function isCalendarExpanded(id: number): boolean {
+  return calendarExpandedIds.value.includes(id)
+}
+
+function toggleCalendarExpanded(id: number): void {
+  if (isCalendarExpanded(id)) {
+    calendarExpandedIds.value = calendarExpandedIds.value.filter((item) => item !== id)
+  } else {
+    calendarExpandedIds.value = [...calendarExpandedIds.value, id]
+  }
+}
+
+function calendarContentText(notice: NoticeListItem): string {
+  const content = notice.content?.trim() ?? ''
+  if (!content) {
+    return ''
+  }
+  return isCalendarExpanded(notice.id) ? content : truncate(content, 120)
 }
 
 function rawAttachment(link: NoticeAttachmentLink): ResolvedAttachment {
@@ -446,8 +515,7 @@ function typeClass(type: NoticeType): string {
 
               <h3>{{ notice.title }}</h3>
               <p class="notice-sub">
-                {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal }} · 抓取
-                {{ formatDateTime(notice.fetched_at) }}
+                {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal }}
               </p>
               <p class="notice-content" :class="{ expanded: isExpanded(notice.id) }">
                 {{ contentText(notice) }}
@@ -546,12 +614,19 @@ function typeClass(type: NoticeType): string {
               {{ notice.title }}
             </a>
             <span v-else class="calendar-title">{{ notice.title }}</span>
-            <p class="calendar-sub">
-              {{ formatDate(notice.publish_date) }} · 抓取 {{ formatDateTime(notice.fetched_at) }}
-            </p>
+            <p class="calendar-sub">{{ formatDate(notice.publish_date) }}</p>
             <p v-if="notice.content" class="calendar-excerpt">
-              {{ truncate(notice.content, 120) }}
+              {{ calendarContentText(notice) }}
             </p>
+            <button
+              v-if="isCalendarLong(notice)"
+              type="button"
+              class="expand-button calendar-expand"
+              :aria-expanded="isCalendarExpanded(notice.id)"
+              @click="toggleCalendarExpanded(notice.id)"
+            >
+              {{ isCalendarExpanded(notice.id) ? '收起' : '展开' }}
+            </button>
             <button
               type="button"
               class="calendar-ask"

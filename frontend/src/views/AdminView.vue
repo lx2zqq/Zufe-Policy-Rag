@@ -19,7 +19,10 @@ import HealthDashboard from '@/components/admin/HealthDashboard.vue'
 import NoticeAdmin from '@/components/admin/NoticeAdmin.vue'
 import ProcessAdmin from '@/components/admin/ProcessAdmin.vue'
 import RelationAdmin from '@/components/admin/RelationAdmin.vue'
+import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage } from '@/utils/display'
+
+defineOptions({ name: 'AdminView' })
 
 type TabKey = 'documents' | 'relations' | 'notices' | 'feedbacks' | 'processes'
 
@@ -36,6 +39,7 @@ const tabs: TabItem[] = [
   { key: 'processes', label: '办事清单' },
 ]
 
+const freshness = useFreshnessStore()
 const report = ref<HealthReportResponse | null>(null)
 const reportLoading = ref(true)
 const reportError = ref('')
@@ -71,6 +75,26 @@ async function loadSyncStatus(): Promise<void> {
   }
 }
 
+// 仪表盘的“刷新”同时更新健康报告与同步状态。
+async function handleRefresh(): Promise<void> {
+  await Promise.all([loadReport(), loadSyncStatus()])
+}
+
+function handlePoliciesChanged(): void {
+  freshness.bumpPolicies()
+  void loadReport()
+}
+
+function handleNoticesChanged(): void {
+  freshness.bumpNotices()
+  void loadReport()
+}
+
+function handleProcessesChanged(): void {
+  freshness.bumpProcesses()
+  void loadReport()
+}
+
 async function handleRebuild(): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -94,6 +118,9 @@ async function handleRebuild(): Promise<void> {
     } else {
       ElMessage.success(summary)
     }
+    // 索引重建影响政策与通知的检索结果，两处前台数据都需要刷新。
+    freshness.bumpPolicies()
+    freshness.bumpNotices()
     await loadReport()
   } catch (error) {
     ElMessage.error(errorMessage(error, '索引重建失败'))
@@ -130,6 +157,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
     } else {
       ElMessage.success(summary)
     }
+    freshness.bumpNotices()
     await Promise.all([loadReport(), loadSyncStatus()])
     // 通知快照已变化，联动通知管理列表重新拉取。
     noticeRefreshToken.value += 1
@@ -151,7 +179,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
       :busy="busyAction"
       :sync-status="syncStatus"
       :sync-status-error="syncStatusError"
-      @refresh="loadReport"
+      @refresh="handleRefresh"
       @rebuild="handleRebuild"
       @sync-notices="handleSyncNotices"
     />
@@ -169,18 +197,26 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
     </nav>
 
     <div class="admin-content">
-      <DocumentAdmin v-if="activeTab === 'documents'" @changed="loadReport" />
-      <RelationAdmin v-else-if="activeTab === 'relations'" @changed="loadReport" />
-      <NoticeAdmin
-        v-else-if="activeTab === 'notices'"
-        :refresh-token="noticeRefreshToken"
-        @changed="loadReport"
-      />
-      <FeedbackAdmin
-        v-else-if="activeTab === 'feedbacks'"
-        @changed="loadReport"
-      />
-      <ProcessAdmin v-else @changed="loadReport" />
+      <KeepAlive>
+        <DocumentAdmin
+          v-if="activeTab === 'documents'"
+          @changed="handlePoliciesChanged"
+        />
+        <RelationAdmin
+          v-else-if="activeTab === 'relations'"
+          @changed="handlePoliciesChanged"
+        />
+        <NoticeAdmin
+          v-else-if="activeTab === 'notices'"
+          :refresh-token="noticeRefreshToken"
+          @changed="handleNoticesChanged"
+        />
+        <FeedbackAdmin
+          v-else-if="activeTab === 'feedbacks'"
+          @changed="loadReport"
+        />
+        <ProcessAdmin v-else @changed="handleProcessesChanged" />
+      </KeepAlive>
     </div>
   </section>
 </template>

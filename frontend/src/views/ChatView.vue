@@ -3,6 +3,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   computed,
   nextTick,
+  onActivated,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -24,6 +25,7 @@ import SourcePanel from '@/components/SourcePanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import type { ChatMessage } from '@/stores/chat'
+import { useFreshnessStore } from '@/stores/freshness'
 import {
   RATING_LABELS,
   errorMessage,
@@ -31,10 +33,20 @@ import {
   formatTokenCount,
 } from '@/utils/display'
 
+defineOptions({ name: 'ChatView' })
+
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const chat = useChatStore()
+const freshness = useFreshnessStore()
+
+// 记录最近一次刷新概览时的数据版本，页面重新激活后按版本差异静默刷新。
+const seenOverviewVersions = reactive({
+  policies: freshness.policiesVersion,
+  notices: freshness.noticesVersion,
+  processes: freshness.processesVersion,
+})
 
 const gradeOptions = computed(() => {
   const currentYear = new Date().getFullYear()
@@ -208,9 +220,30 @@ onBeforeUnmount(() => {
   }
 })
 
+onActivated(() => {
+  // 缓存页重新激活时补处理带 draft/q 进入的场景，并同步管理端改动后的概览计数。
+  if (route.name === 'chat') {
+    void consumeRouteDraft()
+  }
+  if (
+    seenOverviewVersions.policies !== freshness.policiesVersion ||
+    seenOverviewVersions.notices !== freshness.noticesVersion ||
+    seenOverviewVersions.processes !== freshness.processesVersion
+  ) {
+    seenOverviewVersions.policies = freshness.policiesVersion
+    seenOverviewVersions.notices = freshness.noticesVersion
+    seenOverviewVersions.processes = freshness.processesVersion
+    void loadOverview()
+  }
+})
+
 watch(
   () => [route.query.draft, route.query.q],
   () => {
+    // 缓存期间 watch 仍会触发，非当前页时忽略其他路由的 query 变化。
+    if (route.name !== 'chat') {
+      return
+    }
     void consumeRouteDraft()
   },
 )

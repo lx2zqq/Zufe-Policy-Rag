@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onActivated, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import { listProcesses } from '@/api/processes'
 import type { ProcessChecklistItem } from '@/api/processes'
 import PillTabs from '@/components/common/PillTabs.vue'
+import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage, formatDateTime, isMissingField } from '@/utils/display'
 
+defineOptions({ name: 'ProcessView' })
+
 const router = useRouter()
+const freshness = useFreshnessStore()
+// 记录最近一次同步办事清单的版本，激活时据此判断是否需要静默刷新。
+const seenProcessesVersion = ref(freshness.processesVersion)
 
 const processes = ref<ProcessChecklistItem[]>([])
 const loading = ref(true)
@@ -15,6 +21,8 @@ const loadError = ref('')
 const activeCategory = ref('全部')
 const activeId = ref<number | null>(null)
 const detailRef = ref<HTMLElement | null>(null)
+// 递增请求序号：静默刷新与用户切换并发时，只接受最后一次请求的响应。
+let loadRequestSeq = 0
 
 const categories = computed(() => {
   const values = Array.from(
@@ -86,16 +94,56 @@ onMounted(() => {
   void loadProcesses()
 })
 
-async function loadProcesses(): Promise<void> {
-  loading.value = true
-  loadError.value = ''
+onActivated(() => {
+  // 缓存页重新激活时，管理端有改动则静默刷新并保留当前分类与选中事项。
+  if (seenProcessesVersion.value !== freshness.processesVersion) {
+    seenProcessesVersion.value = freshness.processesVersion
+    void loadProcesses({ silent: true, preserveSelection: true })
+  }
+})
+
+async function loadProcesses(
+  options: { silent?: boolean; preserveSelection?: boolean } = {},
+): Promise<void> {
+  const requestId = ++loadRequestSeq
+  const previousId = activeId.value
+  if (!options.silent) {
+    loading.value = true
+    loadError.value = ''
+  }
   try {
-    processes.value = await listProcesses()
-    activeId.value = processes.value[0]?.id ?? null
+    const items = await listProcesses()
+    if (requestId !== loadRequestSeq) {
+      return
+    }
+    processes.value = items
+    if (options.preserveSelection) {
+      // 原分类可能已被删除，回退到“全部”再挑选选中项。
+      if (
+        activeCategory.value !== '全部' &&
+        !processes.value.some((item) => item.category === activeCategory.value)
+      ) {
+        activeCategory.value = '全部'
+      }
+      const kept = filteredProcesses.value.some((item) => item.id === previousId)
+      if (!kept) {
+        activeId.value = filteredProcesses.value[0]?.id ?? null
+      }
+    } else {
+      activeId.value = processes.value[0]?.id ?? null
+    }
   } catch (error) {
-    loadError.value = errorMessage(error, '办事清单加载失败')
+    if (requestId !== loadRequestSeq) {
+      return
+    }
+    if (!options.silent) {
+      loadError.value = errorMessage(error, '办事清单加载失败')
+    }
   } finally {
-    loading.value = false
+    // 最新一次请求负责收尾，避免静默请求覆盖掉未完成请求的 loading 状态。
+    if (requestId === loadRequestSeq) {
+      loading.value = false
+    }
   }
 }
 

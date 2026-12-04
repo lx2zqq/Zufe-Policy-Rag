@@ -53,6 +53,13 @@ const chunkGroups = computed<ChunkGroup[]>(() => {
   return groups
 })
 
+const sourceUrl = computed(() => safeExternalUrl(props.detail?.document.source_url))
+const attachmentUrl = computed(() => safeExternalUrl(props.detail?.document.attachment_url))
+// 附件地址与原文地址规范化后一致时视为重复，只保留“官方原文”入口。
+const attachmentIsDistinct = computed(
+  () => Boolean(attachmentUrl.value && attachmentUrl.value !== sourceUrl.value),
+)
+
 const primaryRelation = computed<PolicyRelationLink | null>(() => {
   const document = props.detail?.document
   const relations = props.detail?.relations ?? []
@@ -102,9 +109,9 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
             {{ POLICY_STATUS_LABELS[detail.document.status] ?? detail.document.status }}
           </span>
           <a
-            v-if="safeExternalUrl(detail.document.source_url)"
+            v-if="sourceUrl"
             class="reader-source-link"
-            :href="safeExternalUrl(detail.document.source_url) ?? undefined"
+            :href="sourceUrl ?? undefined"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -121,9 +128,9 @@ function relationPartner(relation: PolicyRelationLink, side: 'old' | 'new'): str
             </svg>
           </a>
           <a
-            v-if="safeExternalUrl(detail.document.attachment_url)"
+            v-if="attachmentIsDistinct"
             class="reader-source-link is-attachment"
-            :href="safeExternalUrl(detail.document.attachment_url) ?? undefined"
+            :href="attachmentUrl ?? undefined"
             target="_blank"
             rel="noopener noreferrer"
           >

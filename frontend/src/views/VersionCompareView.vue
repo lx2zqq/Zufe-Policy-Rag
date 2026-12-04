@@ -2,6 +2,7 @@
 import {
   computed,
   nextTick,
+  onActivated,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -29,11 +30,14 @@ import PolicyCatalogPanel from '@/components/policy/PolicyCatalogPanel.vue'
 import PolicyDetailPanel from '@/components/policy/PolicyDetailPanel.vue'
 import PolicyDiffPanel from '@/components/policy/PolicyDiffPanel.vue'
 import PolicyFilterBar from '@/components/policy/PolicyFilterBar.vue'
+import { useFreshnessStore } from '@/stores/freshness'
 import {
   POLICY_STATUS_LABELS,
   SOURCE_PORTAL_LABELS,
   errorMessage,
 } from '@/utils/display'
+
+defineOptions({ name: 'VersionCompareView' })
 
 type ViewMode = 'reader' | 'compare'
 
@@ -58,8 +62,11 @@ const result = ref({
 })
 const route = useRoute()
 const router = useRouter()
+const freshness = useFreshnessStore()
 const loading = ref(false)
 const listError = ref('')
+// 记录最近一次同步政策数据的版本，激活时据此判断是否需要静默刷新。
+const seenPoliciesVersion = ref(freshness.policiesVersion)
 
 const policyCategories = ref<string[]>([])
 const comparePairs = ref<PolicyRelationLink[]>([])
@@ -146,9 +153,24 @@ onBeforeUnmount(() => {
   }
 })
 
+onActivated(() => {
+  // 缓存页重新激活时补处理带 doc 进入的场景，并同步管理端改动。
+  if (route.name === 'versions') {
+    void openRouteDocument()
+  }
+  if (seenPoliciesVersion.value !== freshness.policiesVersion) {
+    seenPoliciesVersion.value = freshness.policiesVersion
+    void refreshPolicyData()
+  }
+})
+
 watch(
   () => route.query.doc,
   () => {
+    // 缓存期间 watch 仍会触发，非当前页时忽略其他路由的 query 变化。
+    if (route.name !== 'versions') {
+      return
+    }
     void openRouteDocument()
   },
 )
@@ -228,10 +250,33 @@ async function openRouteDocument(): Promise<void> {
   }
 }
 
-async function loadPolicies(): Promise<void> {
+async function refreshPolicyData(): Promise<void> {
+  void loadPolicyMeta()
+  // 静默刷新：保留筛选条件、页码与当前阅读文档，不显示骨架屏。
+  await loadPolicies({ silent: true })
+  const documentId = detail.value?.document.id
+  if (!documentId) {
+    return
+  }
+  try {
+    const response = await getPolicy(documentId)
+    // 请求期间用户已切换到其他文档则丢弃本次结果。
+    if (detail.value?.document.id !== documentId) {
+      return
+    }
+    detail.value = response
+    rememberPolicies([response.document])
+  } catch {
+    // 静默刷新失败时保留当前阅读内容，不打断用户。
+  }
+}
+
+async function loadPolicies(options: { silent?: boolean } = {}): Promise<void> {
   const requestId = ++listRequestSeq
-  loading.value = true
-  listError.value = ''
+  if (!options.silent) {
+    loading.value = true
+    listError.value = ''
+  }
   try {
     const response = await listPolicies({
       page: result.value.page,
@@ -273,8 +318,11 @@ async function loadPolicies(): Promise<void> {
     if (requestId !== listRequestSeq) {
       return
     }
-    listError.value = errorMessage(error, '政策列表加载失败')
+    if (!options.silent) {
+      listError.value = errorMessage(error, '政策列表加载失败')
+    }
   } finally {
+    // 最新一次请求负责收尾，避免静默请求覆盖掉未完成请求的 loading 状态。
     if (requestId === listRequestSeq) {
       loading.value = false
     }

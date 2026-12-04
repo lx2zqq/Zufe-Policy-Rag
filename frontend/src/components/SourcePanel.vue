@@ -5,7 +5,6 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { Citation } from '@/api/qa'
 import {
   citationSourceClass,
-  formatDateTime,
   safeExternalUrl,
   statusLabel,
   statusToneClass,
@@ -198,12 +197,17 @@ onBeforeUnmount(() => {
       <div class="source-meta">
         <span v-if="citation.doc_number">{{ citation.doc_number }}</span>
         <span v-if="citation.clause_number">{{ citation.clause_number }}</span>
-        <span v-if="!citation.doc_number && !citation.clause_number">未标注文号</span>
+        <!-- 校历/通知/指南本无文号，只有正式政策缺失时才需要兜底提示。 -->
+        <span
+          v-if="
+            citation.source_type === '正式政策' &&
+            !citation.doc_number &&
+            !citation.clause_number
+          "
+        >
+          未标注文号
+        </span>
       </div>
-
-      <p v-if="citation.fetched_at" class="source-fetched">
-        抓取于 {{ formatDateTime(citation.fetched_at) }}
-      </p>
 
       <p
         class="source-excerpt"
@@ -424,14 +428,6 @@ onBeforeUnmount(() => {
 .source-meta span + span::before {
   margin-right: 10px;
   content: '·';
-}
-
-.source-fetched {
-  margin: 4px 0 0;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 .source-excerpt {

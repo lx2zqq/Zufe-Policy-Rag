@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import { safeExternalUrl } from '@/utils/display'
+
 type InlineToken =
   | { kind: 'text'; text: string }
   | { kind: 'strong'; text: string }
   | { kind: 'italic'; text: string }
   | { kind: 'code'; text: string }
   | { kind: 'citation'; text: string; index: number }
+  | { kind: 'link'; text: string; url: string }
 
 const props = defineProps<{
   text: string
@@ -20,12 +23,24 @@ const emit = defineEmits<{
 const MAX_CITATION_RANGE = 50
 const CITATION_ITEM = '\\d{1,3}(?:\\s*[-–—~]\\s*\\d{1,3})?'
 const CITATION_CONTENT = `${CITATION_ITEM}(?:\\s*[,、，]\\s*${CITATION_ITEM})*`
+// Markdown 链接必须排在 [n] 角标之前，避免 [1](url) 被拆成角标加普通文本。
+const MARKDOWN_LINK = '\\[[^\\]\\n]+\\]\\([^)\\s]+\\)'
+// 裸 URL 在中文标点、括号与空白处截断，避免把后续正文吞进链接。
+const BARE_URL =
+  "https?:\\/\\/[^\\s<>\"'`*()\\[\\]{}【】《》〈〉「」『』“”‘’…，。；：！？、（）]+"
 const TOKEN_PATTERN = new RegExp(
-  '(\\*\\*.+?\\*\\*|`[^`]+`|' +
+  '(' +
+    MARKDOWN_LINK +
+    '|' +
+    BARE_URL +
+    '|' +
+    '\\*\\*.+?\\*\\*|`[^`]+`|' +
     `\\[${CITATION_CONTENT}\\]|【${CITATION_CONTENT}】` +
     '|\\*[^*\\n]+\\*)',
   'g',
 )
+const MARKDOWN_LINK_RE = /^\[([^\]\n]+)\]\(([^)\s]+)\)$/
+const URL_TRAILING_RE = /[.,;:!?，。；：！？、）\]】》]+$/
 
 const known = computed(() => new Set(props.knownIndices))
 const tokens = computed<InlineToken[]>(() => tokenize(props.text))
@@ -65,7 +80,12 @@ function tokenize(text: string): InlineToken[] {
       result.push({ kind: 'text', text: text.slice(lastIndex, start) })
     }
     const raw = match[0]
-    if (raw.startsWith('[') || raw.startsWith('【')) {
+    const markdownLink = parseMarkdownLink(raw)
+    if (markdownLink) {
+      result.push(markdownLink)
+    } else if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      pushBareUrl(result, raw)
+    } else if (raw.startsWith('[') || raw.startsWith('【')) {
       const indices = parseCitationIndices(raw)
       if (indices) {
         // 复合角标拆成逐个独立可点击的 [n]，与后端解析规则保持一致。
@@ -88,6 +108,33 @@ function tokenize(text: string): InlineToken[] {
     result.push({ kind: 'text', text: text.slice(lastIndex) })
   }
   return result
+}
+
+function parseMarkdownLink(raw: string): InlineToken | null {
+  const match = MARKDOWN_LINK_RE.exec(raw)
+  if (!match) {
+    return null
+  }
+  const url = safeExternalUrl(match[2])
+  if (!url) {
+    return null
+  }
+  return { kind: 'link', text: match[1], url }
+}
+
+function pushBareUrl(result: InlineToken[], raw: string): void {
+  const cleaned = raw.replace(URL_TRAILING_RE, '')
+  const url = safeExternalUrl(cleaned)
+  if (!url) {
+    result.push({ kind: 'text', text: raw })
+    return
+  }
+  const trailing = raw.slice(cleaned.length)
+  result.push({ kind: 'link', text: cleaned, url })
+  if (trailing) {
+    // URL 后紧跟的标点不属于链接，原样保留。
+    result.push({ kind: 'text', text: trailing })
+  }
 }
 </script>
 
@@ -124,6 +171,16 @@ function tokenize(text: string): InlineToken[] {
     >
       {{ token.text }}
     </span>
+    <a
+      v-else-if="token.kind === 'link'"
+      class="inline-link"
+      :href="token.url"
+      target="_blank"
+      rel="noopener noreferrer"
+      @click.stop
+    >
+      {{ token.text }}
+    </a>
     <template v-else>{{ token.text }}</template>
   </template>
 </template>
@@ -191,5 +248,19 @@ function tokenize(text: string): InlineToken[] {
   color: var(--ink-muted);
   background: var(--surface-muted);
   transform: none;
+}
+
+.inline-link {
+  color: var(--indigo);
+  text-decoration: underline;
+  text-decoration-color: rgba(30, 58, 95, 0.35);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.inline-link:hover {
+  color: var(--indigo-deep);
+  text-decoration-color: currentColor;
 }
 </style>
