@@ -1058,7 +1058,12 @@ def build_eval_result(
     citations: list[dict[str, Any]] = []
     for citation in outcome.citations:
         enriched = dict(citation)
-        evidence = evidence_by_index.get(int(citation.get("index", 0)))
+        # 引用已连续重编号时，仍按 original_index 回查完整证据元数据。
+        raw_index = citation.get("original_index", citation.get("index", 0))
+        try:
+            evidence = evidence_by_index.get(int(raw_index))
+        except (TypeError, ValueError):
+            evidence = None
         if evidence is not None:
             enriched.update(
                 {

@@ -35,6 +35,7 @@ from app.services.qa.process_matcher import PROCESS_KEYWORDS, load_process_conte
 from app.services.qa.session_store import (
     check_prior_clarification,
     check_session_access,
+    maybe_refine_session_title,
     persist_qa_record,
     read_prior_context,
     resolve_qa_session,
@@ -527,6 +528,13 @@ class QAService:
             latency_ms=latency_ms,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+        )
+        # 首轮落库后轻量精炼标题；异常/超时静默保留规则标题，不影响回答结果。
+        await maybe_refine_session_title(
+            db,
+            deepseek=self.deepseek,
+            qa_session=qa_session,
+            question=question,
         )
         return build_qaresult(
             outcome,

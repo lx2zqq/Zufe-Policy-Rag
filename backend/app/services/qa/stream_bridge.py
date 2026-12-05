@@ -33,6 +33,8 @@ def build_done_payload(result: QAResult) -> dict[str, Any]:
         "session_id": result.session_id,
         "mode": result.mode,
         "answer": result.answer,
+        # 与正文同步下发重编号后的权威引用，供前端 done 时校准。
+        "citations": result.citations,
         "has_version_conflict": result.has_version_conflict,
         "is_abstained": result.is_abstained,
         "latency_ms": result.latency_ms,

@@ -24,7 +24,18 @@ NUMERIC_FACT_RE = re.compile(
     r"(?<!\d)\d{1,2}\s*[日号]|"
     r"\d+(?:\.\d+)?\s*(?:万元|元|%|％|学分|分|人|名|小时|天|周)"
 )
-SKIP_SENTENCE_RE = re.compile(r"仅供参考|请以|如有疑问|建议咨询|以上信息")
+SKIP_SENTENCE_RE = re.compile(
+    r"仅供参考|请以|如有疑问|建议咨询|以上信息|"
+    r"本次证据池|证据池|未包含|无法依据现有证据|"
+    r"需查阅|身份冲突|以学校|最终以|具体以|"
+    r"未检索到|没有找到|无法确认|无法判断"
+)
+MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
+TABLE_LINE_RE = re.compile(r"^\s*\|")
+LIST_INTRO_RE = re.compile(r"[：:]\s*$")
+PURE_TITLE_RE = re.compile(
+    r"^《[^》]{1,80}》(?:\s*[（(【\[][^（）()【】\[\]]{0,50}[）)】\]])?[。；;，,]?$"
+)
 MAX_CITATION_RANGE = 50
 
 
@@ -77,6 +88,9 @@ def verify_citations(
         return _format_citation(valid_indices, match.group(0))
 
     sanitized = CITATION_RE.sub(sanitize_match, answer)
+    # 有效引用按首次出现顺序重编号为 1..N，正文与 citations 列表同步改写。
+    renumber_map = {old: new for new, old in enumerate(referenced, start=1)}
+    sanitized = _renumber_citation_markers(sanitized, renumber_map)
 
     warnings: list[str] = []
     if invalid:
@@ -92,7 +106,13 @@ def verify_citations(
     if require_citations and evidence and not referenced:
         warnings.append("回答未引用任何有效证据。")
 
-    citations = [evidence_by_index[index].to_citation() for index in referenced]
+    citations: list[dict[str, Any]] = []
+    for old_index in referenced:
+        citation = evidence_by_index[old_index].to_citation()
+        citation["index"] = renumber_map[old_index]
+        # 保留原编号，供离线评测按 evidence_by_index 回查完整证据元数据。
+        citation["original_index"] = old_index
+        citations.append(citation)
     return CitationCheckResult(
         answer=sanitized.strip(),
         citations=citations,
@@ -151,13 +171,43 @@ def _format_citation(indices: list[int], original: str) -> str:
     return f"[{content}]"
 
 
+def _renumber_citation_markers(answer: str, mapping: dict[int, int]) -> str:
+    """按映射改写正文引用；编号未变化时保留模型原始写法。"""
+
+    if not mapping or all(old == new for old, new in mapping.items()):
+        return answer
+
+    def replace(match: re.Match[str]) -> str:
+        mapped = [
+            mapping[index]
+            for index in _citation_indices(match)
+            if index in mapping
+        ]
+        if not mapped:
+            return ""
+        return _format_citation(mapped, match.group(0))
+
+    return CITATION_RE.sub(replace, answer)
+
+
 def _find_missing_citation_sentences(answer: str) -> list[str]:
     missing: list[str] = []
     for raw in SENTENCE_SPLIT_RE.split(answer):
+        stripped_raw = raw.strip()
+        if not stripped_raw:
+            continue
+        # 标题、表格行属于结构或元信息，不应要求逐句标注引用。
+        if MARKDOWN_HEADING_RE.match(stripped_raw) or TABLE_LINE_RE.match(stripped_raw):
+            continue
         sentence = re.sub(r"^[\s#>*\-•\d.、]+", "", raw).strip()
         if len(sentence) < 12 or SKIP_SENTENCE_RE.search(sentence):
             continue
         if CITATION_RE.search(sentence):
+            continue
+        # 列表引导短句和纯书名号标题行通常是元说明，不携带需要引用的结论。
+        if LIST_INTRO_RE.search(sentence) and len(sentence) <= 60:
+            continue
+        if PURE_TITLE_RE.match(sentence):
             continue
         if FACT_HINT_RE.search(sentence) or NUMERIC_FACT_RE.search(sentence):
             missing.append(sentence[:200])

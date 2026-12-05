@@ -52,6 +52,8 @@ const summary = computed(() => {
     } else if (step.toolName === 'get_process_checklist') {
       hasProcess = true
     } else if (step.toolName === 'get_policy_clauses') {
+      // 条款原文读取也计入查阅总数，避免与检索命中数叠加后显示偏少。
+      clauses += extractNumber(step.summary, /(\d+)\s*条/)
       hasClauseRead = true
     }
   }
