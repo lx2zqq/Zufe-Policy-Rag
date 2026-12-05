@@ -14,12 +14,14 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import Settings, settings
 from app.models.base import Base
 from app.models.policy import PolicyChunk, PolicyDocument
+from app.services.agent.planner_executor import AgentRunResult, PlannerExecutor
 from app.services.agent.state import AgentState
 from app.services.agent.tools import ToolContext, build_default_registry
 from app.services.llm.client import CallMetadata, RerankItem, RerankOutcome
 from app.services.llm.deepseek import ChatResult, ChatStreamChunk
 from app.services.qa.pipelines import (
     TRUNCATED_ANSWER_NOTE,
+    execute_g3,
     generate_and_finalize,
     generate_text,
 )
@@ -27,7 +29,12 @@ from app.services.qa.prompts import G2_SYSTEM_PROMPT
 from app.services.retrieval.bm25_index import Bm25Hit, Bm25PolicyEntry
 from app.services.retrieval.hybrid_retriever import HybridRetriever
 from app.services.retrieval.slot_extractor import extract_slots
-from app.services.retrieval.types import Evidence, QuerySlots, VersionContext
+from app.services.retrieval.types import (
+    Evidence,
+    QuerySlots,
+    RetrievalBundle,
+    VersionContext,
+)
 from app.services.retrieval.version_resolver import VersionResolver
 
 ANCHOR_TITLE = "浙江财经大学本科生奖学金评定办法"
@@ -269,6 +276,113 @@ async def test_quoted_title_and_doc_number_anchor_the_named_document(
 
 
 @pytest.mark.asyncio
+async def test_anchor_falls_back_to_doc_number_when_quoted_title_misses(
+    policy_db: async_sessionmaker[AsyncSession],
+) -> None:
+    anchor_id, _other_id, _entries = await _seed_documents(policy_db)
+    question = f"《不存在的奖学金管理办法》（{ANCHOR_DOC_NUMBER}）怎么申请？"
+
+    async with policy_db() as session:
+        context = await VersionResolver().resolve(
+            session,
+            QuerySlots(intent="policy_qa", student_type="本科生"),
+            question=question,
+        )
+
+    assert context.anchor_doc_ids == [anchor_id]
+
+
+@pytest.mark.asyncio
+async def test_g3_search_policy_reuses_initial_anchor_after_query_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial_context = VersionContext(valid_doc_ids=[1], anchor_doc_ids=[1])
+    rewritten_context = VersionContext(valid_doc_ids=[1, 2], anchor_doc_ids=[])
+    resolve_calls = {"count": 0}
+
+    class FakeResolver:
+        async def resolve(self, *_args: Any, **_kwargs: Any) -> VersionContext:
+            resolve_calls["count"] += 1
+            return (
+                initial_context if resolve_calls["count"] == 1 else rewritten_context
+            )
+
+    captured: dict[str, Any] = {}
+
+    class CapturingRetriever:
+        async def retrieve_policy_only(
+            self,
+            _question: str,
+            _slots: QuerySlots,
+            version_context: VersionContext,
+            *,
+            top_k: int | None = None,
+            original_question: str | None = None,
+        ) -> RetrievalBundle:
+            captured["anchor_doc_ids"] = list(version_context.anchor_doc_ids)
+            captured["original_question"] = original_question
+            captured["top_k"] = top_k
+            return RetrievalBundle(trace={"mode": "fake_policy_only"})
+
+    async def fake_run(
+        self: PlannerExecutor,
+        state: AgentState,
+        *,
+        context: ToolContext,
+        prior_context: list[dict[str, str]] | None = None,
+        trace_emitter: Any = None,
+    ) -> AgentRunResult:
+        captured["state_version_context"] = state.version_context
+        await self.registry.execute(
+            "search_policy",
+            {"query": "奖学金申请条件"},
+            state=state,
+            context=context,
+        )
+        return AgentRunResult(
+            state=state,
+            trace={},
+            evidence=state.evidence_pool,
+            version_context=state.version_context,
+            process_context=[],
+            clarification=None,
+            fallback_to_g2=False,
+            fallback_reason=None,
+        )
+
+    monkeypatch.setattr(PlannerExecutor, "run", fake_run)
+    host = SimpleNamespace(
+        deepseek=None,
+        embedding=None,
+        reranker=None,
+        bm25=None,
+        retriever_factory=lambda *_args, **_kwargs: CapturingRetriever(),
+        version_resolver=FakeResolver(),
+        registry_factory=build_default_registry,
+        agent_max_steps=2,
+    )
+    question = (
+        f"《{ANCHOR_TITLE}》（{ANCHOR_DOC_NUMBER}）的申请条件是什么？"
+    )
+
+    outcome = await execute_g3(
+        host,
+        SimpleNamespace(),  # type: ignore[arg-type]
+        question=question,
+        slots=extract_slots(question),
+        clarification_asked=False,
+        prior_context=[],
+        hooks=None,
+        stream_tokens=False,
+    )
+
+    assert captured["state_version_context"] is initial_context
+    assert captured["anchor_doc_ids"] == [1]
+    assert captured["original_question"] == question
+    assert outcome.is_abstained is True
+
+
+@pytest.mark.asyncio
 async def test_anchored_comprehensive_question_loads_full_clauses_and_limits_cross_docs(
     policy_db: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -287,13 +401,27 @@ async def test_anchored_comprehensive_question_loads_full_clauses_and_limits_cro
         anchor_doc_ids=[anchor_id],
     )
 
+    slots = QuerySlots(intent="policy_qa", student_type="本科生")
     async with policy_db() as session:
         retriever.session = session
         bundle = await retriever.retrieve_policy_only(
             f"《{ANCHOR_TITLE}》怎么样可以申请？",
-            QuerySlots(intent="policy_qa", student_type="本科生"),
+            slots,
             version_context,
             top_k=10,
+        )
+        rewritten_baseline = await retriever.retrieve_policy_only(
+            "本科生奖学金",
+            slots,
+            version_context,
+            top_k=10,
+        )
+        rewritten_with_original = await retriever.retrieve_policy_only(
+            "本科生奖学金",
+            slots,
+            version_context,
+            top_k=10,
+            original_question=f"《{ANCHOR_TITLE}》怎么样可以申请？",
         )
 
     evidence = bundle.policy_evidence
@@ -305,6 +433,14 @@ async def test_anchored_comprehensive_question_loads_full_clauses_and_limits_cro
     assert [item.clause_number for item in anchor_evidence] == _CLAUSE_NAMES
     assert len(other_evidence) <= 2
     assert len(other_evidence) == bundle.trace["policy"]["cross_document_evidence_count"]
+    # Planner 改写成非综述 query 时，透传原问题仍应触发整篇条款补全。
+    assert (
+        rewritten_baseline.trace["policy"].get("anchor_completion") != "full_document"
+    )
+    assert (
+        rewritten_with_original.trace["policy"]["anchor_completion"]
+        == "full_document"
+    )
 
 
 @pytest.mark.asyncio

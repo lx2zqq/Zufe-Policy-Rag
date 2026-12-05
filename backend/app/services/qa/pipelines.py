@@ -772,6 +772,7 @@ async def execute_g3(
         slots=slots,
         clarification_asked=clarification_asked,
         max_steps=host.agent_max_steps,
+        version_context=initial_version,
     )
     executor = PlannerExecutor(
         deepseek=host.deepseek,

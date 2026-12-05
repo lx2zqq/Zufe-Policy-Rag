@@ -57,6 +57,14 @@ COMPREHENSIVE_QUESTION_RE = re.compile(
 # 点名具体条款时按精确取证处理，不触发整篇补全。
 SPECIFIC_CLAUSE_RE = re.compile(r"第[零〇一二三四五六七八九十百\d]+条")
 
+
+def _is_comprehensive_question(text: str | None) -> bool:
+    if not text:
+        return False
+    return bool(COMPREHENSIVE_QUESTION_RE.search(text)) and not (
+        SPECIFIC_CLAUSE_RE.search(text)
+    )
+
 NOTICE_SOURCE_TYPES = {
     "notice": "时效通知",
     "guide": "办事指南",
@@ -156,8 +164,13 @@ class HybridRetriever:
         version_context: VersionContext,
         *,
         top_k: int | None = None,
+        original_question: str | None = None,
     ) -> RetrievalBundle:
-        """供 G3 search_policy 工具调用的政策专用通道。"""
+        """供 G3 search_policy 工具调用的政策专用通道。
+
+        original_question 保留用户原始问法，避免 Planner 改写 query 后丢失
+        综述类问题信号（如“申请条件/流程”）而跳过整篇条款补全。
+        """
 
         trace: dict[str, Any] = {
             "channel": "policy_only",
@@ -172,6 +185,7 @@ class HybridRetriever:
             question,
             query_embedding,
             version_context,
+            comprehensive_question=original_question,
         )
         trace["policy"] = policy_trace
         trace["rerank_fallback"] = bool(policy_trace.get("rerank_fallback"))
@@ -290,6 +304,8 @@ class HybridRetriever:
         question: str,
         query_embedding: list[float] | None,
         version_context: VersionContext,
+        *,
+        comprehensive_question: str | None = None,
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         trace: dict[str, Any] = {
             "valid_doc_ids": version_context.valid_doc_ids,
@@ -316,6 +332,7 @@ class HybridRetriever:
                 valid_ids=valid_ids,
                 anchor_ids=anchor_ids,
                 trace=trace,
+                comprehensive_question=comprehensive_question,
             )
 
         ranked, policy_trace = await self._retrieve_policy_ranked(
@@ -342,6 +359,7 @@ class HybridRetriever:
         valid_ids: set[int] | None,
         anchor_ids: set[int],
         trace: dict[str, Any],
+        comprehensive_question: str | None = None,
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         """用户点名政策时优先在锚定文档内召回，只补充少量跨文档高分证据。"""
 
@@ -387,8 +405,9 @@ class HybridRetriever:
         else:
             trace["cross_document"] = {"status": "skipped_multi_anchor"}
 
-        comprehensive = bool(COMPREHENSIVE_QUESTION_RE.search(question)) and not (
-            SPECIFIC_CLAUSE_RE.search(question)
+        # Planner 改写后的 query 与用户原问法任一具备综述信号即补全整篇条款。
+        comprehensive = _is_comprehensive_question(question) or _is_comprehensive_question(
+            comprehensive_question
         )
         if len(anchor_ids) == 1 and comprehensive:
             full_document = await self._load_full_document_candidates(

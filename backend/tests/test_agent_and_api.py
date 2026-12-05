@@ -334,6 +334,7 @@ class FakeRetriever:
         version_context: Any,
         *,
         top_k: int | None = None,
+        original_question: str | None = None,
     ) -> RetrievalBundle:
         self.calls.append("retrieve_policy_only")
         evidence = self.policy_evidence[:top_k] if top_k else self.policy_evidence

@@ -206,11 +206,20 @@ async def _search_policy(
             slots,
             question=args.query,
         )
+    if (
+        not args.include_repealed
+        and state.version_context is not None
+        and state.version_context.anchor_doc_ids
+        and not version_context.anchor_doc_ids
+    ):
+        # Planner 改写 query 后可能丢失书名号/文号，沿用初始解析的文档锚定。
+        version_context.anchor_doc_ids = list(state.version_context.anchor_doc_ids)
     bundle = await context.retriever.retrieve_policy_only(
         args.query,
         slots,
         version_context,
         top_k=args.top_k,
+        original_question=state.question,
     )
     evidence = bundle.policy_evidence
     summary = f"命中 {len(evidence)} 条政策条款"

@@ -259,7 +259,10 @@ def _anchor_document_ids(
             for document in effective
             if _title_matches_any(document.title, quoted_titles)
         ]
-        return _single_title_group(matched)
+        anchored = _single_title_group(matched)
+        if anchored:
+            return anchored
+        # 书名号可能只是泛指或未命中，继续用文号匹配兜底。
 
     doc_numbers = DOC_NUMBER_IN_QUESTION_RE.findall(question)
     if doc_numbers:
