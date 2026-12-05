@@ -1,7 +1,7 @@
 import type { AdminStatus, IssueTag, Rating } from '@/api/feedback'
 import { ApiRequestError } from '@/api/http'
-import type { NoticeSourcePortal, NoticeType } from '@/api/notices'
-import type { PolicySourcePortal, PolicyStatus, RelationType } from '@/api/policies'
+import type { NoticeType } from '@/api/notices'
+import type { PolicyStatus, RelationType, SourcePortal } from '@/api/policies'
 import type { CitationSourceType } from '@/api/qa'
 
 export const POLICY_STATUS_LABELS: Record<PolicyStatus, string> = {
@@ -10,17 +10,19 @@ export const POLICY_STATUS_LABELS: Record<PolicyStatus, string> = {
   pending_review: '待核验',
 }
 
-export const SOURCE_PORTAL_LABELS: Record<PolicySourcePortal, string> = {
+export const SOURCE_PORTAL_LABELS: Record<SourcePortal, string> = {
   open: '信息公开网',
+  zufe: '学校官网',
   xsgl: '学生处',
   jwc: '教务处',
 }
 
-export const NOTICE_SOURCE_PORTAL_LABELS: Record<NoticeSourcePortal, string> = {
-  xsgl: '学生处',
-  jwc: '教务处',
-  zufe: '学校官网',
-}
+// 政策与通知共用同一套来源标签，保留通知侧别名减少调用方改动。
+export const NOTICE_SOURCE_PORTAL_LABELS: Record<SourcePortal, string> = SOURCE_PORTAL_LABELS
+
+export const SOURCE_PORTAL_OPTIONS: Array<{ value: SourcePortal; label: string }> = (
+  Object.keys(SOURCE_PORTAL_LABELS) as SourcePortal[]
+).map((value) => ({ value, label: SOURCE_PORTAL_LABELS[value] }))
 
 export const NOTICE_TYPE_LABELS: Record<NoticeType, string> = {
   notice: '通知公告',
@@ -80,11 +82,33 @@ export const STAGE_LABELS: Record<string, string> = {
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/
 
+export function formatGradeLabel(grade: string): string {
+  const value = grade.trim()
+  if (value === 'all') {
+    return '全体年级'
+  }
+  const ranged = value.match(/^(\d{4})([+-])$/)
+  if (ranged) {
+    return `${ranged[1]}级${ranged[2] === '+' ? '及以后' : '及以前'}`
+  }
+  if (/^\d{4}$/.test(value)) {
+    return `${value}级`
+  }
+  return value
+}
+
 export function formatApplicableGrades(grades: string[]): string {
   if (!grades.length) {
     return '未标注'
   }
-  return grades.map((grade) => (grade === 'all' ? '全体年级' : grade)).join('、')
+  return grades.map(formatGradeLabel).filter(Boolean).join('、')
+}
+
+export function formatApplicableStudentTypes(types: string[]): string {
+  if (!types.length) {
+    return '未标注类别'
+  }
+  return types.map((type) => (type === 'all' ? '全体学生' : type)).join('、')
 }
 
 export function formatDate(value?: string | null): string {

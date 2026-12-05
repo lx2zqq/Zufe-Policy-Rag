@@ -391,7 +391,7 @@ async function submit(): Promise<void> {
         </div>
 
         <div class="document-pair">
-          <label class="form-field">
+          <div class="form-field">
             <span>新版政策</span>
             <el-select
               v-model="form.new_doc_id"
@@ -422,13 +422,13 @@ async function submit(): Promise<void> {
                 </div>
               </el-option>
             </el-select>
-          </label>
+          </div>
 
           <button type="button" class="swap-button" title="交换新旧版本" @click="swapDocuments">
             ⇄
           </button>
 
-          <label class="form-field">
+          <div class="form-field">
             <span>旧版政策</span>
             <el-select
               v-model="form.old_doc_id"
@@ -459,7 +459,7 @@ async function submit(): Promise<void> {
                 </div>
               </el-option>
             </el-select>
-          </label>
+          </div>
         </div>
 
         <p v-if="oldAutoKeyword" class="search-hint">
@@ -469,7 +469,7 @@ async function submit(): Promise<void> {
           </button>
         </p>
 
-        <label class="form-field is-wide">
+        <div class="form-field is-wide">
           <span>废止 / 修订依据条款</span>
           <el-input
             v-model="form.evidence_clause"
@@ -479,7 +479,7 @@ async function submit(): Promise<void> {
             resize="none"
             placeholder="粘贴附则原文，例如：自本办法施行之日起，原《……》同时废止。"
           />
-        </label>
+        </div>
 
         <p v-if="submitError" class="form-error">{{ submitError }}</p>
 

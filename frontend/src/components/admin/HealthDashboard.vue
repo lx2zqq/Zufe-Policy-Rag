@@ -3,12 +3,19 @@ import { computed, ref } from 'vue'
 
 import type {
   HealthReportResponse,
+  NoticeSyncChangeItem,
   NoticeSyncMode,
+  NoticeSyncRunItem,
   NoticeSyncStatusResponse,
   NoticeSyncTrigger,
 } from '@/api/admin'
 import ZufeSessionDialog from '@/components/admin/ZufeSessionDialog.vue'
-import { formatDate, formatDateTime } from '@/utils/display'
+import {
+  SOURCE_PORTAL_LABELS,
+  formatDate,
+  formatDateTime,
+  safeExternalUrl,
+} from '@/utils/display'
 
 const props = defineProps<{
   report: HealthReportResponse | null
@@ -127,6 +134,53 @@ const todaySchedule = computed<{
 const recentRuns = computed(() =>
   (props.syncStatus?.recent_runs ?? []).slice(0, 10),
 )
+
+interface RunChange {
+  kind: 'added' | 'updated'
+  item: NoticeSyncChangeItem
+}
+
+const expandedRunKeys = ref<string[]>([])
+
+function runKey(run: NoticeSyncRunItem, index: number): string {
+  return `${run.ran_at}-${index}`
+}
+
+function runChanges(run: NoticeSyncRunItem): RunChange[] {
+  return [
+    ...(run.added_items ?? []).map((item) => ({ kind: 'added' as const, item })),
+    ...(run.updated_items ?? []).map((item) => ({ kind: 'updated' as const, item })),
+  ]
+}
+
+function hasRunChanges(run: NoticeSyncRunItem): boolean {
+  return runChanges(run).length > 0
+}
+
+function isRunExpanded(key: string): boolean {
+  return expandedRunKeys.value.includes(key)
+}
+
+function toggleRun(key: string): void {
+  expandedRunKeys.value = isRunExpanded(key)
+    ? expandedRunKeys.value.filter((item) => item !== key)
+    : [...expandedRunKeys.value, key]
+}
+
+function isOutsideSemester(item: NoticeSyncChangeItem): boolean {
+  if (item.notice_type !== 'notice') {
+    return false
+  }
+  const semesterStart = props.syncStatus?.semester_start_date
+  if (!semesterStart || !item.publish_date) {
+    return false
+  }
+  return item.publish_date < semesterStart
+}
+
+function changeUrl(item: NoticeSyncChangeItem): string | null {
+  return safeExternalUrl(item.source_url)
+}
 
 interface KpiItem {
   key: string
@@ -382,9 +436,53 @@ const metrics = computed<KpiItem[]>(() => {
             <span class="run-status" :class="`is-${run.status}`">
               {{ run.status === 'success' ? '成功' : '失败' }}
             </span>
+            <button
+              v-if="hasRunChanges(run)"
+              type="button"
+              class="run-toggle"
+              :aria-expanded="isRunExpanded(runKey(run, index))"
+              @click="toggleRun(runKey(run, index))"
+            >
+              {{ isRunExpanded(runKey(run, index)) ? '收起明细' : '明细' }}
+            </button>
             <span v-if="run.error" class="run-error" :title="run.error">
               {{ run.error }}
             </span>
+            <div
+              v-if="hasRunChanges(run) && isRunExpanded(runKey(run, index))"
+              class="run-changes"
+            >
+              <article
+                v-for="change in runChanges(run)"
+                :key="`${change.kind}-${change.item.id}`"
+                class="change-row"
+              >
+                <span class="change-badge" :class="`is-${change.kind}`">
+                  {{ change.kind === 'added' ? '新增' : '更新' }}
+                </span>
+                <span class="change-source">
+                  {{ SOURCE_PORTAL_LABELS[change.item.source_portal] ?? change.item.source_portal }}
+                </span>
+                <span class="change-date">{{ formatDate(change.item.publish_date) }}</span>
+                <span v-if="change.item.is_expired" class="change-flag is-expired">已过期</span>
+                <span
+                  v-else-if="isOutsideSemester(change.item)"
+                  class="change-flag is-outside"
+                >
+                  非本学期
+                </span>
+                <a
+                  v-if="changeUrl(change.item)"
+                  class="change-title"
+                  :href="changeUrl(change.item) ?? undefined"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {{ change.item.title }}
+                </a>
+                <span v-else class="change-title">{{ change.item.title }}</span>
+              </article>
+            </div>
           </li>
         </ul>
       </details>
@@ -832,6 +930,106 @@ const metrics = computed<KpiItem[]>(() => {
   line-height: 1.6;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.run-toggle {
+  padding: 0;
+  color: var(--indigo);
+  background: transparent;
+  border: 0;
+  font-family: inherit;
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  opacity: 0.9;
+}
+
+.run-toggle:hover {
+  color: var(--indigo-deep);
+  opacity: 1;
+}
+
+.run-changes {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 0;
+  padding: 2px 0 4px 10px;
+  margin-top: 4px;
+  border-left: 2px solid rgba(30, 58, 95, 0.14);
+}
+
+.change-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  padding: 5px 0;
+  border-top: 1px dashed var(--line);
+}
+
+.change-row:first-child {
+  border-top: 0;
+}
+
+.change-badge {
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.8;
+}
+
+.change-badge.is-added {
+  color: var(--moss);
+  background: var(--success-faint);
+}
+
+.change-badge.is-updated {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+}
+
+.change-source,
+.change-date {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.change-flag {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.7;
+}
+
+.change-flag.is-expired {
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
+}
+
+.change-flag.is-outside {
+  color: #8a4b0f;
+  background: var(--amber-faint);
+}
+
+.change-title {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+a.change-title:hover {
+  color: var(--indigo);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .sync-alert,

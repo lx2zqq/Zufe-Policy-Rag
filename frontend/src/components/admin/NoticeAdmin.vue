@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { onMounted, reactive, ref, watch } from 'vue'
+import { onActivated, onMounted, reactive, ref, watch } from 'vue'
 
 import {
   convertNoticeToPolicy,
@@ -18,15 +18,19 @@ import { listNotices } from '@/api/notices'
 import type {
   NoticeAttachmentLink,
   NoticeListItem,
+  NoticeSortBy,
   NoticeSourcePortal,
   NoticeType,
 } from '@/api/notices'
+import { getPolicyMeta } from '@/api/policies'
 import type { PolicySourcePortal, PolicyStatus } from '@/api/policies'
+import GradeScopeInput from '@/components/admin/GradeScopeInput.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import {
   NOTICE_TYPE_LABELS,
   POLICY_STATUS_LABELS,
   SOURCE_PORTAL_LABELS,
+  SOURCE_PORTAL_OPTIONS,
   errorMessage,
   formatDate,
   formatDateTime,
@@ -41,17 +45,7 @@ const emit = defineEmits<{
   changed: [payload?: { policies?: boolean }]
 }>()
 
-const policyPortalByNotice: Record<NoticeSourcePortal, PolicySourcePortal> = {
-  zufe: 'open',
-  xsgl: 'xsgl',
-  jwc: 'jwc',
-}
-
-const policyPortalOptions: Array<{ value: PolicySourcePortal; label: string }> = [
-  { value: 'open', label: SOURCE_PORTAL_LABELS.open },
-  { value: 'xsgl', label: SOURCE_PORTAL_LABELS.xsgl },
-  { value: 'jwc', label: SOURCE_PORTAL_LABELS.jwc },
-]
+const sourceOptions = SOURCE_PORTAL_OPTIONS
 
 const policyStatusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
   { value: '', label: '自动判定' },
@@ -60,7 +54,12 @@ const policyStatusOptions: Array<{ value: PolicyStatus | ''; label: string }> = 
   { value: 'pending_review', label: POLICY_STATUS_LABELS.pending_review },
 ]
 
-const gradeChoices = ['all', '2022', '2023', '2024', '2025', '2026']
+const policyCategories = ref<string[]>([])
+
+const sortOptions: Array<{ value: NoticeSortBy; label: string }> = [
+  { value: 'publish_date', label: '按发布时间' },
+  { value: 'fetched_at', label: '按最新抓取' },
+]
 
 const typeOptions: Array<{ value: NoticeType | ''; label: string }> = [
   { value: '', label: '全部类型' },
@@ -82,8 +81,15 @@ const loading = ref(false)
 const loadError = ref('')
 const busyId = ref<number | null>(null)
 const parsingId = ref<number | null>(null)
-const filters = reactive<{ type: NoticeType | ''; keyword: string }>({
+const filters = reactive<{
+  type: NoticeType | ''
+  source_portal: NoticeSourcePortal | ''
+  sort_by: NoticeSortBy
+  keyword: string
+}>({
   type: '',
+  source_portal: '',
+  sort_by: 'publish_date',
   keyword: '',
 })
 
@@ -110,6 +116,7 @@ const editTarget = ref<NoticeListItem | null>(null)
 const editForm = reactive<{
   title: string
   notice_type: NoticeType
+  source_portal: NoticeSourcePortal
   publish_date: string
   content: string
   attachment_text: string
@@ -118,6 +125,7 @@ const editForm = reactive<{
 }>({
   title: '',
   notice_type: 'notice',
+  source_portal: 'zufe',
   publish_date: '',
   content: '',
   attachment_text: '',
@@ -138,7 +146,28 @@ const rolloverPreview = ref<NoticeSemesterRolloverResponse | null>(null)
 
 onMounted(() => {
   void loadNotices()
+  void loadPolicyCategories()
 })
+
+let categoriesActivated = false
+
+onActivated(() => {
+  // 首次激活已由 onMounted 加载；之后切回通知页时同步政策页新建的分类。
+  if (!categoriesActivated) {
+    categoriesActivated = true
+    return
+  }
+  void loadPolicyCategories()
+})
+
+async function loadPolicyCategories(): Promise<void> {
+  try {
+    const meta = await getPolicyMeta()
+    policyCategories.value = meta.categories
+  } catch {
+    // 分类候选加载失败不阻塞通知管理主流程。
+  }
+}
 
 watch(
   () => props.refreshToken,
@@ -160,6 +189,8 @@ async function loadNotices(): Promise<void> {
       page: result.value.page,
       page_size: result.value.page_size,
       notice_type: filters.type || undefined,
+      source_portal: filters.source_portal || undefined,
+      sort_by: filters.sort_by,
       keyword: filters.keyword.trim() || undefined,
       only_active: false,
       semester_only: false,
@@ -178,6 +209,8 @@ function applyFilters(): void {
 
 function resetFilters(): void {
   filters.type = ''
+  filters.source_portal = ''
+  filters.sort_by = 'publish_date'
   filters.keyword = ''
   applyFilters()
 }
@@ -253,7 +286,7 @@ async function reparseImage(notice: NoticeListItem): Promise<void> {
 
 function openConvert(notice: NoticeListItem): void {
   convertTarget.value = notice
-  convertForm.source_portal = policyPortalByNotice[notice.source_portal]
+  convertForm.source_portal = notice.source_portal
   convertForm.category = ''
   convertForm.status = ''
   convertForm.applicable_grades = []
@@ -261,6 +294,7 @@ function openConvert(notice: NoticeListItem): void {
     ? ''
     : '该通知正文为空，暂不能转为政策。'
   convertVisible.value = true
+  void loadPolicyCategories()
 }
 
 async function submitConvert(): Promise<void> {
@@ -276,7 +310,7 @@ async function submitConvert(): Promise<void> {
   const payload: NoticeToPolicyRequest = {
     source_portal: convertForm.source_portal,
   }
-  const category = convertForm.category.trim()
+  const category = (convertForm.category ?? '').trim()
   if (category) {
     payload.category = category
   }
@@ -306,6 +340,7 @@ async function submitConvert(): Promise<void> {
     }
     emit('changed', { policies: true })
     await loadNotices()
+    void loadPolicyCategories()
   } catch (error) {
     convertError.value = errorMessage(error, '通知转政策失败')
   } finally {
@@ -334,6 +369,7 @@ function openEdit(notice: NoticeListItem): void {
   editTarget.value = notice
   editForm.title = notice.title
   editForm.notice_type = notice.notice_type
+  editForm.source_portal = notice.source_portal
   editForm.publish_date = notice.publish_date ?? ''
   editForm.content = notice.content ?? ''
   editForm.attachment_text = notice.attachment_links.map(attachmentLine).join('\n')
@@ -366,6 +402,9 @@ function buildPatch(): NoticeUpdateRequest {
   }
   if (editForm.notice_type !== target.notice_type) {
     patch.notice_type = editForm.notice_type
+  }
+  if (editForm.source_portal !== target.source_portal) {
+    patch.source_portal = editForm.source_portal
   }
   if (editForm.publish_date !== (target.publish_date ?? '')) {
     patch.publish_date = editForm.publish_date || null
@@ -526,6 +565,33 @@ function replaceNotice(notice: NoticeListItem): void {
           :value="option.value"
         />
       </el-select>
+      <el-select
+        v-model="filters.source_portal"
+        class="source-select"
+        placeholder="全部来源"
+        @change="applyFilters"
+      >
+        <el-option label="全部来源" value="" />
+        <el-option
+          v-for="option in sourceOptions"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
+        />
+      </el-select>
+      <el-select
+        v-model="filters.sort_by"
+        class="sort-select"
+        placeholder="排序"
+        @change="applyFilters"
+      >
+        <el-option
+          v-for="option in sortOptions"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
+        />
+      </el-select>
       <el-input
         v-model="filters.keyword"
         class="keyword-input"
@@ -572,6 +638,7 @@ function replaceNotice(notice: NoticeListItem): void {
             </span>
             <span v-if="notice.is_pinned" class="status-tag is-active">长期保留</span>
             <span class="notice-date">
+              {{ SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal }} ·
               发布 {{ formatDate(notice.publish_date) }} ·
               抓取 {{ formatDateTime(notice.fetched_at) }}
             </span>
@@ -630,19 +697,30 @@ function replaceNotice(notice: NoticeListItem): void {
           <span>通知标题</span>
           <input v-model="editForm.title" type="text" />
         </label>
-        <label class="form-field">
+        <div class="form-field">
           <span>通知类型</span>
           <el-select v-model="editForm.notice_type">
             <el-option label="通知公告" value="notice" />
             <el-option label="办事指南" value="guide" />
             <el-option label="校历" value="calendar" />
           </el-select>
-        </label>
+        </div>
+        <div class="form-field">
+          <span>来源站点</span>
+          <el-select v-model="editForm.source_portal">
+            <el-option
+              v-for="option in sourceOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </div>
         <label class="form-field">
           <span>发布日期</span>
           <input v-model="editForm.publish_date" type="date" />
         </label>
-        <label class="form-field is-wide">
+        <div class="form-field is-wide">
           <span>正文</span>
           <el-input
             v-model="editForm.content"
@@ -651,8 +729,8 @@ function replaceNotice(notice: NoticeListItem): void {
             resize="none"
             placeholder="正文变更会重建切片并清空切片向量，需要重建索引。"
           />
-        </label>
-        <label class="form-field is-wide">
+        </div>
+        <div class="form-field is-wide">
           <span>附件链接（每行一个，可写“名称 | URL”）</span>
           <el-input
             v-model="editForm.attachment_text"
@@ -661,7 +739,7 @@ function replaceNotice(notice: NoticeListItem): void {
             resize="none"
             placeholder="https://...&#10;校历原图 | https://..."
           />
-        </label>
+        </div>
         <label class="expired-check is-wide">
           <input v-model="editForm.is_expired" type="checkbox" />
           <span aria-hidden="true"></span>
@@ -698,18 +776,18 @@ function replaceNotice(notice: NoticeListItem): void {
       </p>
 
       <div class="edit-form">
-        <label class="form-field">
+        <div class="form-field">
           <span>政策来源站点</span>
           <el-select v-model="convertForm.source_portal">
             <el-option
-              v-for="option in policyPortalOptions"
+              v-for="option in sourceOptions"
               :key="option.value"
               :label="option.label"
               :value="option.value"
             />
           </el-select>
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>效力状态</span>
           <el-select v-model="convertForm.status" placeholder="自动判定">
             <el-option
@@ -719,29 +797,32 @@ function replaceNotice(notice: NoticeListItem): void {
               :value="option.value"
             />
           </el-select>
-        </label>
-        <label class="form-field is-wide">
+        </div>
+        <div class="form-field is-wide">
           <span>分类</span>
-          <input v-model="convertForm.category" type="text" placeholder="如 学生资助" />
-        </label>
-        <label class="form-field is-wide">
-          <span>适用年级</span>
           <el-select
-            v-model="convertForm.applicable_grades"
-            multiple
+            v-model="convertForm.category"
             filterable
             allow-create
             default-first-option
-            placeholder="留空则从正文自动识别"
+            clearable
+            placeholder="选择或新建分类"
           >
             <el-option
-              v-for="grade in gradeChoices"
-              :key="grade"
-              :label="grade === 'all' ? '全部年级' : `${grade}级`"
-              :value="grade"
+              v-for="category in policyCategories"
+              :key="category"
+              :label="category"
+              :value="category"
             />
           </el-select>
-        </label>
+        </div>
+        <div class="form-field is-wide">
+          <span>适用年级</span>
+          <GradeScopeInput
+            v-model="convertForm.applicable_grades"
+            placeholder="留空则从正文自动识别"
+          />
+        </div>
       </div>
 
       <p class="form-hint convert-hint">
@@ -933,8 +1014,16 @@ function replaceNotice(notice: NoticeListItem): void {
   width: 120px;
 }
 
+.source-select {
+  width: 122px;
+}
+
+.sort-select {
+  width: 126px;
+}
+
 .keyword-input {
-  width: 220px;
+  width: 200px;
 }
 
 .list-loading {
@@ -1102,8 +1191,8 @@ function replaceNotice(notice: NoticeListItem): void {
 }
 
 .form-field :deep(.el-select__wrapper) {
+  height: auto;
   min-height: 33px;
-  height: 33px;
   border-radius: var(--radius-sm);
   font-size: 13px;
 }
@@ -1301,6 +1390,8 @@ function replaceNotice(notice: NoticeListItem): void {
   }
 
   .type-select,
+  .source-select,
+  .sort-select,
   .keyword-input {
     width: 100%;
   }

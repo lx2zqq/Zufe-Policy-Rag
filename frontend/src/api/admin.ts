@@ -58,6 +58,7 @@ export interface PolicyUpdateRequest {
   title?: string
   doc_number?: string | null
   category?: string | null
+  source_portal?: PolicySourcePortal
   source_url?: string | null
   attachment_url?: string | null
   issue_date?: string | null
@@ -187,6 +188,16 @@ export interface NoticeSyncRequest {
   since_days?: number
 }
 
+export interface NoticeSyncChangeItem {
+  id: number
+  title: string
+  source_portal: NoticeSourcePortal
+  notice_type: NoticeType
+  publish_date: string | null
+  is_expired: boolean
+  source_url: string
+}
+
 export interface NoticeSyncRunItem {
   ran_at: string
   trigger: NoticeSyncTrigger
@@ -197,6 +208,8 @@ export interface NoticeSyncRunItem {
   elapsed_seconds: number
   status: 'success' | 'failed'
   error: string | null
+  added_items: NoticeSyncChangeItem[]
+  updated_items: NoticeSyncChangeItem[]
 }
 
 export interface NoticeSyncStatusResponse {
@@ -234,6 +247,7 @@ export interface NoticeImageParseResponse {
 export interface NoticeUpdateRequest {
   title?: string
   notice_type?: NoticeType
+  source_portal?: NoticeSourcePortal
   publish_date?: string | null
   content?: string | null
   attachment_links?: NoticeAttachmentLink[]

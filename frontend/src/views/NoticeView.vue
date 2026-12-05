@@ -42,9 +42,10 @@ const IMAGE_EXTENSION_RE = /\.(?:jpe?g|png|gif|webp|bmp)$/i
 
 const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = [
   { value: '', label: '全部来源' },
+  { value: 'open', label: NOTICE_SOURCE_PORTAL_LABELS.open },
+  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
   { value: 'xsgl', label: NOTICE_SOURCE_PORTAL_LABELS.xsgl },
   { value: 'jwc', label: NOTICE_SOURCE_PORTAL_LABELS.jwc },
-  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
 ]
 
 const filters = reactive<{

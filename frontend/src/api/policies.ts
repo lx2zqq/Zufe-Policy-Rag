@@ -2,7 +2,9 @@ import http from './http'
 import type { PageQuery, PaginatedResponse } from './types'
 
 export type PolicyStatus = 'effective' | 'repealed' | 'pending_review'
-export type PolicySourcePortal = 'open' | 'xsgl' | 'jwc'
+// 四渠道统一来源；政策与通知共用同一套取值。
+export type SourcePortal = 'open' | 'zufe' | 'xsgl' | 'jwc'
+export type PolicySourcePortal = SourcePortal
 export type RelationType = 'repeals' | 'amends' | 'supersedes'
 
 export interface PolicyListItem {
@@ -23,6 +25,7 @@ export interface PolicyListItem {
 
 export interface PolicyListQuery extends PageQuery {
   category?: string
+  uncategorized?: boolean
   status?: PolicyStatus
   source_portal?: PolicySourcePortal
   keyword?: string

@@ -61,7 +61,7 @@ const gradeOptions = computed(() => {
   return Array.from(values).sort()
 })
 
-const studentTypes = ['本科生', '硕士研究生', '博士研究生']
+const studentTypes = ['本科生', '研究生', '硕士研究生', '博士研究生']
 
 interface ExamplePrompt {
   text: string

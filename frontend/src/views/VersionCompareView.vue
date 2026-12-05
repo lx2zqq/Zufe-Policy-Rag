@@ -109,6 +109,7 @@ const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
 const sourceOptions: Array<{ value: PolicySourcePortal | ''; label: string }> = [
   { value: '', label: '全部来源' },
   { value: 'open', label: SOURCE_PORTAL_LABELS.open },
+  { value: 'zufe', label: SOURCE_PORTAL_LABELS.zufe },
   { value: 'xsgl', label: SOURCE_PORTAL_LABELS.xsgl },
   { value: 'jwc', label: SOURCE_PORTAL_LABELS.jwc },
 ]

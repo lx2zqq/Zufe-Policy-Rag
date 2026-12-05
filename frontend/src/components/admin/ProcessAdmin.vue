@@ -335,23 +335,23 @@ function stepCount(item: ProcessChecklistItem): number {
       @update:model-value="handleDialogVisibleChange"
     >
       <div class="process-form">
-        <label class="form-field">
+        <div class="form-field">
           <span>流程名称</span>
           <el-input
             v-model="form.process_name"
             maxlength="200"
             placeholder="如 缓考申请"
           />
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>分类</span>
           <el-input
             v-model="form.category"
             maxlength="100"
             placeholder="如 教学事务"
           />
-        </label>
-        <label class="form-field is-wide">
+        </div>
+        <div class="form-field is-wide">
           <span>办理步骤（每行一步）</span>
           <el-input
             v-model="form.stepsText"
@@ -360,8 +360,8 @@ function stepCount(item: ProcessChecklistItem): number {
             resize="none"
             placeholder="第一行填写第一步，第二行填写第二步……"
           />
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>申请材料</span>
           <el-input
             v-model="form.materials"
@@ -370,8 +370,8 @@ function stepCount(item: ProcessChecklistItem): number {
             resize="none"
             placeholder="未找到可留空"
           />
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>办理地点</span>
           <el-input
             v-model="form.location"
@@ -380,8 +380,8 @@ function stepCount(item: ProcessChecklistItem): number {
             resize="none"
             placeholder="未找到可留空"
           />
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>办理时限</span>
           <el-input
             v-model="form.deadline"
@@ -390,8 +390,8 @@ function stepCount(item: ProcessChecklistItem): number {
             resize="none"
             placeholder="未找到可留空"
           />
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>依据条款</span>
           <el-input
             v-model="form.basis_clauses"
@@ -400,21 +400,21 @@ function stepCount(item: ProcessChecklistItem): number {
             resize="none"
             placeholder="未找到可留空"
           />
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>关联政策 ID</span>
           <el-input
             v-model="form.source_doc_ids_text"
             placeholder="逗号分隔，如 12, 18"
           />
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>关联通知 ID</span>
           <el-input
             v-model="form.source_notice_ids_text"
             placeholder="逗号分隔，如 3, 9"
           />
-        </label>
+        </div>
       </div>
 
       <p v-if="formError" class="form-error">{{ formError }}</p>

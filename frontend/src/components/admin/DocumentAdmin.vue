@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, onMounted, reactive, ref } from 'vue'
 
 import {
   convertPolicyToNotice,
@@ -15,17 +15,20 @@ import type {
   PolicyUploadMetadata,
   PolicyUploadResponse,
 } from '@/api/admin'
-import type { NoticeSourcePortal, NoticeType } from '@/api/notices'
-import { getPolicy, listPolicies } from '@/api/policies'
+import type { NoticeType } from '@/api/notices'
+import { getPolicy, getPolicyMeta, listPolicies } from '@/api/policies'
 import type { PolicyListItem, PolicySourcePortal, PolicyStatus } from '@/api/policies'
+import GradeScopeInput from '@/components/admin/GradeScopeInput.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
 import {
-  NOTICE_SOURCE_PORTAL_LABELS,
   NOTICE_TYPE_LABELS,
   POLICY_STATUS_LABELS,
   SOURCE_PORTAL_LABELS,
+  SOURCE_PORTAL_OPTIONS,
   errorMessage,
+  formatApplicableGrades,
+  formatApplicableStudentTypes,
   formatDate,
   statusToneClass,
 } from '@/utils/display'
@@ -34,23 +37,9 @@ const emit = defineEmits<{
   changed: [payload?: { notices?: boolean }]
 }>()
 
-const sourceOptions: Array<{ value: PolicySourcePortal; label: string }> = [
-  { value: 'open', label: SOURCE_PORTAL_LABELS.open },
-  { value: 'xsgl', label: SOURCE_PORTAL_LABELS.xsgl },
-  { value: 'jwc', label: SOURCE_PORTAL_LABELS.jwc },
-]
+const sourceOptions = SOURCE_PORTAL_OPTIONS
 
-const noticePortalByPolicy: Record<PolicySourcePortal, NoticeSourcePortal> = {
-  open: 'zufe',
-  xsgl: 'xsgl',
-  jwc: 'jwc',
-}
-
-const noticePortalOptions: Array<{ value: NoticeSourcePortal; label: string }> = [
-  { value: 'xsgl', label: NOTICE_SOURCE_PORTAL_LABELS.xsgl },
-  { value: 'jwc', label: NOTICE_SOURCE_PORTAL_LABELS.jwc },
-  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
-]
+const UNCATEGORIZED_FILTER = '__uncategorized__'
 
 const noticeTypeOptions: Array<{ value: NoticeType; label: string }> = [
   { value: 'notice', label: NOTICE_TYPE_LABELS.notice },
@@ -71,8 +60,12 @@ const editStatusOptions: Array<{ value: PolicyStatus; label: string }> = [
   { value: 'pending_review', label: POLICY_STATUS_LABELS.pending_review },
 ]
 
-const gradeChoices = ['all', '2022', '2023', '2024', '2025', '2026']
-const typeChoices = ['本科生', '硕士研究生', '博士研究生']
+const studentTypeChoices = ['all', '本科生', '研究生', '硕士研究生', '博士研究生']
+
+const policyCategories = ref<string[]>([])
+// 记录上一次学生类别选择，用于判断本次是新增 all 还是新增具体类别。
+let uploadStudentTypesPrevious: string[] = []
+let editStudentTypesPrevious: string[] = []
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
@@ -93,12 +86,12 @@ const convertHints = reactive({
 })
 const convertForm = reactive<{
   notice_type: NoticeType
-  source_portal: NoticeSourcePortal
+  source_portal: PolicySourcePortal
   source_url: string
   is_pinned: boolean
 }>({
   notice_type: 'notice',
-  source_portal: 'zufe',
+  source_portal: 'open',
   source_url: '',
   is_pinned: false,
 })
@@ -136,9 +129,16 @@ const listResult = ref({
 })
 const listLoading = ref(false)
 const listError = ref('')
-const listFilters = reactive<{ keyword: string; status: PolicyStatus | '' }>({
+const listFilters = reactive<{
+  keyword: string
+  status: PolicyStatus | ''
+  source_portal: PolicySourcePortal | ''
+  category: string
+}>({
   keyword: '',
   status: '',
+  source_portal: '',
+  category: '',
 })
 
 const editVisible = ref(false)
@@ -149,6 +149,7 @@ const editForm = reactive<{
   title: string
   doc_number: string
   category: string
+  source_portal: PolicySourcePortal
   source_url: string
   issue_date: string
   effective_date: string
@@ -159,6 +160,7 @@ const editForm = reactive<{
   title: '',
   doc_number: '',
   category: '',
+  source_portal: 'open',
   source_url: '',
   issue_date: '',
   effective_date: '',
@@ -181,7 +183,55 @@ const convertNeedsSourceUrl = computed(() => {
 
 onMounted(() => {
   void loadPolicies()
+  void loadPolicyCategories()
 })
+
+let categoriesActivated = false
+
+onActivated(() => {
+  // 首次激活已由 onMounted 加载；之后切回文档页时同步其他管理页新建的分类。
+  if (!categoriesActivated) {
+    categoriesActivated = true
+    return
+  }
+  void loadPolicyCategories()
+})
+
+async function loadPolicyCategories(): Promise<void> {
+  try {
+    const meta = await getPolicyMeta()
+    policyCategories.value = meta.categories
+  } catch {
+    // 分类候选加载失败时保留已有列表，不阻塞上传与编辑。
+  }
+}
+
+function normalizeStudentTypesSelection(next: string[], previous: string[]): string[] {
+  if (!next.includes('all')) {
+    return next
+  }
+  if (previous.includes('all') && next.length > 1) {
+    // 由 all 改为具体类别：移除 all，保留本次新增的具体类别。
+    return next.filter((item) => item !== 'all')
+  }
+  return ['all']
+}
+
+function handleUploadStudentTypesChange(value: string[]): void {
+  const next = normalizeStudentTypesSelection(value, uploadStudentTypesPrevious)
+  uploadStudentTypesPrevious = [...next]
+  uploadForm.applicable_student_types = next
+}
+
+function handleEditStudentTypesChange(value: string[]): void {
+  const next = normalizeStudentTypesSelection(value, editStudentTypesPrevious)
+  editStudentTypesPrevious = [...next]
+  editForm.applicable_student_types = next
+}
+
+function studentTypeLabel(value: string): string {
+  return value === 'all' ? '全体学生' : value
+}
 
 function handleFileChange(event: Event): void {
   const target = event.target as HTMLInputElement
@@ -213,7 +263,7 @@ function buildUploadMetadata(): PolicyUploadMetadata {
   }
   const title = uploadForm.title.trim()
   const docNumber = uploadForm.doc_number.trim()
-  const category = uploadForm.category.trim()
+  const category = (uploadForm.category ?? '').trim()
   const sourceUrl = uploadForm.source_url.trim()
 
   if (title) {
@@ -270,6 +320,7 @@ async function submitUpload(): Promise<void> {
     listResult.value.page = 1
     emit('changed')
     await loadPolicies()
+    void loadPolicyCategories()
   } catch (error) {
     uploadError.value = errorMessage(error, '政策上传失败')
   } finally {
@@ -288,6 +339,7 @@ function resetUploadForm(): void {
   uploadForm.status = ''
   uploadForm.applicable_grades = []
   uploadForm.applicable_student_types = []
+  uploadStudentTypesPrevious = []
   uploadError.value = ''
   uploadResult.value = null
   clearSelectedFile()
@@ -322,6 +374,7 @@ async function removePolicy(policy: PolicyListItem): Promise<void> {
     }
     emit('changed')
     await loadPolicies()
+    void loadPolicyCategories()
   } catch (error) {
     ElMessage.error(errorMessage(error, '政策删除失败'))
   } finally {
@@ -332,7 +385,7 @@ async function removePolicy(policy: PolicyListItem): Promise<void> {
 function openConvert(policy: PolicyListItem): void {
   convertTarget.value = policy
   convertForm.notice_type = 'notice'
-  convertForm.source_portal = noticePortalByPolicy[policy.source_portal]
+  convertForm.source_portal = policy.source_portal
   convertForm.source_url = ''
   convertForm.is_pinned = false
   convertHints.relationCount = 0
@@ -397,6 +450,7 @@ async function submitConvert(): Promise<void> {
     }
     emit('changed', { notices: true })
     await loadPolicies()
+    void loadPolicyCategories()
   } catch (error) {
     convertError.value = errorMessage(error, '政策转通知失败')
   } finally {
@@ -443,10 +497,15 @@ async function loadPolicies(): Promise<void> {
   listLoading.value = true
   listError.value = ''
   try {
+    const uncategorized = listFilters.category === UNCATEGORIZED_FILTER
     listResult.value = await listPolicies({
       page: listResult.value.page,
       page_size: listResult.value.page_size,
       status: listFilters.status || undefined,
+      source_portal: listFilters.source_portal || undefined,
+      category:
+        !uncategorized && listFilters.category ? listFilters.category : undefined,
+      uncategorized: uncategorized || undefined,
       keyword: listFilters.keyword.trim() || undefined,
     })
   } catch (error) {
@@ -464,6 +523,8 @@ function applyListFilters(): void {
 function resetListFilters(): void {
   listFilters.keyword = ''
   listFilters.status = ''
+  listFilters.source_portal = ''
+  listFilters.category = ''
   listResult.value.page = 1
   void loadPolicies()
 }
@@ -481,14 +542,20 @@ function openEdit(policy: PolicyListItem): void {
   editForm.title = policy.title
   editForm.doc_number = policy.doc_number ?? ''
   editForm.category = policy.category ?? ''
+  editForm.source_portal = policy.source_portal
   editForm.source_url = policy.source_url ?? ''
   editForm.issue_date = policy.issue_date ?? ''
   editForm.effective_date = policy.effective_date ?? ''
   editForm.status = policy.status
   editForm.applicable_grades = [...policy.applicable_grades]
-  editForm.applicable_student_types = [...policy.applicable_student_types]
+  // 历史数据可能同时含 all 与具体类别，编辑时按互斥规则收敛。
+  editForm.applicable_student_types = policy.applicable_student_types.includes('all')
+    ? ['all']
+    : [...policy.applicable_student_types]
+  editStudentTypesPrevious = [...editForm.applicable_student_types]
   editError.value = ''
   editVisible.value = true
+  void loadPolicyCategories()
 }
 
 function clauseLabel(value: string | null): string {
@@ -516,7 +583,7 @@ function buildPolicyPatch(): PolicyUpdateRequest {
   const patch: PolicyUpdateRequest = {}
   const title = editForm.title.trim()
   const docNumber = editForm.doc_number.trim()
-  const category = editForm.category.trim()
+  const category = (editForm.category ?? '').trim()
   const sourceUrl = editForm.source_url.trim()
 
   if (title && title !== target.title) {
@@ -527,6 +594,9 @@ function buildPolicyPatch(): PolicyUpdateRequest {
   }
   if ((category || null) !== target.category) {
     patch.category = category || null
+  }
+  if (editForm.source_portal !== target.source_portal) {
+    patch.source_portal = editForm.source_portal
   }
   if ((sourceUrl || null) !== target.source_url) {
     patch.source_url = sourceUrl || null
@@ -575,6 +645,7 @@ async function saveEdit(): Promise<void> {
     editVisible.value = false
     emit('changed')
     await loadPolicies()
+    void loadPolicyCategories()
   } catch (error) {
     editError.value = errorMessage(error, '政策元数据保存失败')
   } finally {
@@ -621,7 +692,7 @@ async function saveEdit(): Promise<void> {
               <span>发文文号</span>
               <input v-model="uploadForm.doc_number" type="text" placeholder="如 浙财大〔2025〕6号" />
             </label>
-            <label class="form-field">
+            <div class="form-field">
               <span>来源站点</span>
               <el-select v-model="uploadForm.source_portal">
                 <el-option
@@ -631,11 +702,25 @@ async function saveEdit(): Promise<void> {
                   :value="option.value"
                 />
               </el-select>
-            </label>
-            <label class="form-field">
+            </div>
+            <div class="form-field">
               <span>分类</span>
-              <input v-model="uploadForm.category" type="text" placeholder="如 学生资助" />
-            </label>
+              <el-select
+                v-model="uploadForm.category"
+                filterable
+                allow-create
+                default-first-option
+                clearable
+                placeholder="选择或新建分类"
+              >
+                <el-option
+                  v-for="category in policyCategories"
+                  :key="category"
+                  :label="category"
+                  :value="category"
+                />
+              </el-select>
+            </div>
             <label class="form-field is-wide">
               <span>官方原文链接</span>
               <input v-model="uploadForm.source_url" type="url" placeholder="https://..." />
@@ -648,7 +733,7 @@ async function saveEdit(): Promise<void> {
               <span>生效日期</span>
               <input v-model="uploadForm.effective_date" type="date" />
             </label>
-            <label class="form-field">
+            <div class="form-field">
               <span>效力状态</span>
               <el-select v-model="uploadForm.status" placeholder="自动判定">
                 <el-option
@@ -659,26 +744,15 @@ async function saveEdit(): Promise<void> {
                 />
               </el-select>
               <small class="form-hint">留空则自动判定</small>
-            </label>
-            <label class="form-field is-wide">
+            </div>
+            <div class="form-field is-wide">
               <span>适用年级</span>
-              <el-select
+              <GradeScopeInput
                 v-model="uploadForm.applicable_grades"
-                multiple
-                filterable
-                allow-create
-                default-first-option
-                placeholder="留空则自动识别；all 表示全部年级"
-              >
-                <el-option
-                  v-for="grade in gradeChoices"
-                  :key="grade"
-                  :label="grade === 'all' ? '全部年级' : `${grade}级`"
-                  :value="grade"
-                />
-              </el-select>
-            </label>
-            <label class="form-field is-wide">
+                placeholder="留空则自动识别"
+              />
+            </div>
+            <div class="form-field is-wide">
               <span>适用学生类别</span>
               <el-select
                 v-model="uploadForm.applicable_student_types"
@@ -687,15 +761,16 @@ async function saveEdit(): Promise<void> {
                 allow-create
                 default-first-option
                 placeholder="留空则默认为本科生"
+                @change="handleUploadStudentTypesChange"
               >
                 <el-option
-                  v-for="studentType in typeChoices"
+                  v-for="studentType in studentTypeChoices"
                   :key="studentType"
-                  :label="studentType"
+                  :label="studentTypeLabel(studentType)"
                   :value="studentType"
                 />
               </el-select>
-            </label>
+            </div>
           </div>
 
           <p v-if="uploadError" class="form-error">{{ uploadError }}</p>
@@ -791,6 +866,35 @@ async function saveEdit(): Promise<void> {
             :value="option.value"
           />
         </el-select>
+        <el-select
+          v-model="listFilters.source_portal"
+          class="source-select"
+          placeholder="全部来源"
+          @change="applyListFilters"
+        >
+          <el-option label="全部来源" value="" />
+          <el-option
+            v-for="option in sourceOptions"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+        <el-select
+          v-model="listFilters.category"
+          class="category-select"
+          placeholder="全部分类"
+          @change="applyListFilters"
+        >
+          <el-option label="全部分类" value="" />
+          <el-option label="未分类" :value="UNCATEGORIZED_FILTER" />
+          <el-option
+            v-for="category in policyCategories"
+            :key="category"
+            :label="category"
+            :value="category"
+          />
+        </el-select>
         <el-input
           v-model="listFilters.keyword"
           class="keyword-input"
@@ -836,8 +940,8 @@ async function saveEdit(): Promise<void> {
               <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] ?? policy.source_portal }}</span>
               <span>{{ policy.category ?? '未分类' }}</span>
               <span>发文 {{ formatDate(policy.issue_date) }}</span>
-              <span>适用 {{ policy.applicable_grades.join('、') || '未标注' }}</span>
-              <span>{{ policy.applicable_student_types.join('、') || '未标注类别' }}</span>
+              <span>适用 {{ formatApplicableGrades(policy.applicable_grades) }}</span>
+              <span>{{ formatApplicableStudentTypes(policy.applicable_student_types) }}</span>
             </div>
           </div>
           <div class="policy-row-actions">
@@ -890,10 +994,46 @@ async function saveEdit(): Promise<void> {
           <span>发文文号</span>
           <input v-model="editForm.doc_number" type="text" placeholder="留空表示未标注" />
         </label>
-        <label class="form-field">
+        <div class="form-field">
           <span>分类</span>
-          <input v-model="editForm.category" type="text" />
-        </label>
+          <el-select
+            v-model="editForm.category"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            placeholder="选择或新建分类"
+          >
+            <el-option
+              v-for="category in policyCategories"
+              :key="category"
+              :label="category"
+              :value="category"
+            />
+          </el-select>
+        </div>
+        <div class="form-field">
+          <span>来源站点</span>
+          <el-select v-model="editForm.source_portal">
+            <el-option
+              v-for="option in sourceOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </div>
+        <div class="form-field">
+          <span>效力状态</span>
+          <el-select v-model="editForm.status">
+            <el-option
+              v-for="option in editStatusOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </div>
         <label class="form-field is-wide">
           <span>官方原文链接</span>
           <input v-model="editForm.source_url" type="url" />
@@ -906,35 +1046,11 @@ async function saveEdit(): Promise<void> {
           <span>生效日期</span>
           <input v-model="editForm.effective_date" type="date" />
         </label>
-        <label class="form-field">
-          <span>效力状态</span>
-          <el-select v-model="editForm.status">
-            <el-option
-              v-for="option in editStatusOptions"
-              :key="option.value"
-              :label="option.label"
-              :value="option.value"
-            />
-          </el-select>
-        </label>
-        <label class="form-field is-wide">
+        <div class="form-field is-wide">
           <span>适用年级</span>
-          <el-select
-            v-model="editForm.applicable_grades"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-          >
-            <el-option
-              v-for="grade in gradeChoices"
-              :key="grade"
-              :label="grade === 'all' ? '全部年级' : `${grade}级`"
-              :value="grade"
-            />
-          </el-select>
-        </label>
-        <label class="form-field is-wide">
+          <GradeScopeInput v-model="editForm.applicable_grades" />
+        </div>
+        <div class="form-field is-wide">
           <span>适用学生类别</span>
           <el-select
             v-model="editForm.applicable_student_types"
@@ -942,15 +1058,16 @@ async function saveEdit(): Promise<void> {
             filterable
             allow-create
             default-first-option
+            @change="handleEditStudentTypesChange"
           >
             <el-option
-              v-for="studentType in typeChoices"
+              v-for="studentType in studentTypeChoices"
               :key="studentType"
-              :label="studentType"
+              :label="studentTypeLabel(studentType)"
               :value="studentType"
             />
           </el-select>
-        </label>
+        </div>
       </div>
 
       <p v-if="editError" class="form-error">{{ editError }}</p>
@@ -977,7 +1094,7 @@ async function saveEdit(): Promise<void> {
       </p>
 
       <div class="edit-form">
-        <label class="form-field">
+        <div class="form-field">
           <span>通知类型</span>
           <el-select v-model="convertForm.notice_type">
             <el-option
@@ -987,18 +1104,18 @@ async function saveEdit(): Promise<void> {
               :value="option.value"
             />
           </el-select>
-        </label>
-        <label class="form-field">
+        </div>
+        <div class="form-field">
           <span>来源站点</span>
           <el-select v-model="convertForm.source_portal">
             <el-option
-              v-for="option in noticePortalOptions"
+              v-for="option in sourceOptions"
               :key="option.value"
               :label="option.label"
               :value="option.value"
             />
           </el-select>
-        </label>
+        </div>
         <label v-if="convertTarget && !convertTarget.source_url" class="form-field is-wide">
           <span>
             通知原文链接
@@ -1013,11 +1130,11 @@ async function saveEdit(): Promise<void> {
             留空将使用原政策的附件地址作为通知来源。
           </small>
         </label>
-        <label class="convert-check is-wide">
+        <div class="convert-check is-wide">
           <el-checkbox v-model="convertForm.is_pinned">
             长期保留（不随学期清理）
           </el-checkbox>
-        </label>
+        </div>
       </div>
 
       <ul
@@ -1196,8 +1313,8 @@ async function saveEdit(): Promise<void> {
 }
 
 .form-field :deep(.el-select__wrapper) {
+  height: auto;
   min-height: 33px;
-  height: 33px;
   border-radius: var(--radius-sm);
   font-size: 13px;
 }
@@ -1394,8 +1511,16 @@ async function saveEdit(): Promise<void> {
   width: 120px;
 }
 
+.source-select {
+  width: 122px;
+}
+
+.category-select {
+  width: 132px;
+}
+
 .keyword-input {
-  width: 210px;
+  width: 200px;
 }
 
 .list-loading {
@@ -1546,6 +1671,8 @@ async function saveEdit(): Promise<void> {
   }
 
   .status-select,
+  .source-select,
+  .category-select,
   .keyword-input {
     width: 100%;
   }

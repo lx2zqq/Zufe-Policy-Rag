@@ -1,8 +1,11 @@
 import http from './http'
+import type { SourcePortal } from './policies'
 import type { PageQuery, PaginatedResponse } from './types'
 
 export type NoticeType = 'notice' | 'guide' | 'calendar'
-export type NoticeSourcePortal = 'xsgl' | 'jwc' | 'zufe'
+export type NoticeSourcePortal = SourcePortal
+export type { SourcePortal }
+export type NoticeSortBy = 'publish_date' | 'fetched_at'
 
 export interface NoticeAttachment {
   name: string
@@ -32,6 +35,7 @@ export interface NoticeListQuery extends PageQuery {
   semester_only?: boolean
   source_portal?: NoticeSourcePortal
   keyword?: string
+  sort_by?: NoticeSortBy
 }
 
 export interface NoticeListResponse extends PaginatedResponse<NoticeListItem> {
