@@ -8,6 +8,9 @@ from typing import Any
 from app.services.agent.state import AgentState
 from app.services.agent.tools import ToolRegistry
 
+POLICY_CATALOG_LIMIT = 120
+SCHOOL_TITLE_PREFIX = "浙江财经大学"
+
 PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner。
 你只能选择一个动作：
 1. action="tool"：调用一个已注册工具收集证据；
@@ -31,7 +34,12 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
   (b) 对于“怎么样可以 / 有什么条件 / 如何申请 / 流程是什么”这类综述、条件或流程问题，
       如果证据只覆盖总则、零散条目，缺少核心条件、程序或时间节点条款，必须继续检索，
       或用 get_policy_clauses 精确读取相关章节，不得草率 final；
-- 用户明确点名《政策标题》或文号时，优先围绕该文档取证，并补齐其核心条款。"""
+- 用户明确点名《政策标题》或文号时，优先围绕该文档取证，并补齐其核心条款；
+- 调用 search_policy 前先扫一眼 policy_catalog：用户使用口语或简称提问
+  （如“保研”“挂科”“换专业”“期末生病考不了”“宿舍规定”等）时，
+  主动识别目录中对应的正式政策文件，并在调用 search_policy 时传入 doc_id 锁定该文件；
+- 调用 search_policy 时，把口语表达自动改写为高校正式公文检索词
+  （展开为对应制度名称与核心概念），不要只用极短口语直接检索。"""
 
 
 def build_planner_messages(
@@ -77,6 +85,9 @@ def build_planner_messages(
         "evidence_summary": evidence_summary,
         "process_context_available": bool(state.process_context),
     }
+    policy_catalog = _build_policy_catalog(state)
+    if policy_catalog:
+        payload["policy_catalog"] = policy_catalog
     if prior_context:
         payload["prior_session_context"] = prior_context[-2:]
     return [
@@ -86,3 +97,24 @@ def build_planner_messages(
             "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
         },
     ]
+
+
+def _build_policy_catalog(state: AgentState) -> list[str]:
+    """生成“id:简称”形式的现行政策目录，控制 Planner token 占用。"""
+
+    version_context = state.version_context
+    if version_context is None:
+        return []
+    catalog: list[str] = []
+    seen: set[int] = set()
+    for document in version_context.matched_documents:
+        if document.status != "effective" or document.id in seen:
+            continue
+        seen.add(document.id)
+        title = document.title.strip()
+        if title.startswith(SCHOOL_TITLE_PREFIX):
+            title = title[len(SCHOOL_TITLE_PREFIX) :].strip()
+        catalog.append(f"{document.id}:{title or document.title.strip()}")
+        if len(catalog) >= POLICY_CATALOG_LIMIT:
+            break
+    return catalog

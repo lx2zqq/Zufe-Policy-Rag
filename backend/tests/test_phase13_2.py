@@ -62,7 +62,7 @@ def test_citation_indices_are_renumbered_contiguously() -> None:
         evidence,
     )
 
-    assert result.answer == "第一点[1]，第二点[2]，第三点【3】，第四点[4]。"
+    assert result.answer == "第一点[1]，第二点[2]，第三点[3]，第四点[4]。"
     assert [item["index"] for item in result.citations] == [1, 2, 3, 4]
     assert [item["original_index"] for item in result.citations] == [1, 2, 9, 10]
 

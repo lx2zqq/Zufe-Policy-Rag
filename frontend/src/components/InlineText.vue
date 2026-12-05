@@ -35,7 +35,7 @@ const TOKEN_PATTERN = new RegExp(
     BARE_URL +
     '|' +
     '\\*\\*.+?\\*\\*|`[^`]+`|' +
-    `\\[${CITATION_CONTENT}\\]|【${CITATION_CONTENT}】` +
+    `\\[${CITATION_CONTENT}\\]|【${CITATION_CONTENT}】|［${CITATION_CONTENT}］` +
     '|\\*[^*\\n]+\\*)',
   'g',
 )
@@ -85,7 +85,11 @@ function tokenize(text: string): InlineToken[] {
       result.push(markdownLink)
     } else if (raw.startsWith('http://') || raw.startsWith('https://')) {
       pushBareUrl(result, raw)
-    } else if (raw.startsWith('[') || raw.startsWith('【')) {
+    } else if (
+      raw.startsWith('[') ||
+      raw.startsWith('【') ||
+      raw.startsWith('［')
+    ) {
       const indices = parseCitationIndices(raw)
       if (indices) {
         // 复合角标拆成逐个独立可点击的 [n]，与后端解析规则保持一致。

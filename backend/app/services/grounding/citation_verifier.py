@@ -11,7 +11,10 @@ from app.services.retrieval.types import Evidence
 _CITATION_ITEM = r"\d{1,3}(?:\s*[-–—~]\s*\d{1,3})?"
 _CITATION_CONTENT = rf"{_CITATION_ITEM}(?:\s*[,、，]\s*{_CITATION_ITEM})*"
 CITATION_RE = re.compile(
-    rf"\[({_CITATION_CONTENT})\]|【({_CITATION_CONTENT})】"
+    rf"\[({_CITATION_CONTENT})\]|【({_CITATION_CONTENT})】|［({_CITATION_CONTENT})］"
+)
+ADJACENT_DUPLICATE_CITATION_RE = re.compile(
+    rf"(\[{_CITATION_CONTENT}\])\s*\1"
 )
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])|\n+")
 FACT_HINT_RE = re.compile(
@@ -33,6 +36,7 @@ SKIP_SENTENCE_RE = re.compile(
 MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
 TABLE_LINE_RE = re.compile(r"^\s*\|")
 LIST_INTRO_RE = re.compile(r"[：:]\s*$")
+LIST_ITEM_RE = re.compile(r"^(?:[-*•·]|\d{1,2}[.、)）]|[（(]\d{1,2}[）)]|[①-⑳])\s*")
 PURE_TITLE_RE = re.compile(
     r"^《[^》]{1,80}》(?:\s*[（(【\[][^（）()【】\[\]]{0,50}[）)】\]])?[。；;，,]?$"
 )
@@ -91,6 +95,7 @@ def verify_citations(
     # 有效引用按首次出现顺序重编号为 1..N，正文与 citations 列表同步改写。
     renumber_map = {old: new for new, old in enumerate(referenced, start=1)}
     sanitized = _renumber_citation_markers(sanitized, renumber_map)
+    sanitized = _normalize_citation_markers(sanitized)
 
     warnings: list[str] = []
     if invalid:
@@ -145,7 +150,7 @@ def build_unverified_citations(
 
 
 def _citation_indices(match: re.Match[str]) -> list[int]:
-    content = match.group(1) or match.group(2) or ""
+    content = next((group for group in match.groups() if group), "")
     indices: list[int] = []
     for part in re.split(r"[,、，]", content):
         item = part.strip()
@@ -190,20 +195,50 @@ def _renumber_citation_markers(answer: str, mapping: dict[int, int]) -> str:
     return CITATION_RE.sub(replace, answer)
 
 
+def _normalize_citation_markers(answer: str) -> str:
+    """把全角方括号与【】引用统一为半角 [n]，并合并紧邻的重复标记。"""
+
+    def replace(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if raw.startswith("[") and raw.endswith("]"):
+            return raw
+        return _format_citation(_citation_indices(match), "[")
+
+    normalized = CITATION_RE.sub(replace, answer)
+    previous = ""
+    while previous != normalized:
+        previous = normalized
+        normalized = ADJACENT_DUPLICATE_CITATION_RE.sub(r"\1", normalized)
+    return normalized
+
+
 def _find_missing_citation_sentences(answer: str) -> list[str]:
     missing: list[str] = []
+    inherited_citation = False
     for raw in SENTENCE_SPLIT_RE.split(answer):
         stripped_raw = raw.strip()
         if not stripped_raw:
             continue
         # 标题、表格行属于结构或元信息，不应要求逐句标注引用。
         if MARKDOWN_HEADING_RE.match(stripped_raw) or TABLE_LINE_RE.match(stripped_raw):
+            inherited_citation = False
             continue
+        is_list_item = bool(LIST_ITEM_RE.match(stripped_raw))
         sentence = re.sub(r"^[\s#>*\-•\d.、]+", "", raw).strip()
         if len(sentence) < 12 or SKIP_SENTENCE_RE.search(sentence):
+            if not is_list_item:
+                inherited_citation = False
             continue
-        if CITATION_RE.search(sentence):
+        has_citation = bool(CITATION_RE.search(sentence))
+        if is_list_item and inherited_citation:
+            # 引导句已给出引用，紧邻的列表子项继承引用状态。
             continue
+        if has_citation:
+            # 仅带引用的冒号引导句才向后续列表子项传递引用状态。
+            inherited_citation = bool(LIST_INTRO_RE.search(sentence))
+            continue
+        if not is_list_item:
+            inherited_citation = False
         # 列表引导短句和纯书名号标题行通常是元说明，不携带需要引用的结论。
         if LIST_INTRO_RE.search(sentence) and len(sentence) <= 60:
             continue

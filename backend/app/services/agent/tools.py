@@ -208,6 +208,13 @@ async def _search_policy(
         )
     if (
         not args.include_repealed
+        and args.doc_id is not None
+        and await _is_anchorable_document(context.db, args.doc_id, version_context)
+    ):
+        # Planner 从政策目录锁定文件后，直接复用单文档锚定与综述整篇补全。
+        version_context.anchor_doc_ids = [args.doc_id]
+    if (
+        not args.include_repealed
         and state.version_context is not None
         and state.version_context.anchor_doc_ids
         and not version_context.anchor_doc_ids
@@ -506,6 +513,19 @@ async def _ask_clarification(
         summary=args.question_to_user,
         data=clarification.to_dict(),
     )
+
+
+async def _is_anchorable_document(
+    session: AsyncSession,
+    doc_id: int,
+    version_context: VersionContext,
+) -> bool:
+    """Planner 指定的 doc_id 须在有效集合中，或确为现行有效文档。"""
+
+    if doc_id in version_context.valid_doc_ids:
+        return True
+    document = await session.get(PolicyDocument, doc_id)
+    return document is not None and document.status == "effective"
 
 
 async def _resolve_document(

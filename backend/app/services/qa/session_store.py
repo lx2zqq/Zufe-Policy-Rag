@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_SESSION_TITLE = "新会话"
 RULE_TITLE_MAX_LEN = 24
 LLM_TITLE_TIMEOUT_SECONDS = 4.0
-LLM_TITLE_MAX_TOKENS = 40
+LLM_TITLE_MAX_TOKENS = 128
 LLM_TITLE_MIN_QUESTION_LEN = 20
 
 _CONVERSATIONAL_PREFIX_RE = re.compile(
@@ -88,6 +88,8 @@ def build_rule_session_title(
         candidate = f"{topic}{ask}"
         if len(candidate) <= max_len:
             return candidate
+        # 去校名后的主题仍超长时直接截断主题，避免退回带校名的原串。
+        return _truncate_title(topic, max_len)
 
     return _truncate_title(text, max_len)
 
