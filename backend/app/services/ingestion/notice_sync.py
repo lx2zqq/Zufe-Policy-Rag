@@ -11,14 +11,16 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import PROJECT_ROOT, settings
+from app.models.notice import NoticeSnapshot
 from app.services.embedding.service import EmbeddingStats, embed_notice_snapshots
 from app.services.ingestion.image_notices import ImageNoticeStats, parse_image_notices
 from app.services.ingestion.ingestor import ingest_corpus
@@ -34,6 +36,10 @@ SyncTrigger = Literal["scheduled", "startup", "manual"]
 NOTICE_SYNC_TRIGGERS = ("scheduled", "startup", "manual")
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 RECENT_RUN_LIMIT = 10
+# 每条同步记录最多保留 30 条变更明细，避免状态文件无上限膨胀。
+NOTICE_CHANGE_ITEM_LIMIT = 30
+VALID_SOURCE_PORTALS = {"open", "zufe", "xsgl", "jwc"}
+VALID_NOTICE_TYPES = {"notice", "guide", "calendar"}
 CRAWL_STATUS_FILENAME = "crawl_notices_status.json"
 SYNC_STATE_FILENAME = "notice_sync_state.json"
 DEFAULT_SINCE_DAYS = 2
@@ -170,6 +176,90 @@ def _status(value: Any) -> str | None:
     return text if text in {"success", "failed"} else None
 
 
+def _date_text(value: Any) -> str | None:
+    """规范化 ISO 日期；非法值降级为 None，避免拖垮管理端响应校验。"""
+
+    text = _text(value)
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        return None
+
+
+def _change_items(value: Any) -> list[dict[str, Any]]:
+    """反序列化变更明细；旧状态文件缺少该字段时默认返回空列表。"""
+
+    if not isinstance(value, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for item in value[:NOTICE_CHANGE_ITEM_LIMIT]:
+        if not isinstance(item, dict):
+            continue
+        notice_id = _int(item.get("id"))
+        title = _text(item.get("title"))
+        source_portal = _text(item.get("source_portal"))
+        notice_type = _text(item.get("notice_type"))
+        source_url = _text(item.get("source_url"))
+        if (
+            notice_id <= 0
+            or not title
+            or source_portal not in VALID_SOURCE_PORTALS
+            or notice_type not in VALID_NOTICE_TYPES
+            or not source_url
+        ):
+            continue
+        items.append(
+            {
+                "id": notice_id,
+                "title": title,
+                "source_portal": source_portal,
+                "notice_type": notice_type,
+                "publish_date": _date_text(item.get("publish_date")),
+                "is_expired": bool(item.get("is_expired", False)),
+                "source_url": source_url,
+            }
+        )
+    return items
+
+
+async def _notice_change_items(
+    session: AsyncSession,
+    notice_ids: list[int],
+) -> list[dict[str, Any]]:
+    """批量查询变更通知并生成轻量摘要，供同步历史展示。"""
+
+    selected_ids = list(dict.fromkeys(notice_ids))[:NOTICE_CHANGE_ITEM_LIMIT]
+    if not selected_ids:
+        return []
+    notices = list(
+        await session.scalars(
+            select(NoticeSnapshot).where(NoticeSnapshot.id.in_(selected_ids))
+        )
+    )
+    notice_map = {notice.id: notice for notice in notices}
+    items: list[dict[str, Any]] = []
+    for notice_id in selected_ids:
+        notice = notice_map.get(notice_id)
+        if notice is None:
+            continue
+        items.append(
+            {
+                "id": notice.id,
+                "title": notice.title,
+                "source_portal": notice.source_portal,
+                "notice_type": notice.notice_type,
+                "publish_date": (
+                    notice.publish_date.isoformat() if notice.publish_date else None
+                ),
+                "is_expired": bool(notice.is_expired),
+                "source_url": notice.source_url,
+            }
+        )
+    return items
+
+
 def _recent_runs(value: Any) -> list[dict[str, Any]]:
     """兼容旧状态文件：缺失或畸形记录直接丢弃，避免管理端响应校验失败。"""
 
@@ -195,6 +285,8 @@ def _recent_runs(value: Any) -> list[dict[str, Any]]:
                 "elapsed_seconds": _float(item.get("elapsed_seconds")),
                 "status": status,
                 "error": _text(item.get("error")),
+                "added_items": _change_items(item.get("added_items")),
+                "updated_items": _change_items(item.get("updated_items")),
             }
         )
     return runs[:RECENT_RUN_LIMIT]
@@ -378,6 +470,8 @@ class NoticeSyncService:
             )
             await session.commit()
 
+            added_items = await _notice_change_items(session, stats.notice_added_ids)
+            updated_items = await _notice_change_items(session, stats.notice_updated_ids)
             changed_ids = list(dict.fromkeys(stats.notice_changed_ids))
             image_stats = ImageNoticeStats()
             if changed_ids and settings.deepseek_api_key:
@@ -423,6 +517,8 @@ class NoticeSyncService:
                 "elapsed_seconds": round(elapsed, 3),
                 "status": "success",
                 "error": last_error,
+                "added_items": added_items,
+                "updated_items": updated_items,
             }
             state = NoticeSyncState(
                 last_sync_at=datetime.now(UTC).isoformat(timespec="seconds"),
@@ -473,6 +569,8 @@ class NoticeSyncService:
                 "elapsed_seconds": round(elapsed, 3),
                 "status": "failed",
                 "error": message,
+                "added_items": [],
+                "updated_items": [],
             }
             state = NoticeSyncState(
                 last_sync_at=datetime.now(UTC).isoformat(timespec="seconds"),

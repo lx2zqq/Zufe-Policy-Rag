@@ -298,6 +298,16 @@ class NoticeSyncRequest(BaseModel):
     since_days: int = Field(default=2, ge=1, le=90)
 
 
+class NoticeSyncChangeItem(BaseModel):
+    id: int
+    title: str
+    source_portal: SourcePortal
+    notice_type: NoticeType
+    publish_date: date | None = None
+    is_expired: bool
+    source_url: str
+
+
 class NoticeSyncRunItem(BaseModel):
     ran_at: datetime
     trigger: Literal["scheduled", "startup", "manual"]
@@ -308,6 +318,8 @@ class NoticeSyncRunItem(BaseModel):
     elapsed_seconds: float = 0.0
     status: Literal["success", "failed"]
     error: str | None = None
+    added_items: list[NoticeSyncChangeItem] = Field(default_factory=list)
+    updated_items: list[NoticeSyncChangeItem] = Field(default_factory=list)
 
 
 class NoticeSyncStatusResponse(BaseModel):

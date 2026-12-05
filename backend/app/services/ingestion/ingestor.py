@@ -692,6 +692,7 @@ async def _upsert_notice_item(
         await replace_notice_chunks(session, snapshot)
         stats.notices_new += 1
         stats.notice_changed_ids.append(snapshot.id)
+        stats.notice_added_ids.append(snapshot.id)
         return
 
     title_changed = existing.title != title
@@ -727,6 +728,7 @@ async def _upsert_notice_item(
         await replace_notice_chunks(session, existing)
         stats.notice_changed_ids.append(existing.id)
     stats.notices_updated += 1
+    stats.notice_updated_ids.append(existing.id)
 
 
 async def _sync_default_checklists(session: AsyncSession, stats: IngestionStats) -> None:

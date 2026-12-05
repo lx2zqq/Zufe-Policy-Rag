@@ -68,6 +68,7 @@ async def list_policies(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     category: str | None = Query(default=None, max_length=100),
+    uncategorized: bool = Query(default=False),
     status: PolicyStatus | None = Query(default=None),
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
@@ -75,7 +76,12 @@ async def list_policies(
     _current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyListResponse:
     conditions = []
-    if category:
+    if uncategorized:
+        # 未分类筛选优先于 category，便于管理端集中清理缺失分类的文档。
+        conditions.append(
+            or_(PolicyDocument.category.is_(None), PolicyDocument.category == "")
+        )
+    elif category:
         conditions.append(PolicyDocument.category == category.strip())
     if status:
         conditions.append(PolicyDocument.status == status)

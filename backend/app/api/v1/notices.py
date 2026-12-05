@@ -43,6 +43,7 @@ async def list_notices(
     semester_only: bool = Query(default=True),
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
+    sort_by: Literal["publish_date", "fetched_at"] = Query(default="publish_date"),
     db: AsyncSession = Depends(get_db),
     _current_user: User | None = Depends(get_optional_current_user),
 ) -> NoticeListResponse:
@@ -79,13 +80,17 @@ async def list_notices(
         base = base.where(*conditions)
         count_statement = count_statement.where(*conditions)
     total = int(await db.scalar(count_statement) or 0)
+    if sort_by == "fetched_at":
+        order_by = (NoticeSnapshot.fetched_at.desc(), NoticeSnapshot.id.desc())
+    else:
+        order_by = (
+            NoticeSnapshot.is_expired,
+            NoticeSnapshot.publish_date.desc().nulls_last(),
+            NoticeSnapshot.id.desc(),
+        )
     notices = list(
         await db.scalars(
-            base.order_by(
-                NoticeSnapshot.is_expired,
-                NoticeSnapshot.publish_date.desc().nulls_last(),
-                NoticeSnapshot.id.desc(),
-            )
+            base.order_by(*order_by)
             .offset((page - 1) * page_size)
             .limit(page_size)
         )

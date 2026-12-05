@@ -80,6 +80,9 @@ class IngestionStats:
     notices_failed: int = 0
     # 新增或标题/正文变化、需要重算 embedding 的通知 ID。
     notice_changed_ids: list[int] = field(default_factory=list)
+    # 分别记录本轮新增与更新的通知 ID，供同步历史生成变更明细。
+    notice_added_ids: list[int] = field(default_factory=list)
+    notice_updated_ids: list[int] = field(default_factory=list)
     checklists_created: int = 0
     checklists_skipped: int = 0
     status_counts: dict[str, int] = field(default_factory=dict)
