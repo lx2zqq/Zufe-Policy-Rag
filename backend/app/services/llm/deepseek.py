@@ -25,6 +25,8 @@ from app.services.llm.client import (
 
 logger = logging.getLogger(__name__)
 
+_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high"})
+
 ChatContent = str | list[dict[str, Any]]
 
 
@@ -117,9 +119,24 @@ class DeepSeekClient(BaseHTTPClient):
         }
         if response_format is not None:
             payload["response_format"] = response_format
-        if extra_payload:
+        if extra_payload is not None:
             payload.update(extra_payload)
-        data, latency_ms = await self.post_json("chat/completions", payload)
+        else:
+            effort = _chat_reasoning_effort()
+            if effort is not None:
+                payload["reasoning_effort"] = effort
+        try:
+            data, latency_ms = await self.post_json("chat/completions", payload)
+        except LLMError as exc:
+            if "reasoning_effort" not in payload or exc.status_code not in {400, 422}:
+                raise
+            # 模型不支持思考档位时，去掉该字段后仅重试一次。
+            logger.warning(
+                "模型不支持 reasoning_effort=%s，改用默认思考模式重试",
+                payload["reasoning_effort"],
+            )
+            payload.pop("reasoning_effort")
+            data, latency_ms = await self.post_json("chat/completions", payload)
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
             raise LLMError("DeepSeek 返回结果缺少 choices", provider=self.provider)
@@ -188,10 +205,11 @@ class DeepSeekClient(BaseHTTPClient):
         ]
         max_tokens = max(4096, settings.deepseek_vision_max_tokens)
         effort = settings.deepseek_vision_reasoning_effort.strip().lower()
-        extra_payload: dict[str, Any] | None = None
+        # 显式传字典（即使为空），避免回退到问答生成使用的思考档位配置。
+        extra_payload: dict[str, Any] = {}
         if effort in {"low", "medium", "high"}:
             # 图片转写优先低思考档位，避免思考 token 占满输出预算导致 content 为空。
-            extra_payload = {"reasoning_effort": effort}
+            extra_payload["reasoning_effort"] = effort
         try:
             result = await self.chat(
                 messages,
@@ -209,6 +227,7 @@ class DeepSeekClient(BaseHTTPClient):
                     messages,
                     temperature=0.0,
                     max_tokens=max_tokens,
+                    extra_payload={},
                 )
             else:
                 raise
@@ -220,6 +239,7 @@ class DeepSeekClient(BaseHTTPClient):
         *,
         temperature: float = 0.1,
         max_tokens: int | None = None,
+        extra_payload: dict[str, Any] | None = None,
     ) -> AsyncIterator[ChatStreamChunk]:
         """流式调用 DeepSeek；最后一个分片携带 Token 与耗时元数据。"""
 
@@ -238,14 +258,22 @@ class DeepSeekClient(BaseHTTPClient):
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if extra_payload is not None:
+            payload.update(extra_payload)
+        else:
+            effort = _chat_reasoning_effort()
+            if effort is not None:
+                payload["reasoning_effort"] = effort
         url = self._resolve_url("chat/completions")
         started = time.perf_counter()
         prompt_estimate = _estimate_text_tokens(
             "\n".join(_message_text(message.get("content", "")) for message in messages)
         )
         last_error: Exception | None = None
+        attempt = 0
+        reasoning_retry_used = False
 
-        for attempt in range(self.max_retries + 1):
+        while attempt <= self.max_retries:
             emitted = False
             content_parts: list[str] = []
             usage: dict[str, Any] = {}
@@ -257,6 +285,20 @@ class DeepSeekClient(BaseHTTPClient):
                     json=payload,
                     headers=self._headers(),
                 ) as response:
+                    if (
+                        response.status_code in {400, 422}
+                        and "reasoning_effort" in payload
+                        and not reasoning_retry_used
+                        and not emitted
+                    ):
+                        # 模型不支持思考档位时，仅在尚未产出任何内容前去掉参数重试一次。
+                        logger.warning(
+                            "模型不支持 reasoning_effort=%s，流式请求去掉该参数重试",
+                            payload["reasoning_effort"],
+                        )
+                        payload.pop("reasoning_effort")
+                        reasoning_retry_used = True
+                        continue
                     if response.status_code == 429 or response.status_code >= 500:
                         last_error = LLMError(
                             f"DeepSeek 流式接口暂时不可用：HTTP {response.status_code}",
@@ -266,6 +308,7 @@ class DeepSeekClient(BaseHTTPClient):
                         )
                         if attempt < self.max_retries:
                             await self._backoff(attempt)
+                            attempt += 1
                             continue
                         raise last_error
                     if response.status_code >= 400:
@@ -337,6 +380,7 @@ class DeepSeekClient(BaseHTTPClient):
                         retryable=True,
                     ) from exc
                 await self._backoff(attempt)
+                attempt += 1
             except Exception:
                 raise
 
@@ -429,6 +473,13 @@ class DeepSeekClient(BaseHTTPClient):
             metadata=metadata,
             fallback_used=fallback_used,
         )
+
+
+def _chat_reasoning_effort() -> str | None:
+    """读取问答思考档位；空串或非法值不注入，保持服务端默认。"""
+
+    effort = settings.deepseek_chat_reasoning_effort.strip().lower()
+    return effort if effort in _REASONING_EFFORTS else None
 
 
 def _message_text(content: ChatContent) -> str:

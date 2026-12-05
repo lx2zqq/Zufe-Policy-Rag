@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -18,7 +20,7 @@ from app.services.agent.planner_executor import AgentRunResult, PlannerExecutor
 from app.services.agent.state import AgentState
 from app.services.agent.tools import ToolContext, build_default_registry
 from app.services.llm.client import CallMetadata, RerankItem, RerankOutcome
-from app.services.llm.deepseek import ChatResult, ChatStreamChunk
+from app.services.llm.deepseek import ChatResult, ChatStreamChunk, DeepSeekClient
 from app.services.qa.pipelines import (
     TRUNCATED_ANSWER_NOTE,
     execute_g3,
@@ -540,8 +542,9 @@ class StreamingTruncatingDeepSeek:
 
 
 def test_deepseek_chat_max_tokens_is_configurable() -> None:
-    assert settings.deepseek_chat_max_tokens == 3072
+    assert settings.deepseek_chat_max_tokens == 4096
     assert Settings(deepseek_chat_max_tokens=2048).deepseek_chat_max_tokens == 2048
+    assert Settings().deepseek_chat_reasoning_effort == "low"
 
 
 @pytest.mark.asyncio
@@ -591,3 +594,110 @@ async def test_stream_finish_reason_length_is_propagated() -> None:
     assert deepseek.max_tokens_seen == [settings.deepseek_chat_max_tokens]
     assert result.finish_reason == "length"
     assert result.answer == "政策回答[1]"
+
+
+_SSE_CHAT_RESPONSE = (
+    'data: {"choices":[{"delta":{"content":"政策"},"finish_reason":null}]}\n\n'
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}],'
+    '"usage":{"prompt_tokens":5,"completion_tokens":2}}\n\n'
+    "data: [DONE]\n\n"
+)
+
+
+async def _collect_stream_chunks(
+    handler: Any,
+    *,
+    messages: list[dict[str, str]],
+) -> list[ChatStreamChunk]:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = DeepSeekClient(
+            api_key="test-key",
+            base_url="https://example.invalid",
+            model="deepseek-flash",
+            max_retries=0,
+            client=http_client,
+        )
+        try:
+            return [chunk async for chunk in client.stream_chat(messages)]
+        finally:
+            await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_deepseek_stream_chat_injects_reasoning_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "deepseek_chat_reasoning_effort", "low")
+    payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            content=_SSE_CHAT_RESPONSE.encode(),
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    chunks = await _collect_stream_chunks(
+        handler,
+        messages=[{"role": "user", "content": "奖学金怎么申请？"}],
+    )
+
+    assert payloads[0]["reasoning_effort"] == "low"
+    assert "".join(chunk.delta for chunk in chunks) == "政策"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [400, 422])
+async def test_deepseek_stream_chat_retries_without_reasoning_effort(
+    status_code: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "deepseek_chat_reasoning_effort", "low")
+    payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        if len(payloads) == 1:
+            return httpx.Response(
+                status_code,
+                json={"error": "unsupported reasoning_effort"},
+            )
+        return httpx.Response(
+            200,
+            content=_SSE_CHAT_RESPONSE.encode(),
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    chunks = await _collect_stream_chunks(
+        handler,
+        messages=[{"role": "user", "content": "奖学金怎么申请？"}],
+    )
+
+    assert len(payloads) == 2
+    assert payloads[0]["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in payloads[1]
+    assert "".join(chunk.delta for chunk in chunks) == "政策"
+
+
+@pytest.mark.asyncio
+async def test_deepseek_stream_chat_skips_empty_reasoning_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "deepseek_chat_reasoning_effort", "")
+    payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            content=_SSE_CHAT_RESPONSE.encode(),
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    await _collect_stream_chunks(
+        handler,
+        messages=[{"role": "user", "content": "奖学金怎么申请？"}],
+    )
+
+    assert "reasoning_effort" not in payloads[0]
