@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+SourcePortal = Literal["open", "zufe", "xsgl", "jwc"]
 
 
 class NoticeAttachment(BaseModel):
@@ -21,7 +23,7 @@ AttachmentLink = str | NoticeAttachment
 class NoticeListItem(BaseModel):
     id: int
     title: str
-    source_portal: str
+    source_portal: SourcePortal
     notice_type: str
     source_url: str
     publish_date: date | None = None

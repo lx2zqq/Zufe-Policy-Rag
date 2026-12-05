@@ -49,8 +49,9 @@ from app.services.llm.deepseek import DeepSeekClient
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
-ALLOWED_PORTALS = {"open", "xsgl", "jwc"}
-NOTICE_PORTALS = {"xsgl", "jwc", "zufe"}
+SOURCE_PORTALS = {"open", "zufe", "xsgl", "jwc"}
+ALLOWED_PORTALS = SOURCE_PORTALS
+NOTICE_PORTALS = SOURCE_PORTALS
 PORTAL_BY_HOST = {
     "open.zufe.edu.cn": "open",
     "xsgl.zufe.edu.cn": "xsgl",

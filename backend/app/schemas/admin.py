@@ -17,9 +17,36 @@ from app.schemas.policies import (
     PolicyStatus,
     RelationType,
 )
+from app.services.ingestion.metadata_extractor import normalize_grade_token
 
-SourcePortal = Literal["open", "xsgl", "jwc"]
+SourcePortal = Literal["open", "zufe", "xsgl", "jwc"]
 NoticeType = Literal["notice", "guide", "calendar"]
+
+
+def _normalize_grade_list(
+    value: list[str] | None,
+    *,
+    allow_empty: bool,
+) -> list[str] | None:
+    """统一年级边界写法；含 all 时收敛为全体，避免范围自相矛盾。"""
+
+    if value is None:
+        return None
+    normalized: list[str] = []
+    for item in value:
+        stripped = str(item).strip()
+        if not stripped:
+            continue
+        token = normalize_grade_token(stripped)
+        if token not in normalized:
+            normalized.append(token)
+    if "all" in normalized:
+        return ["all"]
+    if not normalized:
+        if allow_empty:
+            return None
+        raise ValueError("列表不能为空")
+    return normalized
 
 
 class PolicyUploadMetadata(BaseModel):
@@ -36,9 +63,14 @@ class PolicyUploadMetadata(BaseModel):
     applicable_grades: list[str] | None = None
     applicable_student_types: list[str] | None = None
 
-    @field_validator("applicable_grades", "applicable_student_types")
+    @field_validator("applicable_grades")
     @classmethod
-    def normalize_lists(cls, value: list[str] | None) -> list[str] | None:
+    def normalize_grades(cls, value: list[str] | None) -> list[str] | None:
+        return _normalize_grade_list(value, allow_empty=True)
+
+    @field_validator("applicable_student_types")
+    @classmethod
+    def normalize_student_types(cls, value: list[str] | None) -> list[str] | None:
         if value is None:
             return None
         normalized = [item.strip() for item in value if item.strip()]
@@ -70,6 +102,7 @@ class PolicyUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     doc_number: str | None = Field(default=None, max_length=100)
     category: str | None = Field(default=None, max_length=100)
+    source_portal: SourcePortal | None = None
     source_url: str | None = Field(default=None, max_length=2000)
     attachment_url: str | None = Field(default=None, max_length=2000)
     issue_date: date | None = None
@@ -91,9 +124,14 @@ class PolicyUpdateRequest(BaseModel):
             return stripped or None
         return value
 
-    @field_validator("applicable_grades", "applicable_student_types")
+    @field_validator("applicable_grades")
     @classmethod
-    def normalize_lists(cls, value: list[str] | None) -> list[str] | None:
+    def normalize_grades(cls, value: list[str] | None) -> list[str] | None:
+        return _normalize_grade_list(value, allow_empty=False)
+
+    @field_validator("applicable_student_types")
+    @classmethod
+    def normalize_student_types(cls, value: list[str] | None) -> list[str] | None:
         if value is None:
             return None
         normalized = [item.strip() for item in value if item.strip()]
@@ -118,7 +156,7 @@ class PolicyToNoticeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     notice_type: NoticeType = "notice"
-    source_portal: Literal["xsgl", "jwc", "zufe"] | None = None
+    source_portal: SourcePortal | None = None
     source_url: str | None = Field(default=None, max_length=2000)
     is_pinned: bool = False
 
@@ -150,10 +188,7 @@ class NoticeToPolicyRequest(BaseModel):
     @field_validator("applicable_grades")
     @classmethod
     def normalize_grades(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        normalized = [item.strip() for item in value if item.strip()]
-        return normalized or None
+        return _normalize_grade_list(value, allow_empty=True)
 
 
 class ContentConversionResponse(BaseModel):
@@ -333,6 +368,7 @@ class NoticeUpdateRequest(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=500)
     notice_type: NoticeType | None = None
+    source_portal: SourcePortal | None = None
     publish_date: date | None = None
     content: str | None = None
     attachment_links: list[AttachmentLink] | None = None

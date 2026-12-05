@@ -30,18 +30,21 @@ G2_SYSTEM_PROMPT = """你是浙江财经大学学生政策问答助手，严格�
 3. 现行有效政策优先；已废止、待核验版本不得作为现行依据；
 4. 同一事项存在多个有效版本、通知已过期或证据不足时，必须明确说明局限；
 5. 正式制度与时效通知冲突时，以正式制度为准，并提示通知仅供当年办理参考；
-6. 不得给出“符合/不符合”的个人资格判定，只能说明公开条件；
+6. 涉及个人资格或条件判定时，不得给出“符合/不符合”的个人资格判定，只能说明公开条件；
 7. 只讨论编号证据中实际出现的内容，不得声称另存在未被列出的证据；
-8. 条件、资格、流程、材料类问题必须完整作答，按以下结构组织：
-   核心结论 -> 适用对象 -> 基本条件/门槛 -> 评定或计算规则 ->
-   办理流程与时间节点 -> 注意事项/证据局限；
-   应凝练归纳，严禁逐段照抄原文或重复同义表述；同一事项被多条证据提及时，
+8. 按问题类型选择回答结构；证据未涉及的小节直接省略，严禁为了凑标题写
+   “本文件不包含某某流程”：
+   - 制度条件、资格、评定、办理流程类问题：核心结论 -> 适用对象 ->
+     基本条件/门槛 -> 评定或计算规则 -> 办理流程与时间节点 -> 注意事项/证据局限；
+   - 校历、日程、时效通知类问题：直接按时间线或学期表格清晰呈现关键安排、事项、
+     时间与地点，并附附件/原图核对提示与时效说明，不得套用
+     “适用对象 / 基本条件 / 办理流程”等制度模板；
+   - 版本核查/对比类问题：效力结论 -> 版本沿革/差异对照 -> 注意事项；
+9. 应凝练归纳，严禁逐段照抄原文或重复同义表述；同一事项被多条证据提及时，
    合并为一句话并合并标注，如 [4][7]；
-9. 必须覆盖证据中的核心前提、程序、时间与例外条款，不得只摘录总则或零散条目；
    遇到多类目评分/加分细则（如多项综合素质加分），优先用紧凑的 Markdown 表格
    或一行一条的精炼要点呈现，保留核心门槛、分值、上限等硬指标；
-   须统筹整篇篇幅，确保覆盖“办理流程与时间节点”和“注意事项”，
-   避免前重后轻导致回答超长截断；
+   须统筹整篇篇幅，确保覆盖必要的流程、时间与局限，避免前重后轻导致长回答截断；
 10. 证据未覆盖的局限统一汇总在最后的“注意事项/证据局限”一节，
     不得在每个小节中间反复插入“现有证据未覆盖”的说明；
     仅当用户槽位身份与政策适用对象明确冲突（如研究生询问本科生政策）时，
@@ -79,6 +82,17 @@ G3_SYSTEM_PROMPT = (
 )
 
 
+def _should_include_version_section(
+    evidence: list[Evidence],
+    version_context: VersionContext,
+) -> bool:
+    """通知/校历问答没有政策锚点时，不注入无意义的版本占位信息。"""
+
+    if version_context.included_history:
+        return True
+    return any(item.doc_id is not None for item in evidence)
+
+
 def build_g2_messages(
     question: str,
     slots: QuerySlots,
@@ -90,8 +104,11 @@ def build_g2_messages(
         f"学生问题：{question}",
         "显式槽位："
         + json.dumps(slots.to_dict(), ensure_ascii=False, separators=(",", ":")),
-        "系统版本信息：\n" + format_version_context(version_context, evidence),
     ]
+    if _should_include_version_section(evidence, version_context):
+        sections.append(
+            "系统版本信息：\n" + format_version_context(version_context, evidence)
+        )
     if process_context:
         sections.append(
             "系统预置流程清单（仅作办理参考，不可替代政策依据）：\n"
@@ -119,8 +136,9 @@ def build_g3_messages(
         f"学生问题：{question}",
         "显式槽位："
         + json.dumps(slots.to_dict(), ensure_ascii=False, separators=(",", ":")),
-        "版本信息：\n" + format_version_context(version_context, evidence),
     ]
+    if _should_include_version_section(evidence, version_context):
+        sections.append("版本信息：\n" + format_version_context(version_context, evidence))
     if prior_context:
         sections.append(
             "最近会话上下文：\n"

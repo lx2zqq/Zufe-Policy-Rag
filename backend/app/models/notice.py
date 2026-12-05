@@ -25,7 +25,9 @@ from app.models.base import EMBEDDING_TYPE, ID_TYPE, JSON_TYPE, Base, CreatedAtM
 class NoticeSnapshot(Base):
     __tablename__ = "notice_snapshots"
     __table_args__ = (
-        CheckConstraint("source_portal IN ('xsgl', 'jwc', 'zufe')", name="source_portal"),
+        CheckConstraint(
+            "source_portal IN ('open', 'zufe', 'xsgl', 'jwc')", name="source_portal"
+        ),
         CheckConstraint(
             "notice_type IN ('notice', 'guide', 'calendar')", name="notice_type"
         ),

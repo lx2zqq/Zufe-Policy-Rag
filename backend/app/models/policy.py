@@ -30,7 +30,9 @@ class PolicyDocument(Base, TimestampMixin):
     __tablename__ = "policy_documents"
     __table_args__ = (
         UniqueConstraint("content_hash", name="uq_policy_documents_content_hash"),
-        CheckConstraint("source_portal IN ('open', 'xsgl', 'jwc')", name="source_portal"),
+        CheckConstraint(
+            "source_portal IN ('open', 'zufe', 'xsgl', 'jwc')", name="source_portal"
+        ),
         CheckConstraint(
             "status IN ('effective', 'repealed', 'pending_review')", name="status"
         ),

@@ -998,6 +998,7 @@ async def patch_notice(
         if field_name in {
             "title",
             "notice_type",
+            "source_portal",
             "attachment_links",
             "is_expired",
             "is_pinned",

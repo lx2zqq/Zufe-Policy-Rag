@@ -51,6 +51,9 @@ VERSION_SUFFIX_RE = re.compile(
     r"[（(][^）)]*(?:(?:19|20)\d{2}\s*年?\s*)?"
     r"(?:修订版|修订|修正|试行|暂行|草案|版本|版)[^）)]*[）)]"
 )
+# 兼容历史脏数据中的“2025级”“25级+”“2025-”等写法。
+GRADE_VALUE_RE = re.compile(r"^(?P<year>(?:19|20)\d{2}|\d{2})\s*级?\s*(?P<bound>[+-])?$")
+SPECIFIC_GRADUATE_TYPES = {"硕士研究生", "博士研究生"}
 
 
 @dataclass(slots=True)
@@ -414,21 +417,51 @@ def _grade_scopes_overlap(
     )
 
 
+def _normalize_grade_value(value: str) -> str:
+    """兼容历史“2025级/+/-”脏数据，统一为四位年份加边界后缀。"""
+
+    text = re.sub(r"\s+", "", str(value))
+    match = GRADE_VALUE_RE.fullmatch(text)
+    if match is None:
+        return text
+    year = match.group("year")
+    if len(year) == 2:
+        year = f"20{year}"
+    return f"{year}{match.group('bound') or ''}"
+
+
+def _grade_bounds(value: str) -> tuple[float, float] | None:
+    text = _normalize_grade_value(value)
+    if text == "all":
+        return (float("-inf"), float("inf"))
+    if text.endswith("+") and text[:-1].isdigit():
+        return (float(text[:-1]), float("inf"))
+    if text.endswith("-") and text[:-1].isdigit():
+        return (float("-inf"), float(text[:-1]))
+    if text.isdigit():
+        year = float(text)
+        return (year, year)
+    return None
+
+
 def _grade_values_overlap(left: str, right: str) -> bool:
-    left_value = left.strip().removesuffix("级")
-    right_value = right.strip().removesuffix("级")
-    if left_value == right_value:
+    left_bounds = _grade_bounds(left)
+    right_bounds = _grade_bounds(right)
+    if left_bounds is None or right_bounds is None:
+        return _normalize_grade_value(left) == _normalize_grade_value(right)
+    # 两个闭/半开区间有交集即视为重叠，例如 2025- 与 2024+ 重叠。
+    return max(left_bounds[0], right_bounds[0]) <= min(left_bounds[1], right_bounds[1])
+
+
+def _student_type_value_matches(policy_type: str, user_type: str) -> bool:
+    """“研究生”是硕士/博士的上位概念；硕士与博士互不包含。"""
+
+    if policy_type == user_type:
         return True
-    left_threshold = left_value.endswith("+")
-    right_threshold = right_value.endswith("+")
-    left_number = left_value[:-1] if left_threshold else left_value
-    right_number = right_value[:-1] if right_threshold else right_value
-    if left_threshold and right_threshold:
+    if policy_type == "研究生":
+        return user_type in SPECIFIC_GRADUATE_TYPES
+    if policy_type in SPECIFIC_GRADUATE_TYPES and user_type == "研究生":
         return True
-    if left_threshold and left_number.isdigit() and right_number.isdigit():
-        return int(right_number) >= int(left_number)
-    if right_threshold and left_number.isdigit() and right_number.isdigit():
-        return int(left_number) >= int(right_number)
     return False
 
 
@@ -438,19 +471,34 @@ def _student_type_scopes_overlap(
 ) -> bool:
     if not left or not right or "all" in left or "all" in right:
         return True
-    return bool(set(left) & set(right))
+    return any(
+        _student_type_value_matches(str(left_value).strip(), str(right_value).strip())
+        or _student_type_value_matches(str(right_value).strip(), str(left_value).strip())
+        for left_value in left
+        for right_value in right
+    )
 
 
 def _grade_matches(grades: list[str] | None, user_grade: str | None) -> bool:
     if not user_grade:
         return True
-    if not grades or "all" in grades:
+    if not grades:
         return True
-    for grade in grades:
-        if grade == user_grade:
+    normalized_grades = [_normalize_grade_value(grade) for grade in grades]
+    if "all" in normalized_grades:
+        return True
+    user_value = _normalize_grade_value(user_grade)
+    if not user_value.isdigit():
+        return False
+    user_year = int(user_value)
+    for grade in normalized_grades:
+        if grade == user_value:
             return True
-        if grade.endswith("+") and grade[:-1].isdigit() and user_grade.isdigit():
-            if int(user_grade) >= int(grade[:-1]):
+        if grade.endswith("+") and grade[:-1].isdigit():
+            if user_year >= int(grade[:-1]):
+                return True
+        if grade.endswith("-") and grade[:-1].isdigit():
+            if user_year <= int(grade[:-1]):
                 return True
     return False
 
@@ -460,4 +508,7 @@ def _student_type_matches(student_types: list[str] | None, user_type: str | None
         return True
     if not student_types or "all" in student_types:
         return True
-    return user_type in student_types
+    return any(
+        _student_type_value_matches(str(policy_type).strip(), user_type)
+        for policy_type in student_types
+    )

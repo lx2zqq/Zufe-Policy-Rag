@@ -29,14 +29,11 @@ from app.services.ingestion.parser import (
 
 logger = logging.getLogger(__name__)
 
-POLICY_PORTALS = {"open", "xsgl", "jwc"}
-NOTICE_PORTALS = {"xsgl", "jwc", "zufe"}
+SOURCE_PORTALS = {"open", "zufe", "xsgl", "jwc"}
+POLICY_PORTALS = SOURCE_PORTALS
+NOTICE_PORTALS = SOURCE_PORTALS
 NOTICE_TYPES = {"notice", "guide", "calendar"}
 POLICY_STATUSES = {"effective", "repealed", "pending_review"}
-
-# 信息公开网专属于政策库，转通知时默认落到学校官网。
-POLICY_TO_NOTICE_PORTAL = {"open": "zufe", "xsgl": "xsgl", "jwc": "jwc"}
-NOTICE_TO_POLICY_PORTAL = {"zufe": "open", "xsgl": "xsgl", "jwc": "jwc"}
 
 
 @dataclass(slots=True)
@@ -86,14 +83,13 @@ def _resolve_target_portal(
     requested: str | None,
     *,
     source_portal: str,
-    mapping: dict[str, str],
     allowed: set[str],
     label: str,
 ) -> str:
     if requested is None:
-        mapped = mapping.get(source_portal, source_portal)
-        if mapped in allowed:
-            return mapped
+        # 渠道已统一，互转默认原样保留源实体渠道。
+        if source_portal in allowed:
+            return source_portal
         raise AppError(
             422,
             "INVALID_SOURCE_PORTAL",
@@ -196,7 +192,6 @@ async def convert_policy_to_notice(
     target_portal = _resolve_target_portal(
         source_portal,
         source_portal=policy.source_portal,
-        mapping=POLICY_TO_NOTICE_PORTAL,
         allowed=NOTICE_PORTALS,
         label="通知站点",
     )
@@ -291,7 +286,6 @@ async def convert_notice_to_policy(
     target_portal = _resolve_target_portal(
         source_portal,
         source_portal=notice.source_portal,
-        mapping=NOTICE_TO_POLICY_PORTAL,
         allowed=POLICY_PORTALS,
         label="政策来源站点",
     )

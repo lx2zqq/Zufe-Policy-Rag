@@ -24,6 +24,7 @@ from app.schemas.policies import (
     PolicyListResponse,
     PolicyMetaResponse,
     PolicyRelationLink,
+    SourcePortal,
 )
 from app.services.policy_diff import (
     PolicyDiffArgumentError,
@@ -34,7 +35,6 @@ from app.services.policy_diff import (
 router = APIRouter(prefix="/policies", tags=["政策库"])
 
 PolicyStatus = Literal["effective", "repealed", "pending_review"]
-SourcePortal = Literal["open", "xsgl", "jwc"]
 
 # 显式状态权重，避免字符串字母序把 repealed 排在 pending_review/effective 之前。
 _STATUS_ORDER = case(

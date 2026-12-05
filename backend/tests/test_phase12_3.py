@@ -192,7 +192,7 @@ async def _count(session: AsyncSession, model: type, *conditions: Any) -> int:
 
 
 @pytest.mark.asyncio
-async def test_convert_policy_to_notice_maps_open_to_zufe(
+async def test_convert_policy_to_notice_preserves_source_portal(
     full_db: async_sessionmaker[AsyncSession],
 ) -> None:
     attachment_url = "https://open.zufe.edu.cn/files/qingong.pdf"
@@ -242,7 +242,7 @@ async def test_convert_policy_to_notice_maps_open_to_zufe(
     data = response.json()
     assert data["source_kind"] == "policy"
     assert data["target_kind"] == "notice"
-    assert data["notice"]["source_portal"] == "zufe"
+    assert data["notice"]["source_portal"] == "open"
     assert data["notice"]["source_url"] == attachment_url
     assert data["notice"]["notice_type"] == "guide"
     assert data["notice"]["is_pinned"] is True
@@ -256,7 +256,7 @@ async def test_convert_policy_to_notice_maps_open_to_zufe(
         assert await _count(session, PolicyRelation) == 0
         notice = await session.scalar(select(NoticeSnapshot))
         assert notice is not None
-        assert notice.source_portal == "zufe"
+        assert notice.source_portal == "open"
         assert notice.attachment_links == [attachment_url]
         assert "第一条" in (notice.content or "")
         chunks = list(
@@ -293,7 +293,7 @@ async def test_convert_policy_to_notice_requires_source_url(
 
 
 @pytest.mark.asyncio
-async def test_convert_notice_to_policy_maps_zufe_and_migrates_checklist(
+async def test_convert_notice_to_policy_preserves_zufe_and_migrates_checklist(
     full_db: async_sessionmaker[AsyncSession],
 ) -> None:
     first_attachment = "https://www.zufe.edu.cn/files/apply.docx"
@@ -341,7 +341,7 @@ async def test_convert_notice_to_policy_maps_zufe_and_migrates_checklist(
     data = response.json()
     assert data["source_kind"] == "notice"
     assert data["target_kind"] == "policy"
-    assert data["document"]["source_portal"] == "open"
+    assert data["document"]["source_portal"] == "zufe"
     assert data["document"]["category"] == "学生资助"
     assert data["document"]["status"] == "effective"
     assert data["document"]["applicable_grades"] == ["2024"]
@@ -356,7 +356,7 @@ async def test_convert_notice_to_policy_maps_zufe_and_migrates_checklist(
         assert await _count(session, NoticeChunk) == 0
         document = await session.scalar(select(PolicyDocument))
         assert document is not None
-        assert document.source_portal == "open"
+        assert document.source_portal == "zufe"
         assert document.source_url is not None
         assert document.attachment_url == first_attachment
         chunks = list(

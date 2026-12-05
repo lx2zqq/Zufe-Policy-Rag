@@ -9,13 +9,15 @@ from pydantic import BaseModel, Field
 
 PolicyStatus = Literal["effective", "repealed", "pending_review"]
 RelationType = Literal["repeals", "amends", "supersedes"]
+# 政策与通知共用四个采集渠道，互转时保留原渠道。
+SourcePortal = Literal["open", "zufe", "xsgl", "jwc"]
 
 
 class PolicyListItem(BaseModel):
     id: int
     title: str
     doc_number: str | None = None
-    source_portal: str
+    source_portal: SourcePortal
     category: str | None = None
     source_url: str | None = None
     attachment_url: str | None = None

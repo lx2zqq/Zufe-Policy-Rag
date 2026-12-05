@@ -20,13 +20,13 @@ from app.schemas.notices import (
     NoticeListResponse,
     ProcessChecklistItem,
     ProcessSourceLink,
+    SourcePortal,
 )
 from app.services.ingestion.process_defaults import normalize_checklist_fields
 
 router = APIRouter(tags=["通知与流程"])
 
 NoticeType = Literal["notice", "guide", "calendar"]
-SourcePortal = Literal["xsgl", "jwc", "zufe"]
 
 
 @router.get(

@@ -220,6 +220,8 @@ async def update_policy_metadata(
         raise AppError(422, "INVALID_TITLE", "政策标题不能置空")
     if "status" in fields and payload.status is None:
         raise AppError(422, "INVALID_STATUS", "效力状态不能置空")
+    if "source_portal" in fields and payload.source_portal is None:
+        raise AppError(422, "INVALID_SOURCE_PORTAL", "来源渠道不能置空")
     for list_field in ("applicable_grades", "applicable_student_types"):
         if list_field in fields and getattr(payload, list_field) is None:
             raise AppError(422, "INVALID_POLICY_FIELD", f"{list_field} 不能置空")

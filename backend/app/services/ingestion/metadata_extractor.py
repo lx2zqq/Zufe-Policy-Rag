@@ -30,6 +30,11 @@ PUBLISH_EFFECTIVE_RE = re.compile(
     r"自\s*(?:发布|公布|印发|下发)\s*之日起\s*(?:施行|实施|执行|生效)"
 )
 GRADE_RE = re.compile(r"(?P<year>20\d{2})\s*级")
+GRADE_TOKEN_RE = re.compile(
+    r"^(?P<year>(?:19|20)\d{2}|\d{2})\s*(?:级)?\s*"
+    r"(?P<bound>及以后|及之后|以后|之后|及以前|及之前|以前|之前|\+|-)?$"
+)
+ALL_GRADE_TOKENS = {"all", "全部年级", "全体年级"}
 DOCTOR_RE = re.compile(r"博士研究生|博士生")
 MASTER_RE = re.compile(r"硕士研究生|硕士生")
 GRADUATE_RE = re.compile(r"研究生")
@@ -257,11 +262,32 @@ def extract_effective_date(text: str, issue_date: date | None = None) -> date | 
     return None
 
 
+def normalize_grade_token(raw: str) -> str:
+    """把年级输入归一为 all / YYYY / YYYY+ / YYYY-；无法识别时抛 ValueError。"""
+
+    text = unicodedata.normalize("NFKC", str(raw)).strip()
+    text = re.sub(r"\s+", "", text)
+    if text.lower() in ALL_GRADE_TOKENS:
+        return "all"
+    match = GRADE_TOKEN_RE.fullmatch(text)
+    if match is None:
+        raise ValueError(f"无法识别的年级标记：{raw}")
+    year_token = match.group("year")
+    year = f"20{year_token}" if len(year_token) == 2 else year_token
+    bound = match.group("bound")
+    if bound in {"及以后", "及之后", "以后", "之后", "+"}:
+        return f"{year}+"
+    if bound in {"及以前", "及之前", "以前", "之前", "-"}:
+        return f"{year}-"
+    return year
+
+
 def extract_applicable_grades(text: str) -> list[str]:
-    """抽取适用年级；逐个匹配片段区分闭区间与“2023级及以后”开放区间。"""
+    """抽取适用年级；区分闭区间、“YYYY级及以后”与“YYYY级及以前”开放区间。"""
 
     closed_years: set[int] = set()
     open_years: set[int] = set()
+    upper_years: set[int] = set()
     for match in GRADE_RE.finditer(text):
         year = int(match.group("year"))
         following = re.split(
@@ -271,13 +297,19 @@ def extract_applicable_grades(text: str) -> list[str]:
         )[0]
         if re.search(r"(及以后|及之后|以后|之后|起)", following):
             open_years.add(year)
+        elif re.search(r"(及以前|及之前|以前|之前)", following):
+            upper_years.add(year)
         else:
             closed_years.add(year)
 
-    closed_years -= open_years
+    closed_years -= open_years | upper_years
     grades = [
-        f"{year}+" if year in open_years else str(year)
-        for year in sorted(closed_years | open_years)
+        f"{year}+"
+        if year in open_years
+        else f"{year}-"
+        if year in upper_years
+        else str(year)
+        for year in sorted(closed_years | open_years | upper_years)
     ]
     if grades:
         return grades

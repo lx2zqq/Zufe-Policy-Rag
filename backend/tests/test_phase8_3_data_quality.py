@@ -563,7 +563,7 @@ def test_policy_update_request_rejects_empty_lists() -> None:
         applicable_grades=[" 2023级 ", ""],
         category="  学生工作  ",
     )
-    assert payload.applicable_grades == ["2023级"]
+    assert payload.applicable_grades == ["2023"]
     assert payload.category == "学生工作"
     assert PolicyUpdateRequest(doc_number="   ").doc_number is None
 
