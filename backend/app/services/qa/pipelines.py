@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.services.agent.planner_executor import PlannerExecutor
 from app.services.agent.state import AgentState
 from app.services.agent.tools import ToolContext
@@ -50,6 +51,10 @@ NO_EVIDENCE_ANSWER = (
     "未检索到可用于确定性回答的现行有效政策证据。为避免误答，系统不生成结论。"
     "请核对政策名称、年级或学生类别，或通过学校官方渠道进一步确认。"
 )
+TRUNCATED_ANSWER_NOTE = (
+    "\n\n[提示：回答达到生成长度上限，可能未完整呈现，请缩小问题范围或重试]"
+)
+TRUNCATED_WARNING = "回答达到 max_tokens 上限被截断，可能不完整。"
 
 
 class PipelineHost(Protocol):
@@ -94,6 +99,7 @@ class GenerationResult:
     answer: str
     metadata: CallMetadata
     interrupted: bool = False
+    finish_reason: str | None = None
 
 
 @dataclass(slots=True)
@@ -167,6 +173,7 @@ class AnswerGeneration:
     degraded: bool
     metadata: CallMetadata | None = None
     degraded_mode: str | None = None
+    truncated_by_max_tokens: bool = False
 
 
 def build_retriever(
@@ -207,24 +214,30 @@ async def generate_text(
     hooks: PipelineHooks | None,
     stream_tokens: bool,
     temperature: float = 0.1,
-    max_tokens: int = 1200,
+    max_tokens: int | None = None,
 ) -> GenerationResult:
     started = time.perf_counter()
+    effective_max_tokens = (
+        settings.deepseek_chat_max_tokens if max_tokens is None else max_tokens
+    )
     if stream_tokens:
         stream_method = getattr(deepseek, "stream_chat", None)
         if callable(stream_method):
             parts: list[str] = []
             metadata: CallMetadata | None = None
+            finish_reason: str | None = None
             try:
                 async for chunk in stream_method(
                     messages,
                     temperature=temperature,
-                    max_tokens=max_tokens,
+                    max_tokens=effective_max_tokens,
                 ):
                     delta = getattr(chunk, "delta", "")
                     if delta:
                         parts.append(delta)
                         await emit_token(hooks, delta)
+                    if getattr(chunk, "finish_reason", None):
+                        finish_reason = chunk.finish_reason
                     if getattr(chunk, "metadata", None) is not None:
                         metadata = chunk.metadata
             except Exception as exc:
@@ -243,6 +256,7 @@ async def generate_text(
                         started,
                     ),
                     interrupted=True,
+                    finish_reason=finish_reason,
                 )
             if not parts:
                 raise RuntimeError("DeepSeek 流式返回为空")
@@ -255,16 +269,21 @@ async def generate_text(
                     "".join(parts),
                     started,
                 ),
+                finish_reason=finish_reason,
             )
 
     result = await deepseek.chat(
         messages,
         temperature=temperature,
-        max_tokens=max_tokens,
+        max_tokens=effective_max_tokens,
     )
     if stream_tokens:
         await emit_text_chunks(hooks, result.content)
-    return GenerationResult(answer=result.content, metadata=result.metadata)
+    return GenerationResult(
+        answer=result.content,
+        metadata=result.metadata,
+        finish_reason=getattr(result, "finish_reason", None),
+    )
 
 
 async def finalize_generated_answer(
@@ -338,9 +357,16 @@ async def generate_and_finalize(
             stream_tokens=stream_tokens,
         )
         metadata = generation.metadata
+        truncated = generation.finish_reason == "length"
+        raw_answer = generation.answer
+        if truncated:
+            # 流式已输出的内容无法撤回，只能在末尾追加明确提示。
+            raw_answer = f"{raw_answer}{TRUNCATED_ANSWER_NOTE}"
+            if stream_tokens:
+                await emit_text_chunks(hooks, TRUNCATED_ANSWER_NOTE)
         answer, citations, warnings, citation_trace, abstained = (
             await finalize_generated_answer(
-                generation.answer,
+                raw_answer,
                 evidence,
                 base_warnings,
                 hooks=hooks,
@@ -350,6 +376,9 @@ async def generate_and_finalize(
         )
         if generation.interrupted:
             warnings.append("生成流中断，回答可能不完整。")
+        if truncated:
+            warnings.append(TRUNCATED_WARNING)
+            citation_trace["truncated_by_max_tokens"] = True
         return AnswerGeneration(
             answer=answer,
             citations=citations,
@@ -358,6 +387,7 @@ async def generate_and_finalize(
             is_abstained=abstained,
             degraded=generation.interrupted,
             metadata=metadata,
+            truncated_by_max_tokens=truncated,
         )
     except Exception as exc:
         logger.warning("%s 生成服务不可用，%s：%s", log_label, fallback_label, exc)
@@ -415,13 +445,24 @@ async def execute_g0(
             "mode": "G0",
             "has_valid_citation": False,
         }
+        truncated = generation.finish_reason == "length"
+        answer = generation.answer
+        warnings: list[str] = []
+        if truncated:
+            answer = f"{answer}{TRUNCATED_ANSWER_NOTE}"
+            if stream_tokens:
+                await emit_text_chunks(hooks, TRUNCATED_ANSWER_NOTE)
+            warnings.append(TRUNCATED_WARNING)
+            trace["truncated_by_max_tokens"] = True
+        if generation.interrupted:
+            warnings.append("生成流中断，回答可能不完整。")
         return PipelineOutcome(
-            answer=generation.answer,
+            answer=answer,
             citations=[],
             trace=trace,
             calls=[generation.metadata],
             degraded=generation.interrupted,
-            warnings=["生成流中断，回答可能不完整。"] if generation.interrupted else [],
+            warnings=warnings,
         )
     except Exception as exc:
         logger.warning("G0 生成服务不可用：%s", exc)
@@ -502,6 +543,8 @@ async def execute_g1(
         process_context=[],
     )
     trace["citation_check"] = generated.citation_trace
+    if generated.truncated_by_max_tokens:
+        trace["truncated_by_max_tokens"] = True
     if generated.degraded_mode:
         trace["degraded_mode"] = generated.degraded_mode
     return PipelineOutcome(
@@ -633,6 +676,8 @@ async def execute_g2(
         process_context=process_context,
     )
     trace["citation_check"] = generated.citation_trace
+    if generated.truncated_by_max_tokens:
+        trace["truncated_by_max_tokens"] = True
     if generated.degraded_mode:
         trace["degraded_mode"] = generated.degraded_mode
     return PipelineOutcome(
@@ -855,6 +900,8 @@ async def execute_g3(
     if generated.metadata is not None:
         calls.append(generated.metadata)
     trace["citation_check"] = generated.citation_trace
+    if generated.truncated_by_max_tokens:
+        trace["truncated_by_max_tokens"] = True
     if generated.degraded_mode:
         trace["degraded_mode"] = generated.degraded_mode
     return PipelineOutcome(

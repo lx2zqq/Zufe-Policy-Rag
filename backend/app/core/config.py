@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"
+    # 问答生成输出预算；条件/流程类长回答需要足够空间，避免中途截断。
+    deepseek_chat_max_tokens: int = Field(default=3072, ge=512, le=8192)
     # 校历/图片转写需要更高输出预算；高密度表格图优先低思考模式稳定输出纯文本。
     deepseek_vision_max_tokens: int = Field(default=4096, ge=1024, le=16384)
     deepseek_vision_reasoning_effort: str = "low"

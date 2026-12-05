@@ -419,7 +419,7 @@ class QAService:
         hooks: PipelineHooks | None,
         stream_tokens: bool,
         temperature: float = 0.1,
-        max_tokens: int = 1200,
+        max_tokens: int | None = None,
     ) -> GenerationResult:
         return await generate_text(
             self.deepseek,

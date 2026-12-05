@@ -19,6 +19,30 @@ VERSION_MARK_RE = re.compile(r"(?:新|旧|老|现行|修订|\d{4}年?)版")
 YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*年")
 ACADEMIC_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[-—–至]\s*((?:19|20)\d{2})\s*学年")
 SEMESTER_RE = re.compile(r"((?:19|20)\d{2}\s*[-—–至]\s*(?:19|20)\d{2}\s*学年\s*第?[一二1-2]学期)")
+QUOTED_TITLE_RE = re.compile(r"《[^》]*》")
+# 文号括号内的年份不是年级，政策标题中的身份词也不代表提问者身份。
+DOC_NUMBER_PAREN_RE = re.compile(
+    r"[（(][^（）()]{0,80}[〔\[（(]\s*(?:19|20)\d{2}\s*[〕\]）)][^（）()]{0,30}号[）)]"
+)
+# “攻读/报考研究生”等表达描述目标，不代表提问者当前身份。
+GRADUATE_TARGET_RE = re.compile(
+    r"(?:推荐)?免试(?:攻读)?(?:硕士|博士)?研究生|"
+    r"推免(?:攻读)?(?:硕士|博士)?研究生|"
+    r"(?:攻读|报考|考取)(?:硕士|博士)?研究生|"
+    r"考研|保研"
+)
+_EXPLICIT_PREFIX_RE = re.compile(
+    r"(?:我是|本人是|本人为|我是一名|本人是一名|作为|身为|"
+    r"我读|我就读|本人在读|我目前是|我现为)[^。！？；，,\n]{0,8}$"
+)
+_EXPLICIT_SUFFIX_RE = re.compile(
+    r"^[^。！？；，,\n]{0,6}"
+    r"(?:怎么|如何|能否|可否|能不能|可以|想|要|需要|是否|该|申请|参加|办理)"
+)
+# “研究生院/本科生院/研究生会”等机构名不是提问者身份。
+_INSTITUTION_SUFFIX_RE = re.compile(
+    r"^(?:院|处|部|工作部|工作处|教育|招生|培养|学位|会|班级|同学|阶段|学历)"
+)
 
 VERSION_COMPARE_KEYWORDS = (
     "对比",
@@ -122,15 +146,19 @@ def extract_slots(
     """抽取显式槽位；请求或用户资料中的槽位仅作为缺省值。"""
 
     text = question.strip()
-    grade_match = GRADE_RE.search(text)
-    student_type = _extract_student_type(text)
+    # 书名号与文号括号内的年份、身份词不参与槽位判定。
+    grade_match = GRADE_RE.search(_mask_titles_and_doc_numbers(text))
+    student_type, explicit = _extract_student_type(text)
+    if not explicit:
+        # 前端显式选择的学生类别优先于问题中的泛化提及。
+        student_type = _normalize_student_type(student_type_hint) or student_type
     time_ref = _extract_time_ref(text)
     intent = _extract_intent(text, time_ref)
     topic = _extract_topic(text)
 
     return QuerySlots(
         grade=_grade_from_match(grade_match) if grade_match else _normalize_grade(grade_hint),
-        student_type=student_type or _normalize_student_type(student_type_hint),
+        student_type=student_type,
         policy_topic=topic,
         time_ref=time_ref,
         intent=intent,
@@ -164,11 +192,49 @@ def _normalize_student_type(student_type: str | None) -> str | None:
     return value or None
 
 
-def _extract_student_type(text: str) -> str | None:
+def _mask_titles_and_doc_numbers(text: str) -> str:
+    masked = QUOTED_TITLE_RE.sub(lambda match: " " * len(match.group(0)), text)
+    return DOC_NUMBER_PAREN_RE.sub(lambda match: " " * len(match.group(0)), masked)
+
+
+def _mask_graduate_targets(text: str) -> str:
+    return GRADUATE_TARGET_RE.sub(lambda match: " " * len(match.group(0)), text)
+
+
+def _extract_student_type(text: str) -> tuple[str | None, bool]:
+    """返回 (学生类别, 是否明确自称)；仅明确自称时才可覆盖前端槽位。"""
+
+    searchable = _mask_graduate_targets(_mask_titles_and_doc_numbers(text))
+    candidates: list[tuple[int, int, str, bool]] = []
     for alias, canonical in STUDENT_TYPE_ALIASES:
-        if alias in text:
-            return canonical
-    return None
+        for match in re.finditer(re.escape(alias), searchable):
+            candidates.append(
+                (
+                    match.start(),
+                    -len(alias),
+                    canonical,
+                    _is_explicit_student_mention(
+                        searchable,
+                        match.start(),
+                        match.end(),
+                    ),
+                )
+            )
+    if not candidates:
+        return None, False
+    explicit = [candidate for candidate in candidates if candidate[3]]
+    chosen = min(explicit or candidates, key=lambda item: (item[0], item[1]))
+    return chosen[2], chosen[3]
+
+
+def _is_explicit_student_mention(text: str, start: int, end: int) -> bool:
+    prefix = text[:start]
+    suffix = text[end:]
+    if _EXPLICIT_PREFIX_RE.search(prefix):
+        return True
+    if _INSTITUTION_SUFFIX_RE.match(suffix):
+        return False
+    return bool(_EXPLICIT_SUFFIX_RE.match(suffix))
 
 
 def _extract_time_ref(text: str) -> str | None:

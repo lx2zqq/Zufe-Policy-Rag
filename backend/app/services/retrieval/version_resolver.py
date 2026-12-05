@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.policy import PolicyDocument, PolicyRelation
+from app.services.ingestion.metadata_extractor import normalize_doc_number
 from app.services.retrieval.bm25_index import tokenize
 from app.services.retrieval.types import (
     QuerySlots,
@@ -41,6 +42,11 @@ TITLE_VERSION_RE = re.compile(
     r"(?<!\d)((?:19|20)\d{2})\s*(?:年)?\s*(?:修订版|修订|修正|版本|版)"
 )
 QUOTED_TITLE_RE = re.compile(r"《([^》]{2,100})》")
+DOC_NUMBER_IN_QUESTION_RE = re.compile(
+    r"[一-龥A-Za-z]{2,16}\s*[〔\[\(（]\s*(?:19|20)\d{2}\s*"
+    r"[〕\]\)）]\s*\d{1,5}\s*号"
+)
+ANCHOR_INTENTS = {"policy_qa", "process_query"}
 VERSION_SUFFIX_RE = re.compile(
     r"[（(][^）)]*(?:(?:19|20)\d{2}\s*年?\s*)?"
     r"(?:修订版|修订|修正|试行|暂行|草案|版本|版)[^）)]*[）)]"
@@ -100,6 +106,11 @@ class VersionResolver:
 
         active_infos = [infos[doc_id] for doc_id in valid_doc_ids if doc_id in infos]
         conflict_titles = _detect_conflicts(active_infos)
+        anchor_doc_ids = (
+            sorted(_anchor_document_ids(question, documents))
+            if slots.intent in ANCHOR_INTENTS
+            else []
+        )
 
         target_year = slots.time_ref if slots.time_ref and slots.time_ref.isdigit() else None
         target_ids: set[int] = set()
@@ -150,6 +161,7 @@ class VersionResolver:
 
         return VersionContext(
             valid_doc_ids=valid_doc_ids,
+            anchor_doc_ids=anchor_doc_ids,
             included_history=historical,
             version_conflict=bool(conflict_titles),
             conflict_titles=conflict_titles,
@@ -233,6 +245,61 @@ def _infer_year_from_evidence(evidence: str) -> str | None:
     return years[-1] if years else None
 
 
+def _anchor_document_ids(
+    question: str,
+    documents: list[PolicyDocument],
+) -> set[int]:
+    """仅对用户明确点名的《标题》或文号做锚定，避免把泛化问句锁死到单文档。"""
+
+    effective = [document for document in documents if document.status == "effective"]
+    quoted_titles = QUOTED_TITLE_RE.findall(question)
+    if quoted_titles:
+        matched = [
+            document
+            for document in effective
+            if _title_matches_any(document.title, quoted_titles)
+        ]
+        return _single_title_group(matched)
+
+    doc_numbers = DOC_NUMBER_IN_QUESTION_RE.findall(question)
+    if doc_numbers:
+        normalized_numbers = {normalize_doc_number(value) for value in doc_numbers}
+        matched = [
+            document
+            for document in effective
+            if document.doc_number
+            and normalize_doc_number(document.doc_number) in normalized_numbers
+        ]
+        return _single_title_group(matched)
+    return set()
+
+
+def _title_matches_any(title: str, hints: list[str]) -> bool:
+    normalized_title = normalize_policy_title(title)
+    for hint in hints:
+        normalized_hint = normalize_policy_title(hint)
+        if not normalized_hint:
+            continue
+        if (
+            normalized_hint == normalized_title
+            or normalized_hint in normalized_title
+            or normalized_title in normalized_hint
+        ):
+            return True
+    return False
+
+
+def _single_title_group(documents: list[PolicyDocument]) -> set[int]:
+    """只有命中同一标题组时才锚定；同时点名多份不同政策则不锚定。"""
+
+    groups: dict[str, list[PolicyDocument]] = {}
+    for document in documents:
+        groups.setdefault(normalize_policy_title(document.title), []).append(document)
+    if len(groups) != 1:
+        return set()
+    return {document.id for document in next(iter(groups.values()))}
+
+
 def _matching_document_ids(
     question: str,
     slots: QuerySlots,
@@ -244,6 +311,18 @@ def _matching_document_ids(
             document.id
             for document in documents
             if any(title_hint in document.title for title_hint in quoted_titles)
+        }
+        if matched:
+            return matched
+
+    doc_numbers = DOC_NUMBER_IN_QUESTION_RE.findall(question)
+    if doc_numbers:
+        normalized_numbers = {normalize_doc_number(value) for value in doc_numbers}
+        matched = {
+            document.id
+            for document in documents
+            if document.doc_number
+            and normalize_doc_number(document.doc_number) in normalized_numbers
         }
         if matched:
             return matched

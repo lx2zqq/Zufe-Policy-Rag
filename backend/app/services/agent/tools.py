@@ -261,12 +261,7 @@ async def _get_policy_clauses(
             .order_by(PolicyChunk.chunk_index, PolicyChunk.id)
         )
     )
-    requested = {_clause_core(value) for value in args.clause_numbers}
-    matched_positions = [
-        index
-        for index, chunk in enumerate(chunks)
-        if chunk.clause_number and _clause_core(chunk.clause_number) in requested
-    ]
+    matched_positions = _match_clause_selectors(chunks, args.clause_numbers)
     if not matched_positions:
         return ToolResult(
             tool_name="get_policy_clauses",
@@ -282,8 +277,10 @@ async def _get_policy_clauses(
         {
             position
             for matched in matched_positions
-            for position in (matched - 1, matched, matched + 1)
-            if 0 <= position < len(chunks)
+            for position in range(
+                max(0, matched - args.context_window),
+                min(len(chunks), matched + args.context_window + 1),
+            )
         }
     )
     evidence = [_chunk_to_evidence(chunks[position], document) for position in context_positions]
@@ -806,6 +803,107 @@ _CHINESE_DIGITS = {
     "九": 9,
 }
 _CLAUSE_TOKEN_RE = re.compile(r"第?([零〇一二三四五六七八九十百\d]+)条")
+_CLAUSE_RANGE_RE = re.compile(
+    r"第?([零〇一二三四五六七八九十百\d]+)条?"
+    r"\s*(?:至|到|—|–|－|-|~|～)\s*"
+    r"第?([零〇一二三四五六七八九十百\d]+)条?"
+)
+_CHAPTER_SELECTOR_RE = re.compile(r"第?([零〇一二三四五六七八九十百\d]+)[章节]")
+_ENUM_CLAUSE_RE = re.compile(r"第?([零〇一二三四五六七八九十百\d、，,和及]+)条")
+
+
+def _match_clause_selectors(
+    chunks: list[PolicyChunk],
+    selectors: list[str],
+) -> list[int]:
+    """支持条款号、范围、章节与章节关键词，统一返回命中的分块位置。"""
+
+    positions: set[int] = set()
+    for selector in selectors:
+        positions.update(_match_clause_selector(chunks, selector))
+    return sorted(positions)
+
+
+def _match_clause_selector(chunks: list[PolicyChunk], selector: str) -> set[int]:
+    compact = re.sub(r"\s+", "", selector)
+    if not compact:
+        return set()
+
+    range_match = _CLAUSE_RANGE_RE.search(compact)
+    if range_match:
+        start = _parse_clause_number(range_match.group(1))
+        end = _parse_clause_number(range_match.group(2))
+        if start is not None and end is not None:
+            low, high = sorted((start, end))
+            matched = {
+                index
+                for index, chunk in enumerate(chunks)
+                if (value := _clause_number_value(chunk.clause_number)) is not None
+                and low <= value <= high
+            }
+            if matched:
+                return matched
+
+    chapter_match = _CHAPTER_SELECTOR_RE.search(compact)
+    if chapter_match:
+        label = re.sub(r"\s+", "", chapter_match.group(0))
+        matched = {
+            index
+            for index, chunk in enumerate(chunks)
+            if chunk.section_title
+            and label in re.sub(r"\s+", "", chunk.section_title)
+        }
+        if matched:
+            return matched
+
+    enum_match = _ENUM_CLAUSE_RE.fullmatch(compact)
+    if enum_match:
+        numbers = {
+            number
+            for part in re.split(r"[、，,和及]", enum_match.group(1))
+            if (number := _parse_clause_number(part)) is not None
+        }
+        matched = {
+            index
+            for index, chunk in enumerate(chunks)
+            if _clause_number_value(chunk.clause_number) in numbers
+        }
+        if matched:
+            return matched
+
+    clause_numbers = {
+        number
+        for match in _CLAUSE_TOKEN_RE.finditer(compact)
+        if (number := _parse_clause_number(match.group(1))) is not None
+    }
+    if clause_numbers:
+        matched = {
+            index
+            for index, chunk in enumerate(chunks)
+            if _clause_number_value(chunk.clause_number) in clause_numbers
+        }
+        if matched:
+            return matched
+
+    section_matches = {
+        index
+        for index, chunk in enumerate(chunks)
+        if chunk.section_title and compact in re.sub(r"\s+", "", chunk.section_title)
+    }
+    if section_matches:
+        return section_matches
+    return {
+        index
+        for index, chunk in enumerate(chunks)
+        if compact in re.sub(r"\s+", "", chunk.content or "")
+    }
+
+
+def _clause_number_value(value: str | None) -> int | None:
+    if not value:
+        return None
+    match = _CLAUSE_TOKEN_RE.search(value)
+    return _parse_clause_number(match.group(1)) if match else None
 
 
 def _clause_core(value: str) -> str:

@@ -45,10 +45,11 @@ VISION_SYSTEM_PROMPT = """你是浙江财经大学官方材料的图片转写助
 
 
 class ChatResult(BaseModel):
-    """对话生成结果。"""
+    """对话生成结果；finish_reason 用于识别 max_tokens 截断。"""
 
     content: str
     metadata: CallMetadata
+    finish_reason: str | None = None
 
 
 class ChatStreamChunk(BaseModel):
@@ -97,7 +98,7 @@ class DeepSeekClient(BaseHTTPClient):
         messages: list[ChatMessage],
         *,
         temperature: float = 0.1,
-        max_tokens: int = 1200,
+        max_tokens: int | None = None,
         response_format: dict[str, str] | None = None,
         extra_payload: dict[str, Any] | None = None,
     ) -> ChatResult:
@@ -107,7 +108,11 @@ class DeepSeekClient(BaseHTTPClient):
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": (
+                settings.deepseek_chat_max_tokens
+                if max_tokens is None
+                else max_tokens
+            ),
             "stream": False,
         }
         if response_format is not None:
@@ -122,8 +127,8 @@ class DeepSeekClient(BaseHTTPClient):
         choice = choices[0] if isinstance(choices[0], dict) else {}
         message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
         content = message.get("content")
+        finish_reason = choice.get("finish_reason")
         if not isinstance(content, str) or not content.strip():
-            finish_reason = choice.get("finish_reason")
             reasoning_content = message.get("reasoning_content")
             has_reasoning = isinstance(reasoning_content, str) and bool(
                 reasoning_content.strip()
@@ -146,7 +151,11 @@ class DeepSeekClient(BaseHTTPClient):
             completion_tokens=int(usage.get("completion_tokens") or 0),
             fallback_used=False,
         )
-        return ChatResult(content=content.strip(), metadata=metadata)
+        return ChatResult(
+            content=content.strip(),
+            metadata=metadata,
+            finish_reason=str(finish_reason) if finish_reason else None,
+        )
 
     async def extract_image_text(
         self,
@@ -210,7 +219,7 @@ class DeepSeekClient(BaseHTTPClient):
         messages: list[ChatMessage],
         *,
         temperature: float = 0.1,
-        max_tokens: int = 1200,
+        max_tokens: int | None = None,
     ) -> AsyncIterator[ChatStreamChunk]:
         """流式调用 DeepSeek；最后一个分片携带 Token 与耗时元数据。"""
 
@@ -221,7 +230,11 @@ class DeepSeekClient(BaseHTTPClient):
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": (
+                settings.deepseek_chat_max_tokens
+                if max_tokens is None
+                else max_tokens
+            ),
             "stream": True,
             "stream_options": {"include_usage": True},
         }

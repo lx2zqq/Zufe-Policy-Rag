@@ -9,7 +9,7 @@ from app.services.ingestion.chunker import estimate_token_count
 from app.services.retrieval.types import Evidence, QuerySlots, VersionContext
 
 ClarificationSlot = Literal["grade", "student_type", "topic"]
-DEFAULT_TOKEN_BUDGET = 3000
+DEFAULT_TOKEN_BUDGET = 6000
 
 
 @dataclass(slots=True)

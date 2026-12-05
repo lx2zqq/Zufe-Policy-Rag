@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 from sqlalchemy import select
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notice import NoticeChunk, NoticeSnapshot
 from app.models.policy import PolicyChunk, PolicyDocument
+from app.services.ingestion.chunker import estimate_token_count
 from app.services.llm.client import RerankOutcome
 from app.services.retrieval.bm25_index import (
     Bm25Hit,
@@ -44,6 +46,16 @@ NOTICE_BM25_TOP_K = 20
 NOTICE_RERANK_MIN_SCORE = 0.1
 NOTICE_POLICY_QUERY_MIN_SCORE = 0.5
 POLICY_RERANK_MIN_SCORE = 0.1
+CROSS_RERANK_TOP_K = 8
+CROSS_DOC_EXTRA_LIMIT = 2
+CROSS_DOC_MIN_RERANK_SCORE = 0.3
+# 综述/条件/流程类问题需要完整条款，不能只靠零散高相关片段。
+COMPREHENSIVE_QUESTION_RE = re.compile(
+    r"怎么样|怎么|如何|条件|要求|资格|流程|步骤|材料|申请|办理|评定|评审|"
+    r"认定|标准|有哪些|有什么|需要|规定"
+)
+# 点名具体条款时按精确取证处理，不触发整篇补全。
+SPECIFIC_CLAUSE_RE = re.compile(r"第[零〇一二三四五六七八九十百\d]+条")
 
 NOTICE_SOURCE_TYPES = {
     "notice": "时效通知",
@@ -163,7 +175,8 @@ class HybridRetriever:
         )
         trace["policy"] = policy_trace
         trace["rerank_fallback"] = bool(policy_trace.get("rerank_fallback"))
-        if top_k is not None:
+        # 整篇补全时 top_k 会再次截断关键条款，因此仅在普通召回时应用。
+        if top_k is not None and policy_trace.get("anchor_completion") != "full_document":
             candidates = candidates[:top_k]
         evidence = [
             candidate.to_evidence(index)
@@ -280,26 +293,168 @@ class HybridRetriever:
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         trace: dict[str, Any] = {
             "valid_doc_ids": version_context.valid_doc_ids,
+            "anchor_doc_ids": version_context.anchor_doc_ids,
             "version_filter_applied": self.apply_version_filter,
             "vector_status": "skipped",
             "bm25_status": "skipped",
+            "anchored": False,
         }
         valid_ids: set[int] | None = (
             set(version_context.valid_doc_ids) if self.apply_version_filter else None
         )
-        if valid_ids is not None and not valid_ids:
+        anchor_ids: set[int] = (
+            set(version_context.anchor_doc_ids) if self.apply_version_filter else set()
+        )
+        if valid_ids is not None and not valid_ids and not anchor_ids:
             trace["reason"] = "no_valid_documents"
+            return [], trace
+
+        if anchor_ids:
+            return await self._retrieve_policy_anchored(
+                question,
+                query_embedding,
+                valid_ids=valid_ids,
+                anchor_ids=anchor_ids,
+                trace=trace,
+            )
+
+        ranked, policy_trace = await self._retrieve_policy_ranked(
+            question,
+            query_embedding,
+            doc_ids=valid_ids,
+            rerank_top_n=FUSION_TOP_K,
+        )
+        trace.update(policy_trace)
+        trace["mmr_embedding_hydrated"] = await self._hydrate_missing_embeddings(
+            ranked
+        )
+        deduplicated = select_mmr(ranked, _relevance_scores(ranked), lambda_=0.7)
+        trimmed = trim_by_token_budget(deduplicated, budget=POLICY_TOKEN_BUDGET)
+        trace["mmr_candidates"] = len(deduplicated)
+        trace["final_candidates"] = len(trimmed)
+        return trimmed, trace
+
+    async def _retrieve_policy_anchored(
+        self,
+        question: str,
+        query_embedding: list[float] | None,
+        *,
+        valid_ids: set[int] | None,
+        anchor_ids: set[int],
+        trace: dict[str, Any],
+    ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
+        """用户点名政策时优先在锚定文档内召回，只补充少量跨文档高分证据。"""
+
+        trace["anchored"] = True
+        primary, primary_trace = await self._retrieve_policy_ranked(
+            question,
+            query_embedding,
+            doc_ids=anchor_ids,
+            rerank_top_n=FUSION_TOP_K,
+        )
+        trace.update(primary_trace)
+
+        cross_documents: list[RetrievalCandidate] = []
+        if len(anchor_ids) == 1:
+            cross_scope = (
+                (valid_ids or set()) - anchor_ids if valid_ids is not None else None
+            )
+            if cross_scope:
+                cross_raw, cross_trace = await self._retrieve_policy_ranked(
+                    question,
+                    query_embedding,
+                    doc_ids=cross_scope,
+                    rerank_top_n=CROSS_RERANK_TOP_K,
+                )
+                if cross_trace.get("rerank_status") in {"ok", "fallback_ok"}:
+                    cross_documents = [
+                        candidate
+                        for candidate in cross_raw
+                        if candidate.rerank_score is not None
+                        and candidate.rerank_score >= CROSS_DOC_MIN_RERANK_SCORE
+                    ][:CROSS_DOC_EXTRA_LIMIT]
+                trace["cross_document"] = {
+                    **cross_trace,
+                    "kept": len(cross_documents),
+                    "min_score": CROSS_DOC_MIN_RERANK_SCORE,
+                }
+                trace["rerank_fallback"] = bool(
+                    trace.get("rerank_fallback")
+                    or cross_trace.get("rerank_fallback")
+                )
+            else:
+                trace["cross_document"] = {"status": "no_cross_documents"}
+        else:
+            trace["cross_document"] = {"status": "skipped_multi_anchor"}
+
+        comprehensive = bool(COMPREHENSIVE_QUESTION_RE.search(question)) and not (
+            SPECIFIC_CLAUSE_RE.search(question)
+        )
+        if len(anchor_ids) == 1 and comprehensive:
+            full_document = await self._load_full_document_candidates(
+                next(iter(anchor_ids))
+            )
+            if full_document is not None:
+                deduplicated = full_document
+                trace["anchor_completion"] = "full_document"
+            else:
+                # 单文档综述问题不做同文档 MMR 惩罚，保留重排顺序补全核心条款。
+                deduplicated = primary
+                trace["anchor_completion"] = "ranked_partial"
+            # 同文档 MMR 会压制“第七条”这类前提条款，综述类问题直接跳过。
+            trace["mmr_skipped"] = True
+        else:
+            trace["mmr_skipped"] = False
+            trace["mmr_embedding_hydrated"] = await self._hydrate_missing_embeddings(
+                primary
+            )
+            deduplicated = select_mmr(
+                primary,
+                _relevance_scores(primary),
+                lambda_=0.7,
+            )
+
+        trimmed = trim_by_token_budget(deduplicated, budget=POLICY_TOKEN_BUDGET)
+        primary_count = len(trimmed)
+        used = sum(estimate_token_count(candidate.content) for candidate in trimmed)
+        trimmed = _append_with_budget(
+            trimmed,
+            cross_documents,
+            budget=max(0, POLICY_TOKEN_BUDGET - used),
+        )
+        trace["cross_document_evidence_count"] = len(trimmed) - primary_count
+        trace["mmr_candidates"] = len(deduplicated)
+        trace["final_candidates"] = len(trimmed)
+        return trimmed, trace
+
+    async def _retrieve_policy_ranked(
+        self,
+        question: str,
+        query_embedding: list[float] | None,
+        *,
+        doc_ids: set[int] | None,
+        rerank_top_n: int,
+    ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
+        """在指定文档集合内完成双路召回与精排，返回精排后的候选。"""
+
+        trace: dict[str, Any] = {
+            "doc_id_filter_count": len(doc_ids) if doc_ids is not None else None,
+            "vector_status": "skipped",
+            "bm25_status": "skipped",
+        }
+        if doc_ids is not None and not doc_ids:
+            trace["reason"] = "no_candidate_documents"
             return [], trace
 
         vector_task = self._vector_policy_candidates(
             query_embedding,
-            valid_doc_ids=valid_ids,
+            valid_doc_ids=doc_ids,
             limit=VECTOR_TOP_K,
         )
         bm25_task = asyncio.to_thread(
             self.bm25.search_policy,
             question,
-            valid_doc_ids=valid_ids,
+            valid_doc_ids=doc_ids,
             top_k=BM25_TOP_K,
         )
         vector_result, bm25_result = await _gather_scored_calls(
@@ -335,7 +490,7 @@ class HybridRetriever:
             fused,
             primary=self.reranker,
             fallback=self.deepseek,
-            top_n=FUSION_TOP_K,
+            top_n=rerank_top_n,
         )
         trace.update(rerank_trace)
         if rerank_trace.get("rerank_status") in {"ok", "fallback_ok"}:
@@ -347,21 +502,48 @@ class HybridRetriever:
                 and candidate.rerank_score >= POLICY_RERANK_MIN_SCORE
             ]
             trace["low_score_filtered"] = before_filter - len(reranked)
+        return reranked, trace
 
-        trace["mmr_embedding_hydrated"] = await self._hydrate_missing_embeddings(
-            reranked
+    async def _load_full_document_candidates(
+        self,
+        document_id: int,
+    ) -> list[RetrievalCandidate] | None:
+        """整份政策条款总量不超预算时，按 chunk_index 全量载入避免漏条。"""
+
+        document = await self.session.get(PolicyDocument, document_id)
+        if document is None:
+            return None
+        chunks = list(
+            await self.session.scalars(
+                select(PolicyChunk)
+                .where(PolicyChunk.document_id == document_id)
+                .order_by(PolicyChunk.chunk_index, PolicyChunk.id)
+            )
         )
-        relevance = [
-            candidate.rerank_score
-            if candidate.rerank_score is not None
-            else candidate.rrf_score
-            for candidate in reranked
+        if not chunks:
+            return None
+        total_tokens = sum(
+            estimate_token_count(chunk.content or "") for chunk in chunks
+        )
+        if total_tokens > POLICY_TOKEN_BUDGET:
+            return None
+        return [
+            RetrievalCandidate(
+                key=f"policy:{chunk.id}",
+                source_type="正式政策",
+                content=chunk.content,
+                doc_title=document.title,
+                doc_number=document.doc_number,
+                clause_number=chunk.clause_number,
+                section_title=chunk.section_title,
+                status=document.status,
+                source_url=document.source_url,
+                doc_id=document.id,
+                chunk_id=chunk.id,
+                source_portal=document.source_portal,
+            )
+            for chunk in chunks
         ]
-        deduplicated = select_mmr(reranked, relevance, lambda_=0.7)
-        trimmed = trim_by_token_budget(deduplicated, budget=POLICY_TOKEN_BUDGET)
-        trace["mmr_candidates"] = len(deduplicated)
-        trace["final_candidates"] = len(trimmed)
-        return trimmed, trace
 
     def _fuse_policy(
         self,
@@ -663,6 +845,40 @@ class HybridRetriever:
                 candidate.vector_score = float(1.0 - distance)
             candidates.append(candidate)
         return candidates
+
+
+def _relevance_scores(candidates: list[RetrievalCandidate]) -> list[float]:
+    return [
+        candidate.rerank_score
+        if candidate.rerank_score is not None
+        else candidate.rrf_score
+        for candidate in candidates
+    ]
+
+
+def _append_with_budget(
+    primary: list[RetrievalCandidate],
+    extra: list[RetrievalCandidate],
+    *,
+    budget: int,
+) -> list[RetrievalCandidate]:
+    """按剩余预算追加跨文档证据，保持主证据顺序不变。"""
+
+    if not extra or budget <= 0:
+        return primary
+    selected = list(primary)
+    existing = {candidate.key for candidate in selected}
+    remaining = budget
+    for candidate in extra:
+        if candidate.key in existing:
+            continue
+        cost = estimate_token_count(candidate.content)
+        if cost > remaining:
+            continue
+        selected.append(candidate)
+        existing.add(candidate.key)
+        remaining -= cost
+    return selected
 
 
 async def _gather_scored_calls(

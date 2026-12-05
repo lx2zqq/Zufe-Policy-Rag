@@ -23,13 +23,14 @@ class SearchPolicyArgs(ToolArgs):
     grade: str | None = Field(default=None, pattern=r"^\d{4}$")
     student_type: str | None = Field(default=None, max_length=20)
     include_repealed: bool = False
-    top_k: int = Field(default=6, ge=1, le=20)
+    top_k: int = Field(default=10, ge=1, le=20)
 
 
 class GetPolicyClausesArgs(ToolArgs):
     doc_id: int | None = Field(default=None, ge=1)
     doc_number: str | None = Field(default=None, max_length=100)
     clause_numbers: list[str] = Field(min_length=1, max_length=20)
+    context_window: int = Field(default=1, ge=0, le=3)
 
     @field_validator("clause_numbers")
     @classmethod

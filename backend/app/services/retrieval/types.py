@@ -78,6 +78,8 @@ class VersionRelationInfo:
 @dataclass(slots=True)
 class VersionContext:
     valid_doc_ids: list[int] = field(default_factory=list)
+    # 用户问题中明确点名（《标题》或文号）的政策文档，供检索时优先锚定。
+    anchor_doc_ids: list[int] = field(default_factory=list)
     included_history: bool = False
     version_conflict: bool = False
     conflict_titles: list[str] = field(default_factory=list)
@@ -88,6 +90,7 @@ class VersionContext:
     def to_trace(self) -> dict[str, Any]:
         return {
             "valid_doc_ids": self.valid_doc_ids,
+            "anchor_doc_ids": self.anchor_doc_ids,
             "included_history": self.included_history,
             "version_conflict": self.version_conflict,
             "conflict_titles": self.conflict_titles,
