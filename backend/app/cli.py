@@ -10,6 +10,7 @@
     python -m app.cli sync-notices [--full-semester | --since-days 2]
     python -m app.cli rollover-notices [--current-start 2026-09-01] [--archive-start 2026-02-20] [--apply]
     python -m app.cli reparse-policies --manifest data/manifests/reparse_manifest.json
+    python -m app.cli refresh-student-types [--dry-run]
     zufe-seed-admin
 """
 
@@ -31,6 +32,8 @@ DATA_DIR = Path(
 ).expanduser()
 DEFAULT_POLICY_MANIFEST = DATA_DIR / "manifests" / "policies_manifest.json"
 DEFAULT_NOTICE_MANIFEST = DATA_DIR / "manifests" / "notices_manifest.json"
+# 适用学生类别通常出现在标题、适用范围与前几条正文，无需读取全文。
+REFRESH_STUDENT_TYPE_CHUNK_LIMIT = 8
 
 
 async def _run_seed_admin(username: str, password: str, force: bool) -> int:
@@ -398,6 +401,76 @@ async def _run_reparse_policies(manifest_path: Path, batch_size: int) -> int:
     return 1 if failures or embed_failed else 0
 
 
+async def _run_refresh_student_types(dry_run: bool) -> int:
+    from sqlalchemy import select
+
+    from app.models.policy import PolicyChunk, PolicyDocument
+    from app.services.ingestion.metadata_extractor import extract_student_types
+
+    changes: list[str] = []
+    errors: list[str] = []
+    scanned = 0
+    skipped_no_text = 0
+
+    async with AsyncSessionLocal() as db:
+        documents = list(
+            await db.scalars(select(PolicyDocument).order_by(PolicyDocument.id))
+        )
+        for document in documents:
+            scanned += 1
+            try:
+                contents = list(
+                    await db.scalars(
+                        select(PolicyChunk.content)
+                        .where(PolicyChunk.document_id == document.id)
+                        .order_by(PolicyChunk.chunk_index, PolicyChunk.id)
+                        .limit(REFRESH_STUDENT_TYPE_CHUNK_LIMIT)
+                    )
+                )
+                text = "\n".join(content for content in contents if content)
+                if not text.strip():
+                    skipped_no_text += 1
+                    continue
+                new_types = extract_student_types(text, document.title)
+            except Exception as exc:
+                errors.append(f"id={document.id}《{document.title}》：{exc}")
+                continue
+
+            old_types = list(document.applicable_student_types or [])
+            if new_types == old_types:
+                continue
+            changes.append(
+                f"- id={document.id}《{document.title}》{old_types} -> {new_types}"
+            )
+            if not dry_run:
+                document.applicable_student_types = list(new_types)
+
+        if not dry_run and changes:
+            try:
+                await db.commit()
+            except Exception as exc:
+                await db.rollback()
+                print(f"学生类别刷新提交失败：{exc}", file=sys.stderr)
+                return 1
+
+    mode = "预览" if dry_run else "写库"
+    lines = [
+        f"存量政策学生类别刷新（{mode}）",
+        f"- 扫描：{scanned}",
+        f"- 变更：{len(changes)}",
+        f"- 跳过无正文：{skipped_no_text}",
+        f"- 异常：{len(errors)}",
+    ]
+    if changes:
+        lines.append("变更清单：")
+        lines.extend(changes)
+    if errors:
+        lines.append("异常明细：")
+        lines.extend(f"  - {error}" for error in errors)
+    print("\n".join(lines))
+    return 1 if errors else 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ZUFE Policy RAG 后端维护命令")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -531,6 +604,16 @@ def main() -> None:
         help="单次 Embedding 批大小，默认 16",
     )
 
+    refresh_types_parser = subparsers.add_parser(
+        "refresh-student-types",
+        help="按标题与前几条正文原地刷新存量政策适用学生类别",
+    )
+    refresh_types_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="仅预览变更清单，不写库",
+    )
+
     args = parser.parse_args()
     if args.command == "seed-admin":
         if not args.password:
@@ -601,6 +684,9 @@ def main() -> None:
         raise SystemExit(
             asyncio.run(_run_reparse_policies(args.manifest, args.batch_size))
         )
+
+    if args.command == "refresh-student-types":
+        raise SystemExit(asyncio.run(_run_refresh_student_types(args.dry_run)))
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ from app.services.ingestion.manifest_io import write_manifest_csv, write_manifes
 from app.services.ingestion.metadata_extractor import (
     extract_doc_number,
     extract_metadata,
+    extract_student_types,
     normalize_doc_number,
 )
 from app.services.ingestion.parser import parse_document, parse_file
@@ -110,6 +111,24 @@ def test_metadata_extraction_uses_body_not_webpage_date() -> None:
     assert metadata.applicable_student_types == ["本科生"]
     assert metadata.status == "effective"
     assert metadata.review_reasons == []
+
+
+def test_tuimian_policy_is_marked_undergraduate() -> None:
+    title = "浙江财经大学推荐优秀应届本科毕业生免试攻读研究生工作管理办法（试行）"
+    text = (
+        "第二条 本办法适用于学校纳入国家普通本科招生计划录取的应届本科毕业生"
+        "（不含专升本、第二学士学位）的推免工作。"
+        "第三条 本办法所称免试，是指应届本科毕业生不必经过全国研究生招生考试初试，"
+        "直接进入复试；本办法所称推荐，是指学校按规定对优秀应届本科毕业生进行遴选，"
+        "确认其免初试资格并向研究生招生单位推荐。"
+        "获得推荐免试攻读研究生资格的学生即为推免生。"
+    )
+
+    assert extract_student_types(text, title) == ["本科生"]
+
+
+def test_real_graduate_policy_still_marked_graduate() -> None:
+    assert extract_student_types("本办法适用于全体在校研究生。") == ["研究生"]
 
 
 def test_doc_number_formats_from_spec() -> None:

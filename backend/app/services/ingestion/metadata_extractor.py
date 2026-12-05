@@ -33,7 +33,14 @@ GRADE_RE = re.compile(r"(?P<year>20\d{2})\s*级")
 DOCTOR_RE = re.compile(r"博士研究生|博士生")
 MASTER_RE = re.compile(r"硕士研究生|硕士生")
 GRADUATE_RE = re.compile(r"研究生")
-UNDERGRADUATE_RE = re.compile(r"本科生|本科学生")
+# 推免、考研等目标/考试类表述描述升学去向，不代表政策适用培养层次。
+GRADUATE_TARGET_RE = re.compile(
+    r"(?:(?:推荐|免试|推免)\s*)*(?:攻读|报考|考取)(?:硕士|博士)?(?:学位)?研究生|"
+    r"全国(?:硕士|博士)?研究生招生考试|"
+    r"研究生招生单位|"
+    r"硕士(?:学位)?研究生招生"
+)
+UNDERGRADUATE_RE = re.compile(r"本科生|本科学生|本科毕业生|普通本科|全日制本科")
 JUNIOR_COLLEGE_RE = re.compile(r"专科生|高职生")
 INTERNATIONAL_RE = re.compile(r"留学生|国际学生")
 ALL_GRADES_RE = re.compile(r"(全体|所有|各)(?:在籍|在校)?(?:本科)?(?:学生|年级|生)")
@@ -293,11 +300,15 @@ def extract_student_types(text: str, title: str | None = None) -> list[str]:
         return ["all"]
 
     found: set[str] = set()
-    if DOCTOR_RE.search(scope):
+    # 先掩码目标/考试类表述，避免“免试攻读研究生”把本科生政策误标为研究生。
+    graduate_scope = GRADUATE_TARGET_RE.sub(" ", scope)
+    if DOCTOR_RE.search(graduate_scope):
         found.add("博士研究生")
-    if MASTER_RE.search(scope):
+    if MASTER_RE.search(graduate_scope):
         found.add("硕士研究生")
-    if GRADUATE_RE.search(scope) and not ({"博士研究生", "硕士研究生"} & found):
+    if GRADUATE_RE.search(graduate_scope) and not (
+        {"博士研究生", "硕士研究生"} & found
+    ):
         found.add("研究生")
     if UNDERGRADUATE_RE.search(scope):
         found.add("本科生")
