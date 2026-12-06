@@ -512,7 +512,8 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
         if level == 3 or not _is_structural_heading(level, title):
             # 存在“一、/（一）”时，1./2./3. 是当前条款的内容行，不进入 section_title。
             if current is not None:
-                if level == 3 and current["structural"]:
+                # 长句化的“（一）”与“1./2.”都可作为超长拆片边界，避免条目被拦腰截断。
+                if level in (2, 3) and current["structural"]:
                     current["item_starts"].append(len(current["lines"]))
                 current["lines"].append(line)
             elif not saw_heading:

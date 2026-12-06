@@ -232,6 +232,39 @@ async def test_expired_session_without_auth_watermark_falls_back_seven_days(
 
 
 @pytest.mark.asyncio
+async def test_refreshed_legacy_state_without_auth_watermark_falls_back_seven_days(
+    db_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth_path = tmp_path / "zufe_state.json"
+    auth_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(notice_sync, "resolve_auth_state_path", lambda: auth_path)
+    today = datetime.now(SHANGHAI_TZ).date()
+    calls: Calls = []
+    service = _make_service(
+        tmp_path,
+        state={
+            "last_success_date": today.isoformat(),
+            "last_auth_success_date": None,
+            "auth_expired": True,
+        },
+        calls=calls,
+    )
+
+    # 管理端手动更新会话会先清掉 auth_expired，但旧状态文件仍缺认证水位线。
+    service.mark_auth_session_refreshed()
+
+    async with db_factory() as session:
+        result = await service.run(session, mode="incremental", since_days=None)
+
+    # 缺少认证水位线时仍回退 7 天，再保留 1 天缓冲；成功后补记认证水位线。
+    assert calls == [("incremental", None, today - timedelta(days=8))]
+    assert result.state.auth_expired is False
+    assert result.state.last_auth_success_date == today.isoformat()
+
+
+@pytest.mark.asyncio
 async def test_failed_sync_keeps_auth_watermark(
     db_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,

@@ -316,6 +316,31 @@ def test_numbering_splits_long_parent_clause_at_item_boundaries() -> None:
         assert sum(1 for chunk in chunks if item in chunk.content) == 1
 
 
+def test_numbering_splits_long_level_two_items_at_line_boundaries() -> None:
+    filler = "寝室成员应当严格遵守学校各项管理规定并积极参加集体活动，共同营造良好的学习生活环境。"
+    items = [f"（{marker}）{filler * 8}" for marker in ("一", "二", "三")]
+    text = "\n".join(
+        [
+            "一、基本条件",
+            "参评寝室须同时满足以下基本条件：",
+            *items,
+        ]
+    )
+
+    chunks = chunk_document(text)
+
+    assert len(chunks) > 1
+    assert all(chunk.clause_number == "一" for chunk in chunks)
+    assert all(chunk.section_title == "基本条件" for chunk in chunks)
+    # 长句“（一）/（二）/（三）”并入上级条款后，超长拆片落在其行首。
+    assert all(
+        chunk.content.strip().startswith(("一、基本条件", "（一）", "（二）", "（三）"))
+        for chunk in chunks
+    )
+    for item in items:
+        assert sum(1 for chunk in chunks if item in chunk.content) == 1
+
+
 def test_numbering_without_parent_headings_keeps_section_title_empty() -> None:
     text = (
         "关于暑期留宿申请事项的说明\n\n"

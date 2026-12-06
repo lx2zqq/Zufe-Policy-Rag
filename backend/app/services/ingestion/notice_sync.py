@@ -555,8 +555,9 @@ class NoticeSyncService:
                         public_anchor is None or auth_anchor < public_anchor
                     ):
                         watermark = auth_anchor
-                    elif auth_anchor is None and previous.auth_expired:
-                        # 首次启用认证水位线或刚恢复会话：拉长回溯窗口补抓历史漏抓。
+                    elif auth_anchor is None:
+                        # 状态文件尚无认证水位线（含旧文件手动刷新会话后 auth_expired
+                        # 被清除的场景）：首次增量同步拉长回溯窗口补抓历史漏抓。
                         fallback_days = max(
                             since_days or DEFAULT_SINCE_DAYS,
                             AUTH_WATERMARK_FALLBACK_DAYS,

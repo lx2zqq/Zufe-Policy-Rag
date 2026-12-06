@@ -406,6 +406,12 @@ async def test_incremental_sync_uses_last_success_date_and_changed_urls(
     monkeypatch.setattr(notice_sync.settings, "deepseek_api_key", "")
     monkeypatch.setattr(notice_sync.settings, "zhipu_api_key", "")
     monkeypatch.setattr(notice_sync, "bm25_index", _FakeBM25())
+    # 本用例只验证 last_success_date 推导，隔离本机可能存在的认证状态文件。
+    monkeypatch.setattr(
+        notice_sync,
+        "resolve_auth_state_path",
+        lambda: tmp_path / "missing_zufe_state.json",
+    )
 
     manifest_path = tmp_path / "notices_manifest.json"
     state_path = tmp_path / "notice_sync_state.json"
