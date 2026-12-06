@@ -108,6 +108,8 @@ def test_old_sync_state_file_reads_with_defaults(tmp_path: Path) -> None:
     )
     state = service.read_state()
     assert state.added_count == 2
+    # 旧状态文件没有认证水位线字段时应兼容为 None。
+    assert state.last_auth_success_date is None
     assert state.last_trigger is None
     assert state.last_scheduled_at is None
     assert state.last_scheduled_status is None

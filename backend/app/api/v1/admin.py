@@ -884,6 +884,7 @@ async def sync_notices(
             db,
             mode=payload.mode,
             since_days=payload.since_days,
+            since_date=payload.since_date,
             trigger="manual",
         )
     except NoticeSyncInProgressError as exc:

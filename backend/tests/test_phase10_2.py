@@ -405,7 +405,7 @@ def _notice(
 
 class FakeSyncService:
     def __init__(self) -> None:
-        self.calls: list[tuple[str, int | None]] = []
+        self.calls: list[tuple[str, int | None, date | None, str]] = []
 
     @property
     def is_running(self) -> bool:
@@ -431,9 +431,10 @@ class FakeSyncService:
         *,
         mode: str,
         since_days: int | None,
+        since_date: date | None = None,
         trigger: str = "manual",
     ) -> NoticeSyncResult:
-        self.calls.append((mode, since_days, trigger))
+        self.calls.append((mode, since_days, since_date, trigger))
         state = self.read_state()
         return NoticeSyncResult(
             state=state,
@@ -576,4 +577,17 @@ async def test_admin_sync_endpoints_require_admin(
         )
         assert triggered.status_code == 200
         assert triggered.json()["message"].startswith("同步完成")
-    assert service.calls == [("incremental", 2, "manual")]
+
+        triggered_with_date = await client.post(
+            "/api/v1/admin/notices/sync",
+            json={
+                "mode": "incremental",
+                "since_days": 2,
+                "since_date": "2026-11-20",
+            },
+        )
+        assert triggered_with_date.status_code == 200
+    assert service.calls == [
+        ("incremental", 2, None, "manual"),
+        ("incremental", 2, date(2026, 11, 20), "manual"),
+    ]

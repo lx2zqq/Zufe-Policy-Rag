@@ -45,6 +45,8 @@ VALID_NOTICE_TYPES = {"notice", "guide", "calendar"}
 CRAWL_STATUS_FILENAME = "crawl_notices_status.json"
 SYNC_STATE_FILENAME = "notice_sync_state.json"
 DEFAULT_SINCE_DAYS = 2
+# 认证水位线缺失但会话曾过期时，至少回溯 7 天补抓漏掉的校内通知。
+AUTH_WATERMARK_FALLBACK_DAYS = 7
 CRAWL_TIMEOUT_SECONDS = 900
 
 # 新 runner 接收 (mode, since_days, since_date)；_invoke_runner 兼容两参数旧 runner。
@@ -63,6 +65,8 @@ class NoticeSyncInProgressError(NoticeSyncError):
 class NoticeSyncState:
     last_sync_at: str | None = None
     last_success_date: str | None = None
+    # 仅当教务处认证栏目实际参与同步时才推进，避免会话过期期间跳过抓取却抬高水位线。
+    last_auth_success_date: str | None = None
     added_count: int = 0
     updated_count: int = 0
     auth_expired: bool = False
@@ -81,6 +85,7 @@ class NoticeSyncState:
         return {
             "last_sync_at": self.last_sync_at,
             "last_success_date": self.last_success_date,
+            "last_auth_success_date": self.last_auth_success_date,
             "added_count": self.added_count,
             "updated_count": self.updated_count,
             "auth_expired": self.auth_expired,
@@ -100,6 +105,8 @@ class NoticeSyncState:
         return cls(
             last_sync_at=_text(payload.get("last_sync_at")),
             last_success_date=_text(payload.get("last_success_date")),
+            # 旧状态文件没有该字段时兼容为 None，下次同步再补记认证水位线。
+            last_auth_success_date=_text(payload.get("last_auth_success_date")),
             added_count=_int(payload.get("added_count")),
             updated_count=_int(payload.get("updated_count")),
             auth_expired=bool(payload.get("auth_expired", False)),
@@ -133,6 +140,7 @@ class NoticeSyncResult:
             f"- 模式：{self.mode}",
             f"- 上次同步：{self.state.last_sync_at or '从未'}",
             f"- 成功日期：{self.state.last_success_date or '未成功'}",
+            f"- 认证栏目成功日期：{self.state.last_auth_success_date or '未成功'}",
             f"- 新增通知：{self.added_count}",
             f"- 更新通知：{self.updated_count}",
             f"- 图片补解析：{self.image_updated_count}",
@@ -537,10 +545,39 @@ class NoticeSyncService:
         try:
             effective_since_date = since_date
             if mode == "incremental" and effective_since_date is None:
-                last_success = _state_date(previous.last_success_date)
-                if last_success is not None:
-                    # 留 1 天缓冲，覆盖跨日执行与延迟发布的补抓。
-                    effective_since_date = last_success - timedelta(days=1)
+                today = datetime.now(SHANGHAI_TZ).date()
+                public_anchor = _state_date(previous.last_success_date)
+                auth_anchor = _state_date(previous.last_auth_success_date)
+                # 公开栏目每个成功日都会推进水位线；认证栏目会话过期期间不会推进。
+                watermark = public_anchor
+                if self.auth_state_exists():
+                    if auth_anchor is not None and (
+                        public_anchor is None or auth_anchor < public_anchor
+                    ):
+                        watermark = auth_anchor
+                    elif auth_anchor is None and previous.auth_expired:
+                        # 首次启用认证水位线或刚恢复会话：拉长回溯窗口补抓历史漏抓。
+                        fallback_days = max(
+                            since_days or DEFAULT_SINCE_DAYS,
+                            AUTH_WATERMARK_FALLBACK_DAYS,
+                        )
+                        watermark = today - timedelta(days=fallback_days)
+                watermark_since = (
+                    watermark - timedelta(days=1) if watermark is not None else None
+                )
+                days_since = (
+                    today - timedelta(days=since_days)
+                    if since_days is not None
+                    else None
+                )
+                # 取更早者，避免显式 --since-days 被更近的水位线覆盖而失效。
+                candidates = [
+                    value
+                    for value in (watermark_since, days_since)
+                    if value is not None
+                ]
+                if candidates:
+                    effective_since_date = min(candidates)
             log_tail = await self._invoke_runner(
                 mode,
                 since_days,
@@ -607,6 +644,11 @@ class NoticeSyncService:
 
             ran_at_dt = datetime.now(SHANGHAI_TZ)
             ran_at = ran_at_dt.isoformat(timespec="seconds")
+            success_date = ran_at_dt.date().isoformat()
+            # 认证栏目被跳过时认证水位线必须停在旧值，供恢复会话后回溯补抓。
+            last_auth_success_date = previous.last_auth_success_date
+            if not auth_expired:
+                last_auth_success_date = success_date
             scheduled_at = previous.last_scheduled_at
             scheduled_status = previous.last_scheduled_status
             scheduled_error = previous.last_scheduled_error
@@ -629,7 +671,8 @@ class NoticeSyncService:
             }
             state = NoticeSyncState(
                 last_sync_at=datetime.now(UTC).isoformat(timespec="seconds"),
-                last_success_date=ran_at_dt.date().isoformat(),
+                last_success_date=success_date,
+                last_auth_success_date=last_auth_success_date,
                 added_count=stats.notices_new,
                 updated_count=stats.notices_updated,
                 auth_expired=auth_expired,
@@ -682,6 +725,7 @@ class NoticeSyncService:
             state = NoticeSyncState(
                 last_sync_at=datetime.now(UTC).isoformat(timespec="seconds"),
                 last_success_date=previous.last_success_date,
+                last_auth_success_date=previous.last_auth_success_date,
                 added_count=0,
                 updated_count=0,
                 auth_expired=auth_expired,

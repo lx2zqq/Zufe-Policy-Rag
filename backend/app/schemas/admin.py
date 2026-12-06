@@ -296,6 +296,7 @@ class NoticeRefreshResponse(BaseModel):
 class NoticeSyncRequest(BaseModel):
     mode: Literal["incremental", "full_semester"] = "incremental"
     since_days: int = Field(default=2, ge=1, le=90)
+    since_date: date | None = None
 
 
 class NoticeSyncChangeItem(BaseModel):
@@ -325,6 +326,7 @@ class NoticeSyncRunItem(BaseModel):
 class NoticeSyncStatusResponse(BaseModel):
     last_sync_at: datetime | None = None
     last_success_date: date | None = None
+    last_auth_success_date: date | None = None
     added_count: int = 0
     updated_count: int = 0
     auth_expired: bool = False

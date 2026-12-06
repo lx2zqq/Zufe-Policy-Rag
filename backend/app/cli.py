@@ -7,7 +7,7 @@
     python -m app.cli embed --batch-size 16 [--force]
     python -m app.cli parse-image-notices [--limit 50] [--force]
     python -m app.cli login-zufe [--state-path data/auth/zufe_state.json]
-    python -m app.cli sync-notices [--full-semester | --since-days 2]
+    python -m app.cli sync-notices [--full-semester | --since-days 2 | --since-date 2026-12-01]
     python -m app.cli rollover-notices [--current-start 2026-09-01] [--archive-start 2026-02-20] [--apply]
     python -m app.cli reparse-policies --manifest data/manifests/reparse_manifest.json
     python -m app.cli refresh-student-types [--dry-run]
@@ -229,7 +229,11 @@ async def _run_rollover_notices(
     return 0
 
 
-def _run_sync_notices(full_semester: bool, since_days: int | None) -> int:
+def _run_sync_notices(
+    full_semester: bool,
+    since_days: int | None,
+    since_date: date | None,
+) -> int:
     from app.services.ingestion.notice_sync import (
         NoticeSyncError,
         NoticeSyncInProgressError,
@@ -244,6 +248,7 @@ def _run_sync_notices(full_semester: bool, since_days: int | None) -> int:
                     db,
                     mode="full_semester" if full_semester else "incremental",
                     since_days=None if full_semester else (since_days or 2),
+                    since_date=None if full_semester else since_date,
                 )
             except NoticeSyncInProgressError as exc:
                 print(f"通知同步跳过：{exc}", file=sys.stderr)
@@ -564,6 +569,12 @@ def main() -> None:
         metavar="N",
         help="增量同步最近 N 天通知，默认 2 天",
     )
+    sync_group.add_argument(
+        "--since-date",
+        type=_parse_date_argument,
+        metavar="YYYY-MM-DD",
+        help="增量同步指定起始日期（含当天）",
+    )
 
     rollover_parser = subparsers.add_parser(
         "rollover-notices",
@@ -664,7 +675,9 @@ def main() -> None:
         if args.since_days is not None and args.since_days < 1:
             print("通知同步失败：--since-days 必须大于 0", file=sys.stderr)
             raise SystemExit(1)
-        raise SystemExit(_run_sync_notices(args.full_semester, args.since_days))
+        raise SystemExit(
+            _run_sync_notices(args.full_semester, args.since_days, args.since_date)
+        )
 
     if args.command == "rollover-notices":
         raise SystemExit(
