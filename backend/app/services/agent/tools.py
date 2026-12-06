@@ -199,6 +199,12 @@ async def _search_policy(
     )
     if args.include_repealed:
         slots.intent = "version_check"
+        # Planner 改写 query 时可能丢失“2025版/2020版”字样与主题词，沿用初始
+        # 解析结果，避免版本问题退化成完整修订链或无主题全库检索。
+        if slots.time_ref is None:
+            slots.time_ref = state.slots.time_ref
+        if slots.policy_topic is None:
+            slots.policy_topic = state.slots.policy_topic
     if context.disable_version_filter:
         version_context = VersionContext()
     else:

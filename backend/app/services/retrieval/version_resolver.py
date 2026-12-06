@@ -47,6 +47,15 @@ DOC_NUMBER_IN_QUESTION_RE = re.compile(
     r"[〕\]\)）]\s*\d{1,5}\s*号"
 )
 ANCHOR_INTENTS = {"policy_qa", "process_query"}
+# 对比/沿革类问句需要保留完整修订链；仅问某一年份的具体条款时应收窄证据池。
+FULL_CHAIN_QUERY_RE = re.compile(
+    r"对比|比较|区别|差异|变化|相比|差别|新旧|沿革|历史版本|历任|"
+    r"修订历史|修订情况|版本变化|哪个版本|哪一版|版本状态"
+)
+FULL_CHAIN_EVIDENCE_RE = re.compile(r"依据|出处|来源|沿革|历史|为什么|为何")
+FULL_CHAIN_VERSION_RE = re.compile(
+    r"废止|失效|作废|替代|修订|版本|旧版|新版|现行"
+)
 VERSION_SUFFIX_RE = re.compile(
     r"[（(][^）)]*(?:(?:19|20)\d{2}\s*年?\s*)?"
     r"(?:修订版|修订|修正|试行|暂行|草案|版本|版)[^）)]*[）)]"
@@ -86,10 +95,31 @@ class VersionResolver:
 
         _infer_version_years(infos, relations)
         historical = slots.intent in HISTORICAL_INTENTS
+        target_year = slots.time_ref if slots.time_ref and slots.time_ref.isdigit() else None
+        # 匹配到的完整版本组，用于 version_notes 提示；valid_doc_ids 只决定检索范围。
+        context_doc_ids: set[int] = set()
 
         if historical:
             matched_ids = _matching_document_ids(question, slots, documents)
-            included_ids = _expand_relation_closure(matched_ids, relations)
+            closure_ids = _expand_relation_closure(matched_ids, relations)
+            scoped_targets = (
+                {
+                    doc_id
+                    for doc_id in closure_ids
+                    if infos[doc_id].version_year == target_year
+                }
+                if target_year
+                and matched_ids
+                and not _wants_full_version_chain(question, slots.intent)
+                else set()
+            )
+            # 明确指定年份且非对比/沿革/废止依据查询时，只放行目标版本及其
+            # 替代版本，避免整条废止链上的无关旧版进入检索证据池。
+            included_ids = (
+                _scoped_version_ids(scoped_targets, infos, relations)
+                if scoped_targets
+                else closure_ids
+            )
             if not included_ids:
                 included_ids = {document.id for document in documents}
                 warnings_note = "未定位到具体政策标题，已放开历史库并结合检索结果判断版本。"
@@ -97,6 +127,7 @@ class VersionResolver:
                 warnings_note = None
             # 版本状态/对比问题只判断历史沿革，不以当前年级截断旧版记录。
             valid_doc_ids = sorted(included_ids)
+            context_doc_ids = set(closure_ids) or set(valid_doc_ids)
         else:
             warnings_note = None
             valid_doc_ids = [
@@ -109,6 +140,7 @@ class VersionResolver:
                     slots.student_type,
                 )
             ]
+            context_doc_ids = set(valid_doc_ids)
 
         active_infos = [infos[doc_id] for doc_id in valid_doc_ids if doc_id in infos]
         conflict_titles = _detect_conflicts(active_infos)
@@ -118,7 +150,6 @@ class VersionResolver:
             else []
         )
 
-        target_year = slots.time_ref if slots.time_ref and slots.time_ref.isdigit() else None
         target_ids: set[int] = set()
         warnings: list[str] = []
         if warnings_note:
@@ -154,6 +185,21 @@ class VersionResolver:
         if conflict_titles:
             warnings.append("检测到同一事项存在多个现行有效版本，回答将提示版本冲突。")
 
+        if historical:
+            # 收窄证据池后仍保留完整版本组的关系，供 version_notes 说明沿革。
+            visible_relations = [
+                relation
+                for relation in relations
+                if relation.new_doc_id in context_doc_ids
+                or relation.old_doc_id in context_doc_ids
+            ]
+        else:
+            visible_relations = [
+                relation
+                for relation in relations
+                if relation.new_doc_id in valid_doc_ids
+                and relation.old_doc_id in valid_doc_ids
+            ]
         relation_infos = [
             VersionRelationInfo(
                 new_doc_id=relation.new_doc_id,
@@ -161,9 +207,13 @@ class VersionResolver:
                 relation_type=relation.relation_type,
                 evidence_clause=relation.evidence_clause,
             )
-            for relation in relations
-            if relation.new_doc_id in valid_doc_ids and relation.old_doc_id in valid_doc_ids
+            for relation in visible_relations
         ]
+        context_infos = (
+            [infos[doc_id] for doc_id in sorted(context_doc_ids) if doc_id in infos]
+            if historical
+            else included_docs
+        )
 
         return VersionContext(
             valid_doc_ids=valid_doc_ids,
@@ -184,7 +234,7 @@ class VersionResolver:
                     version_year=info.version_year,
                     is_target=info.document.id in target_ids,
                 )
-                for info in included_docs
+                for info in context_infos
             ],
             relations=relation_infos,
             warnings=warnings,
@@ -373,6 +423,57 @@ def _expand_relation_closure(
                 included.add(relation.new_doc_id)
                 included.add(relation.old_doc_id)
                 changed = changed or len(included) != before
+    return included
+
+
+def _wants_full_version_chain(question: str, intent: str) -> bool:
+    """判断问题是否真的需要展示完整修订链（对比/沿革/废止依据）。"""
+
+    if intent == "version_compare":
+        return True
+    if FULL_CHAIN_QUERY_RE.search(question):
+        return True
+    return bool(
+        FULL_CHAIN_EVIDENCE_RE.search(question)
+        and FULL_CHAIN_VERSION_RE.search(question)
+    )
+
+
+def _scoped_version_ids(
+    target_ids: set[int],
+    infos: dict[int, _DocInfo],
+    relations: list[PolicyRelation],
+) -> set[int]:
+    """指定年份时仅放行目标版本及其替代版本。
+
+    - 目标为现行版：只放行目标本身；
+    - 目标为历史版：沿“旧版 -> 新版”的废止关系向上找到最近的有效/待核验
+      替代版本，不把中间或更早的无关旧版拉进证据池。
+    """
+
+    included = set(target_ids)
+    successors: dict[int, set[int]] = {}
+    for relation in relations:
+        successors.setdefault(relation.old_doc_id, set()).add(relation.new_doc_id)
+
+    for target_id in target_ids:
+        info = infos.get(target_id)
+        if info is None or info.document.status == "effective":
+            continue
+        frontier = list(successors.get(target_id, ()))
+        visited: set[int] = set()
+        while frontier:
+            candidate_id = frontier.pop(0)
+            if candidate_id in visited or candidate_id in target_ids:
+                continue
+            visited.add(candidate_id)
+            candidate = infos.get(candidate_id)
+            if candidate is None:
+                continue
+            if candidate.document.status in {"effective", "pending_review"}:
+                included.add(candidate_id)
+                break
+            frontier.extend(successors.get(candidate_id, ()))
     return included
 
 
