@@ -50,9 +50,14 @@ def _checklist_student_scope(checklist: ProcessChecklist) -> str | None:
     text = checklist.process_name or ""
     steps = checklist.steps_json if isinstance(checklist.steps_json, dict) else {}
     text += _flatten_basis_clauses(steps.get("basis_clauses"))
-    if any(marker in text for marker in _GRADUATE_MARKERS):
+    has_graduate = any(marker in text for marker in _GRADUATE_MARKERS)
+    has_undergraduate = any(marker in text for marker in _UNDERGRADUATE_MARKERS)
+    # 同时引用本科与研究生制度的通用清单，不视为某一群体专属。
+    if has_graduate and has_undergraduate:
+        return None
+    if has_graduate:
         return "graduate"
-    if any(marker in text for marker in _UNDERGRADUATE_MARKERS):
+    if has_undergraduate:
         return "undergraduate"
     return None
 

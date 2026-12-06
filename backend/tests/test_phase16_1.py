@@ -365,8 +365,12 @@ async def test_large_anchor_document_uses_sorted_neighbor_expansion(
     assert policy_trace["anchor_completion"] == "ranked_with_neighbors"
     evidence = bundle.policy_evidence
     assert len(evidence) == ANCHOR_MAX_CHUNKS
+    # 种子优先于邻接条款：16 条名额先保留全部精排命中，再按 chunk_index 升序输出。
     assert [item.clause_number for item in evidence] == [
-        f"第{index + 1}条" for index in range(ANCHOR_MAX_CHUNKS)
+        *[f"第{index + 1}条" for index in range(13)],
+        "第16条",
+        "第19条",
+        "第22条",
     ]
 
 

@@ -570,21 +570,7 @@ class HybridRetriever:
         if len(chunks) > FULL_DOC_MAX_CHUNKS or total_tokens > FULL_DOC_MAX_TOKENS:
             return None
         return [
-            RetrievalCandidate(
-                key=f"policy:{chunk.id}",
-                source_type="正式政策",
-                content=chunk.content,
-                doc_title=document.title,
-                doc_number=document.doc_number,
-                clause_number=chunk.clause_number,
-                section_title=chunk.section_title,
-                status=document.status,
-                source_url=document.source_url,
-                doc_id=document.id,
-                chunk_id=chunk.id,
-                source_portal=document.source_portal,
-            )
-            for chunk in chunks
+            _candidate_from_policy_chunk(chunk, document) for chunk in chunks
         ]
 
     async def _load_anchor_neighbor_candidates(
@@ -592,33 +578,39 @@ class HybridRetriever:
         document_id: int,
         seeds: list[RetrievalCandidate],
     ) -> list[RetrievalCandidate] | None:
-        """对精排命中条款做同文档 ±1 邻接扩展，按 chunk_index 升序去重。"""
+        """对精排命中条款做同文档 ±1 邻接扩展。
 
-        seed_chunk_ids = {
+        种子按精排顺序优先入选，邻接条款用剩余名额补齐；先按该优先级裁剪
+        Token 预算，最后才恢复 chunk_index 升序，避免截断文档后半段高分条款。
+        """
+
+        seed_chunk_ids = [
             candidate.chunk_id
             for candidate in seeds
             if candidate.chunk_id is not None
-        }
+        ]
         if not seed_chunk_ids:
             return None
         document = await self.session.get(PolicyDocument, document_id)
         if document is None:
             return None
-        seed_indexes = set(
-            (
-                await self.session.scalars(
-                    select(PolicyChunk.chunk_index).where(
-                        PolicyChunk.document_id == document_id,
-                        PolicyChunk.id.in_(seed_chunk_ids),
-                    )
+        seed_rows = (
+            await self.session.execute(
+                select(PolicyChunk.id, PolicyChunk.chunk_index).where(
+                    PolicyChunk.document_id == document_id,
+                    PolicyChunk.id.in_(seed_chunk_ids),
                 )
-            ).all()
-        )
-        if not seed_indexes:
+            )
+        ).all()
+        seed_index_by_chunk_id: dict[int, int] = {
+            chunk_id: chunk_index for chunk_id, chunk_index in seed_rows
+        }
+        if not seed_index_by_chunk_id:
             return None
         neighbor_indexes: set[int] = set()
-        for index in seed_indexes:
+        for index in seed_index_by_chunk_id.values():
             neighbor_indexes.update({index - 1, index, index + 1})
+        # 不在这里按 chunk_index 截断：文档后半段的高分种子不能先被丢掉。
         chunks = list(
             await self.session.scalars(
                 select(PolicyChunk)
@@ -627,29 +619,55 @@ class HybridRetriever:
                     PolicyChunk.chunk_index.in_(neighbor_indexes),
                 )
                 .order_by(PolicyChunk.chunk_index, PolicyChunk.id)
-                .limit(ANCHOR_MAX_CHUNKS)
             )
         )
         if not chunks:
             return None
-        candidates = [
-            RetrievalCandidate(
-                key=f"policy:{chunk.id}",
-                source_type="正式政策",
-                content=chunk.content,
-                doc_title=document.title,
-                doc_number=document.doc_number,
-                clause_number=chunk.clause_number,
-                section_title=chunk.section_title,
-                status=document.status,
-                source_url=document.source_url,
-                doc_id=document.id,
-                chunk_id=chunk.id,
-                source_portal=document.source_portal,
-            )
-            for chunk in chunks
-        ]
-        return trim_by_token_budget(candidates, budget=ANCHOR_TOKEN_BUDGET)
+
+        chunks_by_id: dict[int, PolicyChunk] = {chunk.id: chunk for chunk in chunks}
+        chunks_by_index: dict[int, PolicyChunk] = {}
+        for chunk in chunks:
+            chunks_by_index.setdefault(chunk.chunk_index, chunk)
+
+        prioritized: list[RetrievalCandidate] = []
+        selected_chunk_ids: set[int] = set()
+
+        def add_chunk(chunk: PolicyChunk | None) -> None:
+            if (
+                chunk is None
+                or chunk.id in selected_chunk_ids
+                or len(prioritized) >= ANCHOR_MAX_CHUNKS
+            ):
+                return
+            selected_chunk_ids.add(chunk.id)
+            prioritized.append(_candidate_from_policy_chunk(chunk, document))
+
+        # 第一轮：按精排顺序保留全部命中的种子条款。
+        for candidate in seeds:
+            if candidate.chunk_id is not None:
+                add_chunk(chunks_by_id.get(candidate.chunk_id))
+
+        # 第二轮：按精排顺序用剩余名额补入 ±1 邻接条款。
+        for candidate in seeds:
+            if len(prioritized) >= ANCHOR_MAX_CHUNKS:
+                break
+            if candidate.chunk_id is None:
+                continue
+            seed_index = seed_index_by_chunk_id.get(candidate.chunk_id)
+            if seed_index is None:
+                continue
+            add_chunk(chunks_by_index.get(seed_index - 1))
+            add_chunk(chunks_by_index.get(seed_index + 1))
+
+        trimmed = trim_by_token_budget(prioritized, budget=ANCHOR_TOKEN_BUDGET)
+
+        def order_key(candidate: RetrievalCandidate) -> tuple[int, int]:
+            chunk_id = candidate.chunk_id or 0
+            chunk = chunks_by_id.get(chunk_id)
+            return (chunk.chunk_index if chunk is not None else 0, chunk_id)
+
+        # 预算裁剪完成后恢复原文顺序，便于生成模型按条款顺序阅读。
+        return sorted(trimmed, key=order_key)
 
     def _fuse_policy(
         self,
@@ -1248,6 +1266,26 @@ def _apply_rerank(
         ),
     )
     return ordered[:top_n]
+
+
+def _candidate_from_policy_chunk(
+    chunk: PolicyChunk,
+    document: PolicyDocument,
+) -> RetrievalCandidate:
+    return RetrievalCandidate(
+        key=f"policy:{chunk.id}",
+        source_type="正式政策",
+        content=chunk.content,
+        doc_title=document.title,
+        doc_number=document.doc_number,
+        clause_number=chunk.clause_number,
+        section_title=chunk.section_title,
+        status=document.status,
+        source_url=document.source_url,
+        doc_id=document.id,
+        chunk_id=chunk.id,
+        source_portal=document.source_portal,
+    )
 
 
 def _candidate_from_bm25_policy(entry: Bm25PolicyEntry) -> RetrievalCandidate:
