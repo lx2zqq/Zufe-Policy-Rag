@@ -347,6 +347,67 @@ async def test_auto_skips_escalation_on_retrieval_error(
 
 
 @pytest.mark.asyncio
+async def test_auto_direct_g3_fallback_records_g2_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_g3(*_: Any, **__: Any) -> PipelineOutcome:
+        return PipelineOutcome(
+            answer="G2 兜底回答",
+            trace={"mode": "G2"},
+            fallback_to_g2=True,
+        )
+
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    question = "勤工助学管理办法新旧版本有什么区别？"
+    outcome = await execute_auto(
+        SimpleNamespace(),
+        None,  # type: ignore[arg-type]
+        question=question,
+        slots=_slots(question),
+        clarification_asked=False,
+        prior_context=[],
+        hooks=None,
+        stream_tokens=False,
+    )
+
+    assert outcome.trace["routing"]["target_mode"] == "G3"
+    assert outcome.trace["auto_execution_mode"] == "G2"
+
+
+@pytest.mark.asyncio
+async def test_auto_g3_fallback_persists_actual_g2_mode(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await api_helpers._seed_corpus(api_db)
+    service = QAService(
+        deepseek=api_helpers.ScriptedDeepSeek(
+            ["not json", "still not json", "2020版已废止[1]。"]
+        ),
+        embedding=None,
+        reranker=None,
+        retriever_factory=api_helpers._retriever_factory(
+            [api_helpers._policy_evidence(ids["old"], chunk_id=3)],
+            [],
+            [],
+        ),
+    )
+    async with api_db() as session:
+        result = await service.ask(
+            session,
+            question="勤工助学管理办法新旧版本有什么区别？",
+            mode="AUTO",
+            student_type="本科生",
+            user_id=1,
+        )
+
+    assert result.mode == "G2"
+    assert result.trace["requested_mode"] == "AUTO"
+    assert result.trace["execution_mode"] == "G2"
+    assert result.trace["routing"]["target_mode"] == "G3"
+    assert result.trace["fallback_to_g2"] is True
+
+
+@pytest.mark.asyncio
 async def test_student_ask_defaults_to_auto_and_executes_g2(
     api_db: async_sessionmaker[AsyncSession],
 ) -> None:

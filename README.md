@@ -69,7 +69,7 @@ flowchart TB
 | 前端 | Vue 3 · TypeScript · Vite · Pinia · Vue Router · Element Plus |
 | 数据库 | PostgreSQL 16 + pgvector，`VECTOR(1024)` + HNSW 余弦索引（离线单测使用 `aiosqlite`） |
 | 部署 | Docker Compose · Nginx（History 回退与 SSE 反代不缓冲） |
-| 质量 | Ruff · pytest（357 条后端自动化用例）· `vue-tsc` 严格类型检查 |
+| 质量 | Ruff · pytest（359 条后端自动化用例）· `vue-tsc` 严格类型检查 |
 
 外部模型通过统一封装接入，Embedding、Rerank 与对话生成可独立降级；评测统计仅依赖 Python 标准库，不引入 numpy/scipy 等科学计算依赖。
 
@@ -133,7 +133,7 @@ Windows Git Bash 使用 `source .venv/Scripts/activate`，macOS / Linux 使用 `
 ├── backend/
 │   ├── app/                 # FastAPI 路由、服务层（检索/Agent/核验/入库/管理）、模型与 CLI
 │   ├── alembic/             # 数据库迁移脚本
-│   └── tests/               # 离线回归、API、切片、版本隔离与同步测试（357 条用例）
+│   └── tests/               # 离线回归、API、切片、版本隔离与同步测试（359 条用例）
 ├── frontend/
 │   └── src/                 # 游客页、问答、版本对比、流程、通知与管理后台
 ├── eval/                    # 54 题种子集、指标、评测与 kappa 脚本

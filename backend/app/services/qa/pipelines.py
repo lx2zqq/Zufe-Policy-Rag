@@ -991,7 +991,10 @@ async def execute_auto(
             ablation=ablation,
         )
         outcome.trace["routing"] = decision.to_trace()
-        outcome.trace["auto_execution_mode"] = "G3"
+        # G3 内部回退时实际由 G2 兜底，落库与评测统计应记为 G2。
+        outcome.trace["auto_execution_mode"] = (
+            "G2" if outcome.fallback_to_g2 else "G3"
+        )
         return outcome
 
     outcome = await execute_g2(
@@ -1062,7 +1065,9 @@ async def execute_auto(
             "used_g3": True,
             "g3_evidence_count": len(g3_outcome.evidence),
         }
-        g3_outcome.trace["auto_execution_mode"] = "G3"
+        g3_outcome.trace["auto_execution_mode"] = (
+            "G2" if g3_outcome.fallback_to_g2 else "G3"
+        )
         return g3_outcome
 
     # G3 仍失败或无证据：直接复用初次 G2 结果，绝不再次回跑 G2。
