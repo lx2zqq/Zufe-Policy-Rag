@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from 'vue'
 
-import type { QaMode } from '@/api/qa'
+import type { RequestQaMode } from '@/api/qa'
 
 const props = defineProps<{
   modelValue: string
   grade: string
   studentType: string
-  mode: QaMode
+  mode: RequestQaMode
   streaming: boolean
   grades: string[]
   studentTypes: string[]
@@ -19,12 +19,12 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
   'update:grade': [value: string]
   'update:studentType': [value: string]
-  'update:mode': [value: QaMode]
+  'update:mode': [value: RequestQaMode]
   send: []
   stop: []
 }>()
 
-const modeOptions: QaMode[] = ['G3', 'G2', 'G1', 'G0']
+const modeOptions: RequestQaMode[] = ['AUTO', 'G3', 'G2', 'G1', 'G0']
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const modeOpen = ref(false)
 
@@ -90,9 +90,13 @@ function handleStudentTypeChange(value: string | null): void {
   emit('update:studentType', value ?? '')
 }
 
-function selectMode(mode: QaMode): void {
+function selectMode(mode: RequestQaMode): void {
   emit('update:mode', mode)
   modeOpen.value = false
+}
+
+function modeLabel(mode: RequestQaMode): string {
+  return mode === 'AUTO' ? '智能路由 (AUTO)' : mode
 }
 
 function handlePrimaryAction(): void {
@@ -156,7 +160,7 @@ function handlePrimaryAction(): void {
           v-if="isAdmin"
           v-model:visible="modeOpen"
           placement="top-end"
-          :width="168"
+          :width="200"
           trigger="click"
           popper-class="mode-popover"
         >
@@ -171,7 +175,7 @@ function handlePrimaryAction(): void {
                   stroke-width="1.2"
                 />
               </svg>
-              <span v-if="mode !== 'G3'" class="mode-badge">{{ mode }}</span>
+              <span v-if="mode !== 'AUTO'" class="mode-badge">{{ mode }}</span>
             </button>
           </template>
           <div class="mode-menu">
@@ -179,10 +183,10 @@ function handlePrimaryAction(): void {
               v-for="option in modeOptions"
               :key="option"
               type="button"
-              :class="{ active: mode === option }"
+              :class="{ active: mode === option, 'is-auto': option === 'AUTO' }"
               @click="selectMode(option)"
             >
-              {{ option }}
+              {{ modeLabel(option) }}
             </button>
           </div>
         </el-popover>
@@ -503,6 +507,12 @@ function handlePrimaryAction(): void {
 .mode-menu button:hover {
   color: var(--ink);
   background: var(--surface-muted);
+}
+
+.mode-menu button.is-auto {
+  grid-column: 1 / -1;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
 }
 
 .mode-menu button.active {

@@ -329,11 +329,38 @@ def _as_citations(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def predict_dry_run(record: dict[str, Any], mode: str, seed: int) -> dict[str, Any]:
     rng = random.Random(f"{seed}:{mode}:{record['id']}")
-    base_mode = ABLATION_BASE.get(mode, mode)
+    auto_routing: dict[str, Any] | None = None
+    if mode == "AUTO":
+        # DRY-RUN 按题型模拟路由器：版本对比与流程走 G3，其余默认 G2。
+        auto_target = (
+            "G3"
+            if record.get("category") in {"版本冲突题", "流程题"}
+            else "G2"
+        )
+        base_mode = auto_target
+        auto_routing = {
+            "target_mode": auto_target,
+            "reasons": ["DRY-RUN 按题型模拟 AUTO 路由"],
+            "escalated_from_g2": False,
+        }
+    else:
+        base_mode = ABLATION_BASE.get(mode, mode)
     gold_items = _evidence_items(record)
     policy_items = [item for item in gold_items if item.get("doc_id") is not None]
     notice_items = [item for item in gold_items if item.get("notice_id") is not None]
     answerable = bool(record.get("is_answerable", True))
+    auto_escalation: dict[str, Any] | None = None
+    if mode == "AUTO" and auto_routing is not None and base_mode == "G2" and not gold_items:
+        # 模拟 G2 零证据升级：G3 仍无证据时复用首次 G2 结果，不再次回跑。
+        auto_routing["escalated_from_g2"] = True
+        auto_routing["reasons"].append(
+            "DRY-RUN 模拟 G2 零证据升级 G3 后仍无证据，复用 G2"
+        )
+        auto_escalation = {
+            "escalated": True,
+            "used_g3": False,
+            "reason": "DRY-RUN 模拟 G3 无证据",
+        }
 
     retrieved: list[dict[str, Any]] = []
     citations: list[dict[str, Any]] = []
@@ -388,7 +415,7 @@ def predict_dry_run(record: dict[str, Any], mode: str, seed: int) -> dict[str, A
         answer = record["gold_answer"] if correct else "建议以学校最新通知和原文条款为准。"
         abstained = False
     else:
-        abstained = rng.random() < abstain_rates[mode]
+        abstained = rng.random() < abstain_rates.get(mode, abstain_rates[base_mode])
         correct = abstained
         answer = "未在公开材料中找到，无法回答。" if abstained else "根据学校规定，可按当年度公布标准执行。"
 
@@ -482,6 +509,10 @@ def predict_dry_run(record: dict[str, Any], mode: str, seed: int) -> dict[str, A
         "agent": {"steps": agent_steps} if agent_steps else {},
         "dry_run": True,
     }
+    if auto_routing is not None:
+        trace["routing"] = auto_routing
+    if auto_escalation is not None:
+        trace["auto_escalation"] = auto_escalation
     return {
         "id": record["id"],
         "mode": mode,
@@ -605,6 +636,31 @@ def write_summary_table(
             + " | "
             + " | ".join(_fmt(category_accuracy.get(name), percent=True) for name in categories)
             + " |"
+        )
+
+    if "AUTO" in summary:
+        auto = summary.get("AUTO", {})
+        lines.extend(
+            [
+                "",
+                "## AUTO 路由分布",
+                "",
+                "| 目标 G2 | 目标 G3 | 实际 G2 | 实际 G3 | 升级次数 |",
+                "| ---: | ---: | ---: | ---: | ---: |",
+                "| "
+                f"{auto.get('routing_g2_count', 0)} "
+                f"({_fmt(auto.get('routing_g2_rate'), percent=True)}) | "
+                f"{auto.get('routing_g3_count', 0)} "
+                f"({_fmt(auto.get('routing_g3_rate'), percent=True)}) | "
+                f"{auto.get('execution_g2_count', 0)} "
+                f"({_fmt(auto.get('execution_g2_rate'), percent=True)}) | "
+                f"{auto.get('execution_g3_count', 0)} "
+                f"({_fmt(auto.get('execution_g3_rate'), percent=True)}) | "
+                f"{auto.get('routing_escalation_count', 0)} |",
+                "",
+                "> 路由占比按 `trace.routing.target_mode` 统计；实际执行按 "
+                "`trace.execution_mode` 统计；升级次数统计 `escalated_from_g2` 为真的样本。",
+            ]
         )
 
     if "G2" in summary:

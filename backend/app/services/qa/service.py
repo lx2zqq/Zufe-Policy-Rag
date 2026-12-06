@@ -23,6 +23,7 @@ from app.services.qa.pipelines import (
     build_qaresult,
     build_result_metrics,
     build_retriever,
+    execute_auto,
     execute_g0,
     execute_g1,
     execute_g2,
@@ -32,6 +33,7 @@ from app.services.qa.pipelines import (
     vector_only_retrieval,
 )
 from app.services.qa.process_matcher import PROCESS_KEYWORDS, load_process_context
+from app.services.qa.router import route_query
 from app.services.qa.session_store import (
     check_prior_clarification,
     check_session_access,
@@ -277,7 +279,34 @@ class QAService:
             raise AppError(422, "INVALID_MODE", str(exc)) from exc
 
         execution_mode = resolved.execution_mode
-        if execution_mode == "G0":
+        if execution_mode == "AUTO":
+            decision = route_query(
+                question,
+                slots,
+                prior_context=prior_context,
+                clarification_asked=clarification_asked,
+            )
+            outcome = await execute_auto(
+                self,
+                db,
+                question=question,
+                slots=slots,
+                clarification_asked=clarification_asked,
+                prior_context=prior_context,
+                hooks=hooks,
+                stream_tokens=stream_tokens,
+                ablation=resolved.ablation,
+                route_decision=decision,
+            )
+            # 落库与响应使用实际执行模式；路由目标仍保留在 trace["routing"]。
+            execution_mode = str(
+                outcome.trace.get("auto_execution_mode")
+                or outcome.trace.get("mode")
+                or decision.target_mode
+            )
+            if execution_mode not in {"G2", "G3"}:
+                execution_mode = decision.target_mode
+        elif execution_mode == "G0":
             outcome = await execute_g0(
                 self,
                 question,

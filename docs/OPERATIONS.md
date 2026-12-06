@@ -682,6 +682,16 @@ python eval/run_eval.py \
   --resume
 ```
 
+`AUTO` 路由策略专项评测（30 题全量，报告会输出目标/实际 `G2`、`G3` 占比与升级次数）：
+
+```bash
+python eval/run_eval.py \
+  --dataset eval/dataset/test_seed.jsonl \
+  --modes AUTO \
+  --out eval/results/auto \
+  --resume
+```
+
 建议先用小样本控制成本：
 
 ```bash
@@ -824,7 +834,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 Authorization: Bearer <access_token>
 ```
 
-> 共 31 个路径方法（4 系统与认证 + 11 学生端 + 1 政策元数据 + 15 管理端）。`GET /policies`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 免登录开放；携带非法 Token 时仍返回 401。游客问答可用，但强制使用 G3 且不落库；非管理员登录用户同样强制 G3 并忽略 `ablation`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
+> 共 31 个路径方法（4 系统与认证 + 11 学生端 + 1 政策元数据 + 15 管理端）。`GET /policies`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 免登录开放；携带非法 Token 时仍返回 401。问答接口需登录；非管理员默认使用 `AUTO` 智能路由并忽略 `ablation`，管理员可显式指定 `AUTO/G0/G1/G2/G3` 或 `A1/A2/A3`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
 
 ---
 

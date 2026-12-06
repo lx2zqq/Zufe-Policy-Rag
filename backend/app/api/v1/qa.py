@@ -46,7 +46,7 @@ def _request_mode(
 
     if current_user.role == "admin":
         return payload.mode, payload.ablation
-    return "G3", None
+    return "AUTO", None
 
 
 def _to_ask_response(payload: AskRequest, result: object) -> AskResponse:

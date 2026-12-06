@@ -15,7 +15,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { listNotices } from '@/api/notices'
 import { listPolicies } from '@/api/policies'
 import { listProcesses } from '@/api/processes'
-import type { QaMode, QaSessionSummary } from '@/api/qa'
+import type { QaSessionSummary, RequestQaMode } from '@/api/qa'
 import AgentTracePanel from '@/components/AgentTracePanel.vue'
 import ChatComposer from '@/components/ChatComposer.vue'
 import FeedbackDialog from '@/components/FeedbackDialog.vue'
@@ -336,7 +336,7 @@ function updateStudentType(value: string): void {
   chat.studentType = value
 }
 
-function updateMode(value: QaMode): void {
+function updateMode(value: RequestQaMode): void {
   chat.setMode(value)
 }
 

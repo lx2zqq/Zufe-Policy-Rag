@@ -17,8 +17,8 @@ from app.services.admin import notice_refresh as notice_refresh_module
 from app.services.admin.notice_refresh import NoticeRefreshService
 
 
-def test_ask_request_defaults_to_g3() -> None:
-    assert AskRequest(question="勤工助学怎么申请？").mode == "G3"
+def test_ask_request_defaults_to_auto() -> None:
+    assert AskRequest(question="勤工助学怎么申请？").mode == "AUTO"
 
 
 def test_non_development_rejects_placeholder_jwt_secret() -> None:

@@ -78,6 +78,8 @@ export const STAGE_LABELS: Record<string, string> = {
   generate: '生成回答',
   agent_step: '检索步骤',
   fallback_to_g2: '回退基础检索',
+  routing: '智能路由',
+  fallback_suppressed: '检索回退',
 }
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/

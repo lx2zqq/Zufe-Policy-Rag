@@ -17,6 +17,7 @@ import type {
   QaMode,
   QaRecordItem,
   QaSessionSummary,
+  RequestQaMode,
   StreamDonePayload,
   StreamTracePayload,
 } from '@/api/qa'
@@ -99,7 +100,7 @@ export const useChatStore = defineStore('chat', () => {
   const sessionError = ref('')
   const streaming = ref(false)
   const streamError = ref('')
-  const mode = ref<QaMode>('G3')
+  const mode = ref<RequestQaMode>('AUTO')
   const grade = ref('')
   const studentType = ref('本科生')
   const slotOwner = ref<string | null>(null)
@@ -112,8 +113,8 @@ export const useChatStore = defineStore('chat', () => {
 
   const hasMessages = computed(() => messages.value.length > 0)
   const canSend = computed(() => !streaming.value)
-  const effectiveMode = computed<QaMode>(() =>
-    auth.isAdmin ? mode.value : 'G3',
+  const effectiveMode = computed<RequestQaMode>(() =>
+    auth.isAdmin ? mode.value : 'AUTO',
   )
 
   function initializeSlots(
@@ -142,7 +143,7 @@ export const useChatStore = defineStore('chat', () => {
     slotOwner.value = `${auth.user?.id ?? ''}:${grade.value}:${studentType.value}`
   }
 
-  function setMode(nextMode: QaMode): void {
+  function setMode(nextMode: RequestQaMode): void {
     mode.value = nextMode
   }
 
@@ -233,7 +234,7 @@ export const useChatStore = defineStore('chat', () => {
     slotOwner.value = null
     grade.value = ''
     studentType.value = '本科生'
-    mode.value = 'G3'
+    mode.value = 'AUTO'
   }
 
   async function removeSession(sessionId: number): Promise<void> {
@@ -349,6 +350,13 @@ export const useChatStore = defineStore('chat', () => {
             if (!isCurrentRun()) {
               return
             }
+            // 路由/回退抑制属于内部调度细节，普通学生端不展示，避免暴露模式标签。
+            if (
+              !auth.isAdmin &&
+              (trace.stage === 'routing' || trace.stage === 'fallback_suppressed')
+            ) {
+              return
+            }
             assistant.traceSteps.push(
               traceStepFromEvent(trace, assistant.traceSteps.length),
             )
@@ -445,7 +453,8 @@ export const useChatStore = defineStore('chat', () => {
       assistant.citations = done.citations
     }
     assistant.recordId = done.qa_record_id ?? done.record_id ?? undefined
-    assistant.mode = done.mode ?? effectiveMode.value
+    assistant.mode =
+      done.mode ?? (effectiveMode.value === 'AUTO' ? undefined : effectiveMode.value)
     if (done.session_id !== null) {
       assistant.sessionId = done.session_id
       currentSessionId.value = done.session_id

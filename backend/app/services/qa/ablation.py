@@ -37,7 +37,7 @@ ABLATION_BASE_MODE: dict[str, str] = {
     "A2": "G2",
     "A3": "G3",
 }
-BASE_MODES = frozenset({"G0", "G1", "G2", "G3"})
+BASE_MODES = frozenset({"AUTO", "G0", "G1", "G2", "G3"})
 
 
 @dataclass(frozen=True, slots=True)

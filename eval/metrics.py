@@ -30,7 +30,7 @@ CATEGORIES: tuple[str, ...] = (
     "不可回答题",
 )
 SOURCE_TYPES: tuple[str, ...] = ("正式政策", "时效通知", "办事指南", "校历", "无")
-MODE_ORDER: tuple[str, ...] = ("G0", "G1", "G2", "G3", "A1", "A2", "A3")
+MODE_ORDER: tuple[str, ...] = ("G0", "G1", "G2", "G3", "AUTO", "A1", "A2", "A3")
 RECALL_KS: tuple[int, ...] = (3, 5, 10)
 MRR_KS: tuple[int, ...] = (3, 5, 10)
 REFUSAL_HINTS: tuple[str, ...] = (
@@ -687,6 +687,7 @@ def summarize_mode(
     )
     metrics.update(tool_metrics(predictions, records))
     metrics.update(latency_metrics(predictions))
+    metrics.update(_auto_routing_metrics(predictions))
 
     metrics["bootstrap"] = {
         name: bootstrap_ci(values, samples=bootstrap_samples, seed=seed)
@@ -705,6 +706,43 @@ def summarize_mode(
         )
     )
     return metrics
+
+
+def _auto_routing_metrics(
+    predictions: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """AUTO 模式的路由目标、实际执行模式与升级次数；非 AUTO 返回空字典。"""
+
+    routing_targets: Counter[str] = Counter()
+    execution_modes: Counter[str] = Counter()
+    escalations = 0
+    for prediction in predictions:
+        trace = prediction.get("trace") or {}
+        routing = trace.get("routing") or {}
+        target = routing.get("target_mode")
+        if target in {"G2", "G3"}:
+            routing_targets[target] += 1
+        execution = trace.get("execution_mode")
+        if execution in {"G2", "G3"}:
+            execution_modes[execution] += 1
+        if routing.get("escalated_from_g2"):
+            escalations += 1
+
+    total = sum(routing_targets.values())
+    if total == 0:
+        return {}
+    execution_total = sum(execution_modes.values()) or total
+    return {
+        "routing_g2_count": routing_targets.get("G2", 0),
+        "routing_g3_count": routing_targets.get("G3", 0),
+        "routing_g2_rate": routing_targets.get("G2", 0) / total,
+        "routing_g3_rate": routing_targets.get("G3", 0) / total,
+        "execution_g2_count": execution_modes.get("G2", 0),
+        "execution_g3_count": execution_modes.get("G3", 0),
+        "execution_g2_rate": execution_modes.get("G2", 0) / execution_total,
+        "execution_g3_rate": execution_modes.get("G3", 0) / execution_total,
+        "routing_escalation_count": escalations,
+    }
 
 
 def _category_accuracy(

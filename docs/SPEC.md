@@ -186,7 +186,7 @@ zufe-policy-rag/
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `POST` | `/qa/ask` | 同步问答接口；`AskRequest.mode` 默认 `G3`。非管理员始终按 `G3` 执行并忽略 `ablation`，仅管理员可切换 `G0/G1/G2/G3` 与 `A1/A2/A3` 消融模式 |
+| `POST` | `/qa/ask` | 同步问答接口；`AskRequest.mode` 默认 `AUTO`。非管理员始终按 `AUTO` 智能路由执行并忽略 `ablation`，仅管理员可显式切换 `AUTO/G0/G1/G2/G3` 与 `A1/A2/A3` 消融模式 |
 | `POST` | `/qa/stream` | **SSE 流式问答接口**，依次推送 `trace`（步骤进度）、`citations`（证据列表）、`token`（正文增量）、`done`（汇总统计）事件 |
 | `GET` | `/qa/sessions` | 获取当前用户的历史会话列表 |
 | `GET` | `/qa/sessions/{session_id}` | 获取单个会话的完整问答记录、引用与 Trace |
@@ -221,7 +221,7 @@ zufe-policy-rag/
 ## 9. 前端交互规格（Vue 3 + TypeScript）
 
 1. **智能问答工作台（`ChatView.vue`）**：
-   - 顶部支持切换用户年级/学生类别槽位（自动带入查询）与问答模式（默认 `G3`；仅管理员可切 `G0/G1/G2/G3` 或 `A1/A2/A3` 消融模式方便答辩演示对比）。
+   - 顶部支持切换用户年级/学生类别槽位（自动带入查询）与问答模式（默认 `AUTO` 智能路由；仅管理员可切 `AUTO/G0/G1/G2/G3` 或 `A1/A2/A3` 消融模式方便答辩演示对比，普通学生不展示模式选择器与路由内部指标）。
    - 左侧会话历史栏；中间流式对话区，每条回答顶部展示可折叠的 **Agent 执行轨迹面板**（实时显示“解析版本 → 检索条款 → 校验引用”及耗时）；正文中的 `[1][2]` 为可点击徽标。
    - 右侧**原文溯源侧边栏**：点击 `[1]` 自动滚动并高亮对应条款卡片，显示文档名称、文号、效力标签（绿色“现行有效”/灰色“已废止”/橙色“时效通知 · 抓取于 YYYY-MM-DD”）和官方原文链接。
    - 触发追问时，气泡下方渲染快捷年级/类别选项按钮，点击即自动续答。
@@ -236,7 +236,7 @@ zufe-policy-rag/
 - 总规模 **200–240 题**（按政策事项分层划分为调试集 60–70 题、测试集 140–170 题），覆盖五类题型：事实题、条件题、流程题、**版本冲突题（30–40 题）**、**时效通知题（30–40 题）**及不可回答题。
 - 每题 JSONL 记录包含：`id`, `question`, `category`, `user_slots`, `gold_answer`, `gold_doc_ids`, `gold_clauses`, `expected_source_type`, `is_answerable`。
 
-### 10.2 四组对照与三组消融
+### 10.2 基础模式、AUTO 路由与三组消融
 
 | 编号 | 方案名称 | 配置说明（固定 DeepSeek 对话模型、统一提示词风格与 Token 预算） |
 | :--- | :--- | :--- |
@@ -244,11 +244,12 @@ zufe-policy-rag/
 | `G1` | 通用 RAG | 原始文本固定分块 + 纯向量检索，不使用版本元数据、重排与通知通道 |
 | `G2` | 版本感知 RAG | 固定流水线：Pre-filtering 版本过滤 + BM25/向量混合 + RRF + `bge-reranker-v2-m3` + MMR + 通知检索 + 引用校验 |
 | `G3` | 版本感知 Agent | 与 `G2` 相同底层能力，增加自研 Planner–Executor 多步编排与 6 工具调用（上限 4 步） |
+| `AUTO` | 自动路由 | 零额外 LLM 调用的确定性前置路由：高频/单点事实、通知/校历、单政策条件问答走 `G2`；版本对比、流程核对、跨文件/精确条款定位、多轮指代与身份高歧义走 `G3`；`G2` 零证据升级 `G3` 一次且禁止回环 |
 | `A1` | 消融 1 | `G2` 去掉通知检索通道 |
 | `A2` | 消融 2 | `G2` 去掉版本 Pre-filtering |
 | `A3` | 消融 3 | `G3` 去掉后置引用校验 |
 
-> 消融执行约定：`A1/A2` 复用 `G2` 流水线，`A3` 复用 `G3` Agent；`POST /qa/ask` 仅管理员可选传入 `ablation`，数据库 `qa_records.mode` 仍落基础模式 `G2/G3`，Trace 中记录 `requested_mode=A1/A2/A3` 与 `ablation` 开关。`eval/run_eval.py` 通过服务内部 `QAService.evaluate()` 单轮评测入口调用，不写入会话历史。
+> 消融执行约定：`A1/A2` 复用 `G2` 流水线，`A3` 复用 `G3` Agent；`POST /qa/ask` 仅管理员可选传入 `ablation`，数据库 `qa_records.mode` 仍落基础模式 `G2/G3`，Trace 中记录 `requested_mode=A1/A2/A3` 与 `ablation` 开关。`AUTO` 请求落库实际执行模式 `G2/G3`，Trace 记录 `requested_mode=AUTO`、`execution_mode=G2/G3` 与 `routing` 路由详情。`eval/run_eval.py` 通过服务内部 `QAService.evaluate()` 单轮评测入口调用，不写入会话历史。
 
 ### 10.3 评测指标与统计检验
 

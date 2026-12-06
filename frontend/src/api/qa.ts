@@ -3,6 +3,7 @@ import http from './http'
 import { postSSE } from './sse'
 
 export type QaMode = 'G0' | 'G1' | 'G2' | 'G3'
+export type RequestQaMode = QaMode | 'AUTO'
 export type AblationMode = 'A1' | 'A2' | 'A3'
 export type CitationSourceType = '正式政策' | '时效通知' | '办事指南' | '校历'
 export type ClarificationSlot = 'grade' | 'student_type' | 'topic'
@@ -28,7 +29,7 @@ export interface Clarification {
 export interface AskRequest {
   question: string
   session_id?: number | null
-  mode?: QaMode
+  mode?: RequestQaMode
   grade?: string | null
   student_type?: string | null
   clarification_asked?: boolean

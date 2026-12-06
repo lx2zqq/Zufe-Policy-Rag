@@ -1,0 +1,463 @@
+"""AUTO 路由、零证据升级与 API 默认模式回归测试。"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import test_agent_and_api as api_helpers
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.api.v1.qa import _request_mode
+from app.schemas.qa import AskRequest
+from app.services.qa import pipelines
+from app.services.qa.ablation import resolve_mode
+from app.services.qa.pipelines import PipelineHooks, PipelineOutcome, execute_auto
+from app.services.qa.router import route_query
+from app.services.qa.service import QAService
+from app.services.retrieval.slot_extractor import extract_slots
+from app.services.retrieval.types import Evidence, QuerySlots
+
+# 复用 Phase 4 测试的离线语料与脚本化模型，避免重复搭建 API 夹具。
+api_db = api_helpers.api_db
+
+
+def _slots(question: str, student_type: str | None = None) -> QuerySlots:
+    return extract_slots(question, student_type_hint=student_type)
+
+
+def _evidence() -> Evidence:
+    return Evidence(
+        index=1,
+        source_type="正式政策",
+        content="第十二条 申请条件。",
+        doc_title="浙江财经大学本科学生奖学金评审办法",
+        clause_number="第十二条",
+        doc_id=1,
+        chunk_id=1,
+    )
+
+
+@pytest.mark.parametrize(
+    "question, student_type",
+    [
+        ("本科生奖学金申请条件是什么？", "本科生"),
+        ("2026-2027学年第一学期校历怎么安排？", None),
+    ],
+)
+def test_high_frequency_queries_route_to_g2(
+    question: str,
+    student_type: str | None,
+) -> None:
+    decision = route_query(question, _slots(question, student_type))
+    assert decision.target_mode == "G2"
+    assert decision.escalated_from_g2 is False
+    assert decision.to_trace()["target_mode"] == "G2"
+
+
+def test_version_compare_intent_routes_to_g3() -> None:
+    question = "勤工助学管理办法新旧版本有什么区别？"
+    decision = route_query(question, _slots(question))
+    assert decision.target_mode == "G3"
+    assert any("compare_policy_versions" in reason for reason in decision.reasons)
+
+
+def test_process_intent_routes_to_g3() -> None:
+    question = "本科生缓考怎么申请，需要什么材料？"
+    decision = route_query(question, _slots(question, "本科生"))
+    assert decision.target_mode == "G3"
+    assert any("get_process_checklist" in reason for reason in decision.reasons)
+
+
+def test_multi_document_and_clause_locators_route_to_g3() -> None:
+    multi_document = (
+        "《浙江财经大学本科学生奖学金评定办法》与"
+        "《浙江财经大学研究生学业奖学金管理办法》的申请条件分别是什么？"
+    )
+    clause_locator = "《浙江财经大学本科学生勤工助学管理办法》第十二条原文是什么？"
+    assert route_query(multi_document, _slots(multi_document)).target_mode == "G3"
+    assert route_query(clause_locator, _slots(clause_locator, "本科生")).target_mode == "G3"
+
+
+@pytest.mark.parametrize(
+    "hint",
+    ["区别", "对比", "差异", "同时满足", "兼得", "冲突", "哪份文件"],
+)
+def test_multi_file_hints_route_to_g3(hint: str) -> None:
+    question = f"本科生转专业和研究生转专业有什么{hint}？"
+    decision = route_query(question, _slots(question, "本科生"))
+    assert decision.target_mode == "G3"
+
+
+def test_multiturn_reference_routes_to_g3() -> None:
+    prior_context = [
+        {"role": "user", "content": "硕士研究生奖学金申请条件是什么？"},
+        {"role": "assistant", "content": "需满足学业成绩与综合测评条件。"},
+    ]
+    decision = route_query(
+        "那博士呢？",
+        _slots("那博士呢？"),
+        prior_context=prior_context,
+    )
+    assert decision.target_mode == "G3"
+    assert any("多轮" in reason for reason in decision.reasons)
+
+
+def test_long_multiturn_question_without_reference_stays_g2() -> None:
+    prior_context = [{"role": "user", "content": "前一个问题"}]
+    question = (
+        "请问学校对于本科生参加学科竞赛获奖后的综合测评加分"
+        "具体是如何规定的"
+    )
+    decision = route_query(question, _slots(question), prior_context=prior_context)
+    assert decision.target_mode == "G2"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "奖学金申请条件是什么？",
+        "推免需要满足哪些条件？",
+        "学籍信息在哪里查询？",
+        "毕业学分要求是多少？",
+    ],
+)
+def test_missing_identity_slot_routes_to_g3(question: str) -> None:
+    decision = route_query(question, _slots(question))
+    assert decision.target_mode == "G3"
+    assert any("身份槽位" in reason for reason in decision.reasons)
+
+
+def test_clarification_asked_suppresses_identity_escalation() -> None:
+    question = "奖学金申请条件是什么？"
+    decision = route_query(question, _slots(question), clarification_asked=True)
+    assert decision.target_mode == "G2"
+
+
+def test_resolve_mode_accepts_auto() -> None:
+    resolved = resolve_mode("AUTO")
+    assert resolved.execution_mode == "AUTO"
+    assert resolved.requested_mode == "AUTO"
+    assert resolved.ablation.name is None
+
+
+def test_request_mode_defaults_students_to_auto_and_allows_admin_override() -> None:
+    payload = AskRequest(question="奖学金申请条件是什么？")
+    assert payload.mode == "AUTO"
+    assert _request_mode(payload, SimpleNamespace(role="student")) == ("AUTO", None)
+    admin_payload = AskRequest(question="奖学金申请条件是什么？", mode="G1")
+    assert _request_mode(admin_payload, SimpleNamespace(role="admin")) == ("G1", None)
+
+
+@pytest.mark.asyncio
+async def test_auto_escalates_g2_zero_evidence_to_g3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, bool | None]] = []
+    g2_outcome = PipelineOutcome(
+        answer="G2 无证据",
+        trace={"mode": "G2", "retrieval": {"mode": "fake"}},
+    )
+    g3_outcome = PipelineOutcome(
+        answer="G3 回答[1]。",
+        evidence=[_evidence()],
+        trace={"mode": "G3"},
+    )
+
+    async def fake_g2(*_: Any, **__: Any) -> PipelineOutcome:
+        calls.append(("G2", None))
+        return g2_outcome
+
+    async def fake_g3(*_: Any, **kwargs: Any) -> PipelineOutcome:
+        calls.append(("G3", kwargs.get("allow_fallback_to_g2")))
+        assert kwargs.get("allow_fallback_to_g2") is False
+        return g3_outcome
+
+    monkeypatch.setattr(pipelines, "execute_g2", fake_g2)
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    trace_events: list[dict[str, Any]] = []
+
+    async def on_trace(data: dict[str, Any]) -> None:
+        trace_events.append(data)
+
+    question = "冷门辅修政策是什么？"
+    outcome = await execute_auto(
+        SimpleNamespace(),
+        None,  # type: ignore[arg-type]
+        question=question,
+        slots=_slots(question),
+        clarification_asked=True,
+        prior_context=[],
+        hooks=PipelineHooks(on_trace=on_trace),
+        stream_tokens=False,
+    )
+
+    assert calls == [("G2", None), ("G3", False)]
+    assert outcome is g3_outcome
+    assert outcome.trace["mode"] == "G3"
+    assert outcome.trace["routing"]["target_mode"] == "G2"
+    assert outcome.trace["routing"]["escalated_from_g2"] is True
+    assert outcome.trace["auto_escalation"]["used_g3"] is True
+    assert any(
+        event["stage"] == "routing" and event["status"] == "escalated"
+        for event in trace_events
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_g3_failure_reuses_g2_without_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    g2_outcome = PipelineOutcome(
+        answer="G2 无证据",
+        trace={"mode": "G2", "retrieval": {"mode": "fake"}},
+    )
+
+    async def fake_g2(*_: Any, **__: Any) -> PipelineOutcome:
+        calls.append("G2")
+        return g2_outcome
+
+    async def fake_g3(*_: Any, **kwargs: Any) -> PipelineOutcome:
+        calls.append("G3")
+        assert kwargs.get("allow_fallback_to_g2") is False
+        # 模拟 G3 回退被抑制后仍无证据。
+        return PipelineOutcome(answer="G3 无证据", trace={"mode": "G3"})
+
+    monkeypatch.setattr(pipelines, "execute_g2", fake_g2)
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    question = "冷门辅修政策是什么？"
+    outcome = await execute_auto(
+        SimpleNamespace(),
+        None,  # type: ignore[arg-type]
+        question=question,
+        slots=_slots(question),
+        clarification_asked=True,
+        prior_context=[],
+        hooks=None,
+        stream_tokens=False,
+    )
+
+    assert calls == ["G2", "G3"]
+    assert outcome is g2_outcome
+    assert outcome.trace["mode"] == "G2"
+    assert outcome.trace["routing"]["escalated_from_g2"] is True
+    assert outcome.trace["auto_escalation"]["used_g3"] is False
+
+
+@pytest.mark.asyncio
+async def test_auto_g3_exception_reuses_g2(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    g2_outcome = PipelineOutcome(
+        answer="G2 无证据",
+        trace={"mode": "G2", "retrieval": {"mode": "fake"}},
+    )
+
+    async def fake_g2(*_: Any, **__: Any) -> PipelineOutcome:
+        calls.append("G2")
+        return g2_outcome
+
+    async def fake_g3(*_: Any, **__: Any) -> PipelineOutcome:
+        calls.append("G3")
+        raise RuntimeError("G3 unavailable")
+
+    monkeypatch.setattr(pipelines, "execute_g2", fake_g2)
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    question = "冷门辅修政策是什么？"
+    outcome = await execute_auto(
+        SimpleNamespace(),
+        None,  # type: ignore[arg-type]
+        question=question,
+        slots=_slots(question),
+        clarification_asked=True,
+        prior_context=[],
+        hooks=None,
+        stream_tokens=False,
+    )
+
+    assert calls == ["G2", "G3"]
+    assert outcome is g2_outcome
+    assert outcome.trace["auto_escalation"]["used_g3"] is False
+
+
+@pytest.mark.asyncio
+async def test_auto_skips_escalation_when_g2_has_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g2_outcome = PipelineOutcome(answer="G2 回答", evidence=[_evidence()], trace={"mode": "G2"})
+
+    async def fake_g2(*_: Any, **__: Any) -> PipelineOutcome:
+        return g2_outcome
+
+    async def fake_g3(*_: Any, **__: Any) -> PipelineOutcome:
+        raise AssertionError("G2 有证据时不应升级 G3")
+
+    monkeypatch.setattr(pipelines, "execute_g2", fake_g2)
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    question = "冷门辅修政策是什么？"
+    outcome = await execute_auto(
+        SimpleNamespace(),
+        None,  # type: ignore[arg-type]
+        question=question,
+        slots=_slots(question),
+        clarification_asked=True,
+        prior_context=[],
+        hooks=None,
+        stream_tokens=False,
+    )
+
+    assert outcome is g2_outcome
+    assert outcome.trace["routing"]["escalated_from_g2"] is False
+
+
+@pytest.mark.asyncio
+async def test_auto_skips_escalation_on_retrieval_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g2_outcome = PipelineOutcome(
+        answer="检索服务异常",
+        trace={"mode": "G2", "retrieval": {"error": "vector unavailable"}},
+    )
+
+    async def fake_g2(*_: Any, **__: Any) -> PipelineOutcome:
+        return g2_outcome
+
+    async def fake_g3(*_: Any, **__: Any) -> PipelineOutcome:
+        raise AssertionError("检索服务异常时不应升级 G3")
+
+    monkeypatch.setattr(pipelines, "execute_g2", fake_g2)
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    question = "冷门辅修政策是什么？"
+    outcome = await execute_auto(
+        SimpleNamespace(),
+        None,  # type: ignore[arg-type]
+        question=question,
+        slots=_slots(question),
+        clarification_asked=True,
+        prior_context=[],
+        hooks=None,
+        stream_tokens=False,
+    )
+
+    assert outcome is g2_outcome
+    assert outcome.trace["routing"]["escalated_from_g2"] is False
+
+
+@pytest.mark.asyncio
+async def test_student_ask_defaults_to_auto_and_executes_g2(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await api_helpers._seed_corpus(api_db)
+    service = QAService(
+        deepseek=api_helpers.ScriptedDeepSeek(["奖学金申请应当满足学业成绩条件[1]。"]),
+        embedding=None,
+        reranker=None,
+        retriever_factory=api_helpers._retriever_factory(
+            [api_helpers._policy_evidence(ids["active"], chunk_id=1)],
+            [],
+            [],
+        ),
+    )
+    state = {"user": api_helpers._user(1)}
+    async with api_helpers._api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/ask",
+            json={
+                "question": "奖学金申请条件是什么？",
+                "student_type": "本科生",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mode"] == "G2"
+    assert body["trace"]["requested_mode"] == "AUTO"
+    assert body["trace"]["execution_mode"] == "G2"
+    assert body["trace"]["routing"]["target_mode"] == "G2"
+
+
+@pytest.mark.asyncio
+async def test_student_stream_defaults_to_auto_and_executes_g3(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await api_helpers._seed_corpus(api_db)
+    service = QAService(
+        deepseek=api_helpers.ScriptedDeepSeek(api_helpers._g3_planner_responses()),
+        embedding=None,
+        reranker=None,
+        retriever_factory=api_helpers._retriever_factory(
+            [api_helpers._policy_evidence(ids["old"], chunk_id=3)],
+            [],
+            [],
+        ),
+    )
+    state = {"user": api_helpers._user(1)}
+    async with api_helpers._api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "勤工助学 2020 版与 2022 版有什么区别？",
+                "student_type": "本科生",
+            },
+        )
+
+    assert response.status_code == 200
+    events = api_helpers._parse_sse(response.text)
+    routing_events = [
+        data
+        for name, data in events
+        if name == "trace" and data.get("stage") == "routing"
+    ]
+    assert routing_events
+    assert routing_events[0]["requested_mode"] == "AUTO"
+    assert routing_events[0]["target_mode"] == "G3"
+    assert events[-1][0] == "done"
+    assert events[-1][1]["mode"] == "G3"
+
+
+def test_eval_dry_run_supports_auto_routing() -> None:
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    from eval.metrics import summarize_mode
+    from eval.run_eval import parse_modes, predict_dry_run
+
+    assert parse_modes("AUTO,G2") == ["AUTO", "G2"]
+    record = {
+        "id": "auto_001",
+        "question": "新旧版本有什么区别？",
+        "category": "版本冲突题",
+        "is_answerable": True,
+        "gold_answer": "新版调整了申请条件。",
+        "gold_doc_ids": [1],
+        "gold_notice_ids": [],
+        "gold_clauses": ["第一条"],
+        "expected_source_type": "正式政策",
+    }
+    prediction = predict_dry_run(record, "AUTO", 42)
+    assert prediction["trace"]["requested_mode"] == "AUTO"
+    assert prediction["trace"]["execution_mode"] == "G3"
+    assert prediction["trace"]["routing"]["target_mode"] == "G3"
+    metrics = summarize_mode([prediction], [record])
+    assert metrics["routing_g3_rate"] == 1.0
+    assert metrics["routing_escalation_count"] == 0
+
+    unanswerable = {
+        **record,
+        "id": "auto_002",
+        "question": "学校是否设有校外教学点？",
+        "category": "不可回答题",
+        "is_answerable": False,
+        "gold_doc_ids": [],
+        "gold_clauses": [],
+    }
+    prediction = predict_dry_run(unanswerable, "AUTO", 42)
+    assert prediction["trace"]["execution_mode"] == "G2"
+    assert prediction["trace"]["routing"]["escalated_from_g2"] is True

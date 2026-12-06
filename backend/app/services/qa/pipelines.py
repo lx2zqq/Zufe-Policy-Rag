@@ -32,6 +32,7 @@ from app.services.qa.prompts import (
     build_g3_messages,
     format_version_context,
 )
+from app.services.qa.router import RouteDecision, route_query
 from app.services.retrieval.hybrid_retriever import RetrievalError
 from app.services.retrieval.types import (
     Evidence,
@@ -572,6 +573,7 @@ async def execute_g2(
     hooks: PipelineHooks | None,
     stream_tokens: bool,
     ablation: AblationConfig | None = None,
+    emit_no_evidence: bool = True,
 ) -> PipelineOutcome:
     config = ablation or AblationConfig()
     trace: dict[str, Any] = {
@@ -640,7 +642,7 @@ async def execute_g2(
             version_context=version_context,
             process_context=process_context,
         )
-        if stream_tokens:
+        if stream_tokens and emit_no_evidence:
             await emit_text_chunks(hooks, answer)
         trace["citation_check"] = {"mode": "no_evidence", "has_valid_citation": False}
         return PipelineOutcome(
@@ -710,6 +712,8 @@ async def execute_g3(
     hooks: PipelineHooks | None,
     stream_tokens: bool,
     ablation: AblationConfig | None = None,
+    allow_fallback_to_g2: bool = True,
+    emit_no_evidence: bool = True,
 ) -> PipelineOutcome:
     config = ablation or AblationConfig()
     trace: dict[str, Any] = {
@@ -813,32 +817,49 @@ async def execute_g3(
         )
 
     if agent_result.fallback_to_g2:
-        trace["fallback_to_g2"] = True
         trace["fallback_reason"] = agent_result.fallback_reason
+        if allow_fallback_to_g2:
+            trace["fallback_to_g2"] = True
+            await emit_trace(
+                hooks,
+                stage="fallback_to_g2",
+                status="completed",
+                summary=f"Agent 回退 G2：{agent_result.fallback_reason or '未收敛'}",
+                fallback_to_g2=True,
+                elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+            )
+            g2_outcome = await execute_g2(
+                host,
+                db,
+                question,
+                slots,
+                hooks=hooks,
+                stream_tokens=stream_tokens,
+                ablation=config,
+            )
+            g2_outcome.trace["agent"] = agent_result.trace
+            g2_outcome.trace["fallback_to_g2"] = True
+            g2_outcome.trace["fallback_reason"] = agent_result.fallback_reason
+            g2_outcome.trace["requested_mode"] = "G3"
+            g2_outcome.calls = [*calls, *g2_outcome.calls]
+            g2_outcome.fallback_to_g2 = True
+            return g2_outcome
+        # AUTO 升级路径禁止 G3 -> G2 再回跑，避免 G2 -> G3 -> G2 死循环。
+        trace["fallback_suppressed"] = True
+        # Agent 内部虽标记回退，但实际未执行 G2，历史轨迹不应误显示“已回退”。
+        agent_result.trace["fallback_to_g2"] = False
+        agent_result.trace["fallback_suppressed"] = True
         await emit_trace(
             hooks,
-            stage="fallback_to_g2",
+            stage="fallback_suppressed",
             status="completed",
-            summary=f"Agent 回退 G2：{agent_result.fallback_reason or '未收敛'}",
-            fallback_to_g2=True,
+            summary=(
+                "AUTO 升级已禁用 G3 回退 G2："
+                f"{agent_result.fallback_reason or 'Agent 未收敛'}"
+            ),
+            fallback_to_g2=False,
             elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
         )
-        g2_outcome = await execute_g2(
-            host,
-            db,
-            question,
-            slots,
-            hooks=hooks,
-            stream_tokens=stream_tokens,
-            ablation=config,
-        )
-        g2_outcome.trace["agent"] = agent_result.trace
-        g2_outcome.trace["fallback_to_g2"] = True
-        g2_outcome.trace["fallback_reason"] = agent_result.fallback_reason
-        g2_outcome.trace["requested_mode"] = "G3"
-        g2_outcome.calls = [*calls, *g2_outcome.calls]
-        g2_outcome.fallback_to_g2 = True
-        return g2_outcome
 
     version_context = agent_result.version_context or initial_version
     process_context = agent_result.process_context
@@ -859,7 +880,7 @@ async def execute_g3(
             version_context=version_context or VersionContext(),
             process_context=[],
         )
-        if stream_tokens:
+        if stream_tokens and emit_no_evidence:
             await emit_text_chunks(hooks, answer)
         trace["citation_check"] = {"mode": "no_evidence", "has_valid_citation": False}
         return PipelineOutcome(
@@ -920,6 +941,151 @@ async def execute_g3(
         warnings=generated.warnings,
         calls=calls,
     )
+
+
+async def execute_auto(
+    host: PipelineHost,
+    db: AsyncSession,
+    *,
+    question: str,
+    slots: QuerySlots,
+    clarification_asked: bool,
+    prior_context: list[dict[str, str]],
+    hooks: PipelineHooks | None,
+    stream_tokens: bool,
+    ablation: AblationConfig | None = None,
+    route_decision: RouteDecision | None = None,
+) -> PipelineOutcome:
+    """按前置路由执行 G2/G3，并在 G2 零证据时最多升级一次 G3。"""
+
+    decision = route_decision or route_query(
+        question,
+        slots,
+        prior_context=prior_context,
+        clarification_asked=clarification_asked,
+    )
+    await emit_trace(
+        hooks,
+        stage="routing",
+        status="completed",
+        summary=(
+            f"自动路由至 {decision.target_mode}："
+            + "；".join(decision.reasons)
+        ),
+        target_mode=decision.target_mode,
+        reasons=decision.reasons,
+        escalated_from_g2=decision.escalated_from_g2,
+        requested_mode="AUTO",
+    )
+
+    if decision.target_mode == "G3":
+        outcome = await execute_g3(
+            host,
+            db,
+            question=question,
+            slots=slots,
+            clarification_asked=clarification_asked,
+            prior_context=prior_context,
+            hooks=hooks,
+            stream_tokens=stream_tokens,
+            ablation=ablation,
+        )
+        outcome.trace["routing"] = decision.to_trace()
+        outcome.trace["auto_execution_mode"] = "G3"
+        return outcome
+
+    outcome = await execute_g2(
+        host,
+        db,
+        question,
+        slots,
+        hooks=hooks,
+        stream_tokens=stream_tokens,
+        ablation=ablation,
+        # AUTO 先抑制零证据文案，升级失败时再统一输出，避免 G2/G3 文本叠加。
+        emit_no_evidence=False,
+    )
+
+    if outcome.evidence or outcome.clarification or _retrieval_failed(outcome):
+        if stream_tokens and not outcome.evidence:
+            await emit_text_chunks(hooks, outcome.answer)
+        outcome.trace["routing"] = decision.to_trace()
+        outcome.trace["auto_execution_mode"] = "G2"
+        return outcome
+
+    decision.escalated_from_g2 = True
+    decision.reasons.append("G2 零证据触发低置信度升级，调用 G3 Agent 重查")
+    await emit_trace(
+        hooks,
+        stage="routing",
+        status="escalated",
+        summary="G2 未检索到有效证据，自动升级 G3 Agent 重查",
+        target_mode=decision.target_mode,
+        reasons=decision.reasons,
+        escalated_from_g2=True,
+        requested_mode="AUTO",
+    )
+
+    g3_outcome: PipelineOutcome | None = None
+    try:
+        g3_outcome = await execute_g3(
+            host,
+            db,
+            question=question,
+            slots=slots,
+            clarification_asked=clarification_asked,
+            prior_context=prior_context,
+            hooks=hooks,
+            stream_tokens=stream_tokens,
+            ablation=ablation,
+            # 防死循环：升级后的 G3 不得再回退重跑 G2。
+            allow_fallback_to_g2=False,
+            emit_no_evidence=False,
+        )
+    except Exception:
+        logger.exception("AUTO 升级 G3 失败，复用初次 G2 结果")
+
+    if g3_outcome is not None and (
+        g3_outcome.evidence
+        or g3_outcome.process_context
+        or g3_outcome.clarification
+    ):
+        if (
+            stream_tokens
+            and not g3_outcome.evidence
+            and g3_outcome.clarification is None
+        ):
+            await emit_text_chunks(hooks, g3_outcome.answer)
+        g3_outcome.trace["routing"] = decision.to_trace()
+        g3_outcome.trace["auto_escalation"] = {
+            "escalated": True,
+            "used_g3": True,
+            "g3_evidence_count": len(g3_outcome.evidence),
+        }
+        g3_outcome.trace["auto_execution_mode"] = "G3"
+        return g3_outcome
+
+    # G3 仍失败或无证据：直接复用初次 G2 结果，绝不再次回跑 G2。
+    if stream_tokens:
+        await emit_text_chunks(hooks, outcome.answer)
+    if g3_outcome is not None:
+        outcome.calls = [*outcome.calls, *g3_outcome.calls]
+    outcome.trace["routing"] = decision.to_trace()
+    outcome.trace["auto_escalation"] = {
+        "escalated": True,
+        "used_g3": False,
+        "reason": "G3 未返回有效证据，复用初次 G2 结果",
+        "g3_evidence_count": len(g3_outcome.evidence) if g3_outcome else 0,
+    }
+    outcome.trace["auto_execution_mode"] = "G2"
+    return outcome
+
+
+def _retrieval_failed(outcome: PipelineOutcome) -> bool:
+    retrieval = outcome.trace.get("retrieval")
+    if not isinstance(retrieval, dict):
+        return False
+    return bool(retrieval.get("error")) or retrieval.get("status") == "error"
 
 
 async def emit_trace(

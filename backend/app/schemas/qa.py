@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 QaMode = Literal["G0", "G1", "G2", "G3"]
+RequestQaMode = Literal["AUTO", "G0", "G1", "G2", "G3"]
 AblationMode = Literal["A1", "A2", "A3"]
 SourceType = Literal["正式政策", "时效通知", "办事指南", "校历"]
 
@@ -15,7 +16,7 @@ SourceType = Literal["正式政策", "时效通知", "办事指南", "校历"]
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     session_id: int | None = Field(default=None, gt=0)
-    mode: QaMode = "G3"
+    mode: RequestQaMode = "AUTO"
     grade: str | None = Field(default=None, pattern=r"^\d{4}$")
     student_type: str | None = Field(default=None, max_length=20)
     clarification_asked: bool = False

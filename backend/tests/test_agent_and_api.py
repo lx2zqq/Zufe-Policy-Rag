@@ -1496,12 +1496,12 @@ async def test_guest_qa_requires_authentication(
 
 
 @pytest.mark.asyncio
-async def test_non_admin_forced_g3_and_ablation_ignored(
+async def test_non_admin_defaults_to_auto_and_ablation_ignored(
     api_db: async_sessionmaker[AsyncSession],
 ) -> None:
     ids = await _seed_corpus(api_db)
     service = QAService(
-        deepseek=ScriptedDeepSeek(_g3_planner_responses()),
+        deepseek=ScriptedDeepSeek(["2020版已废止[1]。"]),
         embedding=None,
         reranker=None,
         retriever_factory=_retriever_factory(
@@ -1523,11 +1523,12 @@ async def test_non_admin_forced_g3_and_ablation_ignored(
         )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["mode"] == "G3"
+    assert body["mode"] == "G2"
     assert body["session_id"] is not None
     assert body["record_id"] is not None
-    assert body["trace"]["requested_mode"] == "G3"
-    assert body["trace"]["execution_mode"] == "G3"
+    assert body["trace"]["requested_mode"] == "AUTO"
+    assert body["trace"]["execution_mode"] == "G2"
+    assert body["trace"]["routing"]["target_mode"] == "G2"
     assert body["trace"]["ablation"]["name"] is None
 
 
@@ -1777,7 +1778,7 @@ async def test_g3_ask_and_stream_end_to_end(
         reranker=None,
         retriever_factory=_retriever_factory(policy_evidence, [], client_calls),
     )
-    state = {"user": _user(1)}
+    state = {"user": _user(1, "admin")}
     async with _api_client(api_db, state, qa_service=service) as client:
         response = await client.post(
             "/api/v1/qa/ask",
