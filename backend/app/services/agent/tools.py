@@ -30,6 +30,7 @@ from app.services.policy_diff import (
     document_summary,
     resolve_version_pair,
 )
+from app.services.qa.process_matcher import _checklist_matches_student_type
 from app.services.retrieval.slot_extractor import extract_slots
 from app.services.retrieval.types import Evidence, VersionContext
 
@@ -209,7 +210,12 @@ async def _search_policy(
     if (
         not args.include_repealed
         and args.doc_id is not None
-        and await _is_anchorable_document(context.db, args.doc_id, version_context)
+        and await _is_anchorable_document(
+            context.db,
+            args.doc_id,
+            version_context,
+            disable_version_filter=context.disable_version_filter,
+        )
     ):
         # Planner 从政策目录锁定文件后，直接复用单文档锚定与综述整篇补全。
         version_context.anchor_doc_ids = [args.doc_id]
@@ -219,8 +225,16 @@ async def _search_policy(
         and state.version_context.anchor_doc_ids
         and not version_context.anchor_doc_ids
     ):
-        # Planner 改写 query 后可能丢失书名号/文号，沿用初始解析的文档锚定。
-        version_context.anchor_doc_ids = list(state.version_context.anchor_doc_ids)
+        # Planner 改写 query 后可能丢失书名号/文号，沿用初始解析的文档锚定；
+        # 但必须服从本轮有效文档集合，避免跨身份/年级沿用失效锚点。
+        if context.disable_version_filter:
+            version_context.anchor_doc_ids = list(state.version_context.anchor_doc_ids)
+        else:
+            version_context.anchor_doc_ids = [
+                doc_id
+                for doc_id in state.version_context.anchor_doc_ids
+                if doc_id in version_context.valid_doc_ids
+            ]
     bundle = await context.retriever.retrieve_policy_only(
         args.query,
         slots,
@@ -442,23 +456,44 @@ async def _get_process_checklist(
             select(ProcessChecklist).order_by(ProcessChecklist.id)
         )
     )
+    student_type = state.slots.student_type
+    compatible = [
+        item
+        for item in checklists
+        if _checklist_matches_student_type(item, student_type)
+    ]
     query = args.process_name.strip()
-    exact = next((item for item in checklists if item.process_name == query), None)
+    exact = next((item for item in compatible if item.process_name == query), None)
     fuzzy = next(
         (
             item
-            for item in checklists
+            for item in compatible
             if query in item.process_name or item.process_name in query
         ),
         None,
     )
     checklist = exact or fuzzy
     if checklist is None:
+        # 同名清单存在但被身份过滤排除时，明确告知不适用于当前学生类别。
+        name_matched = any(
+            item.process_name == query
+            or query in item.process_name
+            or item.process_name in query
+            for item in checklists
+        )
+        summary = (
+            f"未找到适用于当前学生类别的“{args.process_name}”流程清单"
+            if name_matched
+            else f"未找到“{args.process_name}”流程清单"
+        )
         return ToolResult(
             tool_name="get_process_checklist",
             ok=False,
-            summary=f"未找到“{args.process_name}”流程清单",
-            data={"process_name": args.process_name},
+            summary=summary,
+            data={
+                "process_name": args.process_name,
+                "student_type": student_type,
+            },
         )
 
     fields = normalize_checklist_fields(checklist.steps_json)
@@ -475,6 +510,7 @@ async def _get_process_checklist(
         data={
             "process_name": checklist.process_name,
             "category": checklist.category,
+            "student_type": student_type,
             **fields,
             "source_doc_ids": list(checklist.source_doc_ids or []),
             "source_notice_ids": list(checklist.source_notice_ids or []),
@@ -519,11 +555,17 @@ async def _is_anchorable_document(
     session: AsyncSession,
     doc_id: int,
     version_context: VersionContext,
+    *,
+    disable_version_filter: bool,
 ) -> bool:
-    """Planner 指定的 doc_id 须在有效集合中，或确为现行有效文档。"""
+    """Planner 指定的 doc_id 必须属于当前有效文档集合。
 
-    if doc_id in version_context.valid_doc_ids:
-        return True
+    版本过滤开启时，身份/年级过滤结果优先：文档即使库内状态为 effective，
+    只要被 valid_doc_ids 排除就不得锚定；仅当版本过滤被消融时才回查库内状态。
+    """
+
+    if not disable_version_filter:
+        return doc_id in version_context.valid_doc_ids
     document = await session.get(PolicyDocument, doc_id)
     return document is not None and document.status == "effective"
 

@@ -54,6 +54,9 @@ VERSION_SUFFIX_RE = re.compile(
 # 兼容历史脏数据中的“2025级”“25级+”“2025-”等写法。
 GRADE_VALUE_RE = re.compile(r"^(?P<year>(?:19|20)\d{2}|\d{2})\s*级?\s*(?P<bound>[+-])?$")
 SPECIFIC_GRADUATE_TYPES = {"硕士研究生", "博士研究生"}
+CONTINUING_EDUCATION_TYPE = "继续教育本科生"
+# “继续教育/自考/成教”等历史标签统一归入继续教育本科生，与全日制普通本科生隔离。
+CONTINUING_EDUCATION_MARKERS = ("继续教育", "自考", "成教")
 
 
 @dataclass(slots=True)
@@ -453,14 +456,27 @@ def _grade_values_overlap(left: str, right: str) -> bool:
     return max(left_bounds[0], right_bounds[0]) <= min(left_bounds[1], right_bounds[1])
 
 
-def _student_type_value_matches(policy_type: str, user_type: str) -> bool:
-    """“研究生”是硕士/博士的上位概念；硕士与博士互不包含。"""
+def _canonical_student_type(value: str) -> str:
+    """把继续教育类历史/口语标签统一为“继续教育本科生”。"""
 
-    if policy_type == user_type:
+    text = value.strip()
+    if any(marker in text for marker in CONTINUING_EDUCATION_MARKERS):
+        return CONTINUING_EDUCATION_TYPE
+    return text
+
+
+def _student_type_value_matches(policy_type: str, user_type: str) -> bool:
+    """“研究生”是硕士/博士的上位概念；继续教育与普通本科互不匹配。"""
+
+    policy_value = _canonical_student_type(policy_type)
+    user_value = _canonical_student_type(user_type)
+    if policy_value == "all" or user_value == "all":
         return True
-    if policy_type == "研究生":
-        return user_type in SPECIFIC_GRADUATE_TYPES
-    if policy_type in SPECIFIC_GRADUATE_TYPES and user_type == "研究生":
+    if policy_value == user_value:
+        return True
+    if policy_value == "研究生":
+        return user_value in SPECIFIC_GRADUATE_TYPES
+    if policy_value in SPECIFIC_GRADUATE_TYPES and user_value == "研究生":
         return True
     return False
 

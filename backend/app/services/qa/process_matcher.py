@@ -26,21 +26,78 @@ PROCESS_KEYWORDS: dict[str, tuple[str, ...]] = {
     "补考与重修办理": ("补考", "重修"),
 }
 
+_GRADUATE_MARKERS = ("研究生", "硕士", "博士")
+_UNDERGRADUATE_MARKERS = ("本科",)
+
+
+def _checklist_matches_student_type(
+    checklist: ProcessChecklist,
+    student_type: str | None,
+) -> bool:
+    """按流程名称与依据条款中的群体线索过滤当前学生类别。"""
+
+    if not student_type:
+        return True
+    scope = _checklist_student_scope(checklist)
+    if scope == "graduate":
+        return _is_graduate_student(student_type)
+    if scope == "undergraduate":
+        return not _is_graduate_student(student_type)
+    return True
+
+
+def _checklist_student_scope(checklist: ProcessChecklist) -> str | None:
+    text = checklist.process_name or ""
+    steps = checklist.steps_json if isinstance(checklist.steps_json, dict) else {}
+    text += _flatten_basis_clauses(steps.get("basis_clauses"))
+    if any(marker in text for marker in _GRADUATE_MARKERS):
+        return "graduate"
+    if any(marker in text for marker in _UNDERGRADUATE_MARKERS):
+        return "undergraduate"
+    return None
+
+
+def _flatten_basis_clauses(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple, set)):
+        return "".join(str(item) for item in value)
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _is_graduate_student(student_type: str) -> bool:
+    return any(marker in student_type for marker in _GRADUATE_MARKERS)
+
+
+def _process_keywords(process_name: str) -> tuple[str, ...]:
+    """兼容“研究生休学办理”等带身份前缀的流程名称。"""
+
+    keywords: list[str] = []
+    for key, values in PROCESS_KEYWORDS.items():
+        if key in process_name:
+            keywords.extend(values)
+    return tuple(dict.fromkeys(keywords))
+
 
 def match_process_checklists(
     checklists: list[ProcessChecklist],
     *,
     question: str,
     policy_topic: str | None,
+    student_type: str | None = None,
 ) -> list[ProcessChecklist]:
-    """按流程名称、关键词与政策主题依次匹配，保持原有命中顺序。"""
+    """先按学生身份过滤，再按流程名称、关键词与主题依次匹配。"""
 
     matched: list[ProcessChecklist] = []
     for checklist in checklists:
+        if not _checklist_matches_student_type(checklist, student_type):
+            continue
         if checklist.process_name in question:
             matched.append(checklist)
             continue
-        keywords = PROCESS_KEYWORDS.get(checklist.process_name, ())
+        keywords = _process_keywords(checklist.process_name)
         if any(keyword in question for keyword in keywords):
             matched.append(checklist)
             continue
@@ -77,5 +134,6 @@ async def load_process_context(
         checklists,
         question=question,
         policy_topic=slots.policy_topic,
+        student_type=slots.student_type,
     )
     return build_process_context(matched)
