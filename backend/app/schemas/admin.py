@@ -381,11 +381,21 @@ class NoticeUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     notice_type: NoticeType | None = None
     source_portal: SourcePortal | None = None
+    source_url: str | None = Field(default=None, min_length=1, max_length=2000)
     publish_date: date | None = None
     content: str | None = None
     attachment_links: list[AttachmentLink] | None = None
     is_expired: bool | None = None
     is_pinned: bool | None = None
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("source_url 必须以 http:// 或 https:// 开头")
+        return value
 
     @model_validator(mode="after")
     def require_change(self) -> NoticeUpdateRequest:

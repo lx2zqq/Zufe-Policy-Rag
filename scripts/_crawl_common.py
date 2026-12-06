@@ -61,6 +61,11 @@ NAV_TITLES = {
 }
 PAGINATION_TITLES = {"下一页", "下页", ">"}
 AUTH_MARKERS = ("/cas/", "/cas?", "authserver", "login", "/sso", "统一身份认证", "oauth")
+NAV_CONTAINER_RE = re.compile(
+    r"(?:^|[\s_-])(?:nav|menu|sidebar|subnav|breadcrumb|crumb|left-nav|top-nav)"
+    r"(?:$|[\s_-])",
+    re.IGNORECASE,
+)
 POLICY_TITLE_KEYWORDS = (
     "办法",
     "规定",
@@ -213,8 +218,44 @@ def raw_suffix(kind: str) -> str:
     }.get(kind, ".bin")
 
 
+def _drop_navigation_regions(soup: BeautifulSoup) -> None:
+    """移除导航/页脚区域，避免栏目菜单链接混入正文列表。"""
+
+    for tag in soup.find_all(["header", "footer", "nav"]):
+        tag.decompose()
+    for tag in soup.find_all(True):
+        if getattr(tag, "decomposed", False):
+            continue
+        classes = " ".join(str(item) for item in (tag.get("class") or []))
+        element_id = str(tag.get("id") or "")
+        if NAV_CONTAINER_RE.search(classes) or NAV_CONTAINER_RE.search(element_id):
+            tag.decompose()
+
+
+def _date_from_listing_context(anchor: Any) -> date | None:
+    """日期常在 ``<a>`` 之外：向上找 li/tr，或检查紧邻的 span/td。"""
+
+    container = anchor.find_parent(["li", "tr"])
+    if container is not None:
+        parsed = parse_date_from_text(container.get_text(" ", strip=True))
+        if parsed is not None:
+            return parsed
+
+    for node in (anchor, anchor.parent):
+        if node is None:
+            continue
+        for sibling in [*node.next_siblings, *node.previous_siblings]:
+            if getattr(sibling, "name", None) not in {"span", "td"}:
+                continue
+            parsed = parse_date_from_text(sibling.get_text(" ", strip=True))
+            if parsed is not None:
+                return parsed
+    return None
+
+
 def extract_links(html: bytes, base_url: str) -> list[LinkInfo]:
     soup = BeautifulSoup(html, "lxml")
+    _drop_navigation_regions(soup)
     links: list[LinkInfo] = []
     seen: set[str] = set()
     for anchor in soup.find_all("a", href=True):
@@ -232,6 +273,8 @@ def extract_links(html: bytes, base_url: str) -> list[LinkInfo]:
         title, listing_date = clean_title_and_date(raw_title)
         if not listing_date and text:
             _clean_text_title, listing_date = clean_title_and_date(text)
+        if not listing_date:
+            listing_date = _date_from_listing_context(anchor)
         kind = classify_kind(absolute)
         key = f"{absolute}|{title}"
         if key in seen:

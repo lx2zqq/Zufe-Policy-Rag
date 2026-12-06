@@ -42,6 +42,7 @@ from app.services.ingestion.image_notices import (
     is_dynamic_attachment_url,
 )
 from app.services.ingestion.ingestor import is_notice_expired
+from app.services.ingestion.notice_blocklist import read_blocked_notice_urls
 from app.services.ingestion.parser import _decode_text, parse_document
 from app.services.llm.deepseek import DeepSeekClient
 
@@ -50,6 +51,7 @@ MANIFEST_PATH = _DATA_ROOT / "manifests" / "notices_manifest.json"
 RAW_ROOT = _DATA_ROOT / "raw" / "notices"
 LOG_PATH = _DATA_ROOT / "logs" / "crawl_notices.log"
 AUTH_STATUS_PATH = _DATA_ROOT / "logs" / "crawl_notices_status.json"
+BLOCKLIST_PATH = _DATA_ROOT / "logs" / "ignored_notice_urls.json"
 
 XSGL_HOME = "https://xsgl.zufe.edu.cn/"
 XSGL_NOTICE_HOME = "https://xsgl.zufe.edu.cn/Website/StuHelp/BZMore"
@@ -108,6 +110,18 @@ GUIDE_TITLE_KEYWORDS = ("指南", "办理", "注意事项", "途径", "流程", 
 FORM_TITLE_SUFFIXES = ("申请表", "登记表", "模板", "样表", "汇总表")
 SMOKE_GUIDE_PRIORITY = ("缓考", "成绩证明", "休学", "复学", "学籍", "成绩")
 ATTACHMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".txt"}
+DETAIL_DOCUMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx"}
+LIST_PAGE_MARKERS = ("list.jsp", "treetempurl", "newslist", "bzmore")
+VSB_DETAIL_MARKERS = ("newscontenturl", "content.jsp")
+NOTICE_CONTENT_CONTAINERS = (
+    "#vsb_content",
+    ".v_news_content",
+    "article",
+    ".article",
+    "#content",
+)
+# 无正文容器时，链接文字占比超过该阈值即视为栏目索引页。
+COLUMN_PAGE_LINK_DENSITY = 0.5
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 IMAGE_SOURCE_ATTRIBUTES = ("orisrc", "data-original", "vurl", "src")
 DYNAMIC_ATTACHMENT_MARKERS = ("download.jsp", "downloadattachurl", "wbfileid")
@@ -159,7 +173,38 @@ def _is_navigation_title(title: str) -> bool:
         "办事指南",
         "学籍管理类",
         "其他通知",
+        "考试管理类",
+        "教学安排",
+        "毕业论文",
+        "教务管理类",
+        "教学改革类",
+        "专业建设类",
+        "课程建设类",
+        "教材建设类",
+        "论文实习类",
+        "实验课程类",
+        "学科竞赛类",
+        "综合管理类",
     }
+
+
+def _is_detail_url(url: str, portal: str, notice_type: str | None = None) -> bool:
+    """区分文章详情页与列表/栏目页，避免把栏目索引当成通知入库。"""
+
+    lowered = unquote(url).lower()
+    if any(marker in lowered for marker in LIST_PAGE_MARKERS):
+        return False
+
+    path = urlparse(url).path.lower()
+    if Path(path).suffix in DETAIL_DOCUMENT_SUFFIXES:
+        return True
+    if portal not in {"jwc", "zufe"}:
+        return True
+
+    # VSB CMS 的文章详情固定在 /info/，或通过 NewsContentUrl/content.jsp 输出。
+    if "/info/" in path:
+        return True
+    return any(marker in lowered for marker in VSB_DETAIL_MARKERS)
 
 
 def _is_before_cutoff(
@@ -202,6 +247,7 @@ def _collect_candidates(
     *,
     cutoff_date: date | None = None,
     auth_state: CrawlAuthState | None = None,
+    blocked_urls: set[str] | None = None,
 ) -> dict[str, NoticeCandidate]:
     candidates: dict[str, NoticeCandidate] = {}
     queue = [seed.url]
@@ -244,6 +290,11 @@ def _collect_candidates(
         page_dates: list[date] = []
         for link in extract_links(result.content, result.final_url):
             if _is_navigation_title(link.title) or link.kind == "unknown":
+                continue
+            if blocked_urls and link.url in blocked_urls:
+                logger.info("跳过黑名单栏目链接：%s", link.url)
+                continue
+            if not _is_detail_url(link.url, seed.portal, notice_type):
                 continue
             if not _matches_notice_type(
                 link.title,
@@ -379,6 +430,29 @@ def _extract_publish_date(html: bytes) -> str | None:
             if parsed:
                 return parsed.isoformat()
     return None
+
+
+def _looks_like_column_page(html: bytes) -> bool:
+    """HTML 无正文容器且链接文字占比过高时，判定为栏目索引页。"""
+
+    soup = BeautifulSoup(html, "lxml")
+    if any(
+        soup.select_one(selector) is not None
+        for selector in NOTICE_CONTENT_CONTAINERS
+    ):
+        return False
+    text = " ".join(soup.get_text(" ", strip=True).split())
+    if not text:
+        return True
+    link_text_length = sum(
+        len(" ".join(anchor.get_text(" ", strip=True).split()))
+        for anchor in soup.find_all("a")
+    )
+    return link_text_length / len(text) >= COLUMN_PAGE_LINK_DENSITY
+
+
+def _has_publish_date(candidate: NoticeCandidate, html: bytes) -> bool:
+    return bool(candidate.listing_date or _extract_publish_date(html))
 
 
 def _clean_attachment_name(value: Any) -> str:
@@ -803,25 +877,48 @@ def _write_auth_status(
     *,
     candidate_count: int,
     selected_count: int,
+    changed_urls: list[str] | None = None,
+    since_date: date | None = None,
 ) -> None:
     AUTH_STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "mode": mode,
         "since_days": since_days,
+        "since_date": since_date.isoformat() if since_date is not None else None,
         "auth_expired": auth_state.expired,
         "auth_message": auth_state.message,
         "candidate_count": candidate_count,
         "selected_count": selected_count,
+        "changed_urls": sorted(set(changed_urls or [])),
     }
     temporary = AUTH_STATUS_PATH.with_name(f"{AUTH_STATUS_PATH.name}.tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(AUTH_STATUS_PATH)
 
 
-def run(mode: str, since_days: int | None = None) -> int:
+def _coerce_since_date(value: date | str | None) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError as exc:
+        raise ValueError("--since-date 必须为 YYYY-MM-DD") from exc
+
+
+def run(
+    mode: str,
+    since_days: int | None = None,
+    since_date: date | str | None = None,
+) -> int:
     if since_days is not None and since_days < 1:
         raise ValueError("--since-days 必须大于 0")
+    resolved_since_date = _coerce_since_date(since_date)
+    incremental = since_days is not None or resolved_since_date is not None
 
     logger = setup_script_logging("crawl_notices", LOG_PATH)
     auth_state = CrawlAuthState()
@@ -833,17 +930,25 @@ def run(mode: str, since_days: int | None = None) -> int:
             auth_path = PROJECT_ROOT / auth_path
     fetcher = PoliteFetcher(auth_state_path=auth_path)
     store = ManifestStore(MANIFEST_PATH)
-    cutoff_date = (
-        date.today() - timedelta(days=since_days)
-        if since_days is not None
-        else settings.notice_semester_start_date
-    )
-    mode_label = f"since-{since_days}" if since_days is not None else mode
+    blocked_urls = read_blocked_notice_urls(BLOCKLIST_PATH)
+    if blocked_urls:
+        logger.info("已加载通知 URL 黑名单 %s 条", len(blocked_urls))
+    if resolved_since_date is not None:
+        cutoff_date = resolved_since_date
+        mode_label = f"since-{resolved_since_date.isoformat()}"
+    elif since_days is not None:
+        cutoff_date = date.today() - timedelta(days=since_days)
+        mode_label = f"since-{since_days}"
+    else:
+        cutoff_date = settings.notice_semester_start_date
+        mode_label = mode
+    seed_mode = "since" if incremental else mode
     candidates: dict[str, NoticeCandidate] = {}
     selected: list[NoticeCandidate] = []
+    changed_urls: set[str] = set()
 
     try:
-        seeds = _build_seeds(mode, fetcher, logger)
+        seeds = _build_seeds(seed_mode, fetcher, logger)
         for seed in seeds:
             if seed.requires_auth and not fetcher.has_auth_session:
                 auth_state.mark_expired(
@@ -860,6 +965,7 @@ def run(mode: str, since_days: int | None = None) -> int:
                 logger,
                 cutoff_date=cutoff_date,
                 auth_state=auth_state,
+                blocked_urls=blocked_urls,
             ).items():
                 existing_candidate = candidates.get(url)
                 if existing_candidate is None or NOTICE_TYPE_PRIORITY.get(
@@ -867,7 +973,7 @@ def run(mode: str, since_days: int | None = None) -> int:
                 ) < NOTICE_TYPE_PRIORITY.get(existing_candidate.notice_type, 99):
                     candidates[url] = candidate
 
-        selected = _select_candidates(list(candidates.values()), mode)
+        selected = _select_candidates(list(candidates.values()), seed_mode)
         logger.info(
             "通知模式 %s：候选 %s 条，选中 %s 条，学期/增量截止 %s",
             mode_label,
@@ -877,8 +983,16 @@ def run(mode: str, since_days: int | None = None) -> int:
         )
 
         for index, candidate in enumerate(selected, start=1):
+            if candidate.url in blocked_urls:
+                logger.info(
+                    "[%s/%s] 跳过黑名单 URL：%s",
+                    index,
+                    len(selected),
+                    candidate.url,
+                )
+                continue
             existing = store.get(candidate.url)
-            if since_days is not None and existing is not None:
+            if incremental and existing is not None:
                 logger.info("[%s/%s] 增量跳过已入库：%s", index, len(selected), candidate.title)
                 continue
             if _already_downloaded(existing):
@@ -906,10 +1020,30 @@ def run(mode: str, since_days: int | None = None) -> int:
                 logger.warning("通知采集失败 %s：%s", candidate.url, exc)
                 continue
 
+            kind = classify_kind(candidate.url, result.content_type)
+            if (
+                kind == "html"
+                and not _has_publish_date(candidate, result.content)
+                and _looks_like_column_page(result.content)
+            ):
+                logger.info("疑似栏目索引页，跳过不入清单：%s", candidate.url)
+                continue
+
             if _published_before_cutoff(candidate, result, cutoff_date):
                 logger.info(
                     "正文发布日期早于 %s，跳过：%s",
                     cutoff_date.isoformat(),
+                    candidate.title,
+                )
+                continue
+
+            if (
+                incremental
+                and candidate.notice_type == "notice"
+                and not _has_publish_date(candidate, result.content)
+            ):
+                logger.info(
+                    "增量模式未提取到发布日期，跳过：%s",
                     candidate.title,
                 )
                 continue
@@ -930,10 +1064,10 @@ def run(mode: str, since_days: int | None = None) -> int:
                     logger=logger,
                 )
                 store.upsert(item)
+                changed_urls.add(candidate.url)
                 store.save(mode=mode_label)
                 continue
 
-            kind = classify_kind(candidate.url, result.content_type)
             absolute_path, relative_path = save_raw_file(
                 RAW_ROOT,
                 candidate.portal,
@@ -956,6 +1090,7 @@ def run(mode: str, since_days: int | None = None) -> int:
                 logger=logger,
             )
             store.upsert(item)
+            changed_urls.add(candidate.url)
             store.save(mode=mode_label)
     finally:
         fetcher.close()
@@ -966,6 +1101,8 @@ def run(mode: str, since_days: int | None = None) -> int:
             auth_state,
             candidate_count=len(candidates),
             selected_count=len(selected),
+            changed_urls=sorted(changed_urls),
+            since_date=resolved_since_date,
         )
 
     logger.info("通知采集完成：清单 %s 条；%s", len(store.items), MANIFEST_PATH)
@@ -989,9 +1126,20 @@ def main() -> None:
         metavar="N",
         help="增量模式：只抓最近 N 天内的通知，并跳过清单中已有 URL",
     )
+    mode_group.add_argument(
+        "--since-date",
+        metavar="YYYY-MM-DD",
+        help="增量模式：从指定日期起抓取，并跳过清单中已有 URL",
+    )
     args = parser.parse_args()
     if args.since_days is not None and args.since_days < 1:
         parser.error("--since-days 必须大于 0")
+    if args.since_date is not None:
+        try:
+            since_date = date.fromisoformat(args.since_date)
+        except ValueError:
+            parser.error("--since-date 必须为 YYYY-MM-DD")
+        raise SystemExit(run("since", since_date=since_date))
     if args.since_days is not None:
         raise SystemExit(run("since", since_days=args.since_days))
     mode = "full" if args.full else "smoke"

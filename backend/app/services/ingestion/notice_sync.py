@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ from app.models.notice import NoticeSnapshot
 from app.services.embedding.service import EmbeddingStats, embed_notice_snapshots
 from app.services.ingestion.image_notices import ImageNoticeStats, parse_image_notices
 from app.services.ingestion.ingestor import ingest_corpus
+from app.services.ingestion.types import IngestionStats
 from app.services.ingestion.zufe_auth import resolve_auth_state_path
 from app.services.llm.deepseek import DeepSeekClient
 from app.services.llm.zhipu import ZhipuEmbeddingClient
@@ -45,7 +47,8 @@ SYNC_STATE_FILENAME = "notice_sync_state.json"
 DEFAULT_SINCE_DAYS = 2
 CRAWL_TIMEOUT_SECONDS = 900
 
-CrawlerRunner = Callable[[SyncMode, int | None], Awaitable[str | None]]
+# 新 runner 接收 (mode, since_days, since_date)；_invoke_runner 兼容两参数旧 runner。
+CrawlerRunner = Callable[..., Awaitable[str | None]]
 
 
 class NoticeSyncError(RuntimeError):
@@ -186,6 +189,40 @@ def _date_text(value: Any) -> str | None:
         return date.fromisoformat(text).isoformat()
     except ValueError:
         return None
+
+
+def _state_date(value: Any) -> date | None:
+    text = _date_text(value)
+    return date.fromisoformat(text) if text else None
+
+
+def _coerce_since_date(value: Any) -> date | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = _text(value)
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise NoticeSyncError("since_date 必须为 YYYY-MM-DD") from exc
+
+
+def _changed_urls(value: Any) -> set[str]:
+    """解析爬虫写入的 changed_urls；缺失或畸形时返回空集合。"""
+
+    if not isinstance(value, list):
+        return set()
+    urls: set[str] = set()
+    for item in value:
+        url = _text(item)
+        if url and url.startswith(("http://", "https://")):
+            urls.add(url)
+    return urls
 
 
 def _change_items(value: Any) -> list[dict[str, Any]]:
@@ -412,12 +449,54 @@ class NoticeSyncService:
             return {}
         return payload if isinstance(payload, dict) else {}
 
+    def _require_manifest(self) -> None:
+        if not self.manifest_path.exists():
+            raise NoticeSyncError(
+                "通知采集完成但未生成核验清单，请检查 crawl_notices.log"
+            )
+
+    async def _invoke_runner(
+        self,
+        mode: SyncMode,
+        since_days: int | None,
+        since_date: date | None,
+    ) -> str | None:
+        """兼容两参数旧 runner；新 runner 额外接收 since_date。"""
+
+        try:
+            parameters = inspect.signature(self.runner).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        positional = [
+            parameter
+            for parameter in parameters.values()
+            if parameter.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        accepts_varargs = any(
+            parameter.kind is inspect.Parameter.VAR_POSITIONAL
+            for parameter in parameters.values()
+        )
+        if "since_date" in parameters and parameters["since_date"].kind in {
+            inspect.Parameter.KEYWORD_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        }:
+            # 关键字专用 runner 也能收到 since_date。
+            return await self.runner(mode, since_days, since_date=since_date)
+        if len(positional) >= 3 or accepts_varargs:
+            return await self.runner(mode, since_days, since_date)
+        return await self.runner(mode, since_days)
+
     async def run(
         self,
         session: AsyncSession,
         *,
         mode: SyncMode = "incremental",
         since_days: int | None = DEFAULT_SINCE_DAYS,
+        since_date: str | date | None = None,
         trigger: SyncTrigger = "manual",
     ) -> NoticeSyncResult:
         if mode not in {"incremental", "full_semester"}:
@@ -426,6 +505,7 @@ class NoticeSyncService:
             raise NoticeSyncError("触发来源仅支持 scheduled/startup/manual")
         if since_days is not None and since_days < 1:
             raise NoticeSyncError("since_days 必须大于 0")
+        explicit_since_date = _coerce_since_date(since_date)
         if self._lock.locked():
             raise NoticeSyncInProgressError("已有通知同步任务正在执行，请稍后重试")
 
@@ -434,6 +514,7 @@ class NoticeSyncService:
                 session,
                 mode=mode,
                 since_days=since_days,
+                since_date=explicit_since_date,
                 trigger=trigger,
             )
 
@@ -443,6 +524,7 @@ class NoticeSyncService:
         *,
         mode: SyncMode,
         since_days: int | None,
+        since_date: date | None,
         trigger: SyncTrigger,
     ) -> NoticeSyncResult:
         started = time.perf_counter()
@@ -453,22 +535,47 @@ class NoticeSyncService:
         log_tail: str | None = None
 
         try:
-            log_tail = await self.runner(mode, since_days)
+            effective_since_date = since_date
+            if mode == "incremental" and effective_since_date is None:
+                last_success = _state_date(previous.last_success_date)
+                if last_success is not None:
+                    # 留 1 天缓冲，覆盖跨日执行与延迟发布的补抓。
+                    effective_since_date = last_success - timedelta(days=1)
+            log_tail = await self._invoke_runner(
+                mode,
+                since_days,
+                effective_since_date,
+            )
             crawl_status = self._read_crawl_status()
             auth_expired = bool(crawl_status.get("auth_expired", auth_expired))
             auth_message = _text(crawl_status.get("auth_message")) or auth_message
 
-            if not self.manifest_path.exists():
-                raise NoticeSyncError(
-                    "通知采集完成但未生成核验清单，请检查 crawl_notices.log"
+            has_changed_urls = "changed_urls" in crawl_status
+            if mode == "incremental" and has_changed_urls:
+                changed_urls = _changed_urls(crawl_status.get("changed_urls"))
+                if changed_urls:
+                    self._require_manifest()
+                    stats = await ingest_corpus(
+                        session,
+                        notices_manifest=self.manifest_path,
+                        project_root=self.project_root,
+                        notice_source_urls=changed_urls,
+                    )
+                    await session.commit()
+                else:
+                    stats = IngestionStats()
+                    warnings.append("增量抓取未产生变更 URL，已跳过入库与清单重放")
+                    logger.info("增量抓取未产生变更 URL，跳过入库与清单重放")
+            else:
+                if not has_changed_urls:
+                    logger.info("抓取状态缺少 changed_urls，回退为整份清单入库")
+                self._require_manifest()
+                stats = await ingest_corpus(
+                    session,
+                    notices_manifest=self.manifest_path,
+                    project_root=self.project_root,
                 )
-
-            stats = await ingest_corpus(
-                session,
-                notices_manifest=self.manifest_path,
-                project_root=self.project_root,
-            )
-            await session.commit()
+                await session.commit()
 
             added_items = await _notice_change_items(session, stats.notice_added_ids)
             updated_items = await _notice_change_items(session, stats.notice_updated_ids)
@@ -631,17 +738,20 @@ class NoticeSyncService:
         self,
         mode: SyncMode,
         since_days: int | None,
+        since_date: date | None = None,
     ) -> str | None:
         return await asyncio.to_thread(
             self._run_crawler_subprocess,
             mode,
             since_days,
+            since_date,
         )
 
     def _run_crawler_subprocess(
         self,
         mode: SyncMode,
         since_days: int | None,
+        since_date: date | None = None,
     ) -> str:
         script = self.project_root / "scripts" / "crawl_notices.py"
         if not script.exists():
@@ -649,6 +759,8 @@ class NoticeSyncService:
         arguments = [sys.executable, str(script)]
         if mode == "full_semester":
             arguments.append("--semester")
+        elif since_date is not None:
+            arguments.extend(["--since-date", since_date.isoformat()])
         else:
             arguments.extend(["--since-days", str(since_days or DEFAULT_SINCE_DAYS)])
 

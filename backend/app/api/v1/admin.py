@@ -96,6 +96,7 @@ from app.services.embedding.service import (
     embed_missing,
     embed_notice_snapshots,
 )
+from app.services.ingestion import notice_blocklist
 from app.services.ingestion.image_notices import parse_image_notices
 from app.services.ingestion.notice_chunker import replace_notice_chunks
 from app.services.ingestion.notice_sync import (
@@ -991,6 +992,25 @@ async def patch_notice(
     if notice is None:
         raise AppError(404, "NOTICE_NOT_FOUND", "通知快照不存在")
 
+    if "source_url" in payload.model_fields_set:
+        source_url = payload.source_url
+        if source_url is None:
+            raise AppError(422, "INVALID_NOTICE_FIELD", "source_url 不能置空")
+        conflict = await db.scalar(
+            select(NoticeSnapshot.id)
+            .where(
+                NoticeSnapshot.source_url == source_url,
+                NoticeSnapshot.id != notice_id,
+            )
+            .limit(1)
+        )
+        if conflict is not None:
+            raise AppError(
+                409,
+                "NOTICE_URL_CONFLICT",
+                "该来源 URL 已被其他通知使用",
+            )
+
     embedding_cleared = False
     chunks_need_rebuild = False
     for field_name in payload.model_fields_set:
@@ -999,6 +1019,7 @@ async def patch_notice(
             "title",
             "notice_type",
             "source_portal",
+            "source_url",
             "attachment_links",
             "is_expired",
             "is_pinned",
@@ -1028,6 +1049,46 @@ async def patch_notice(
         embedding_cleared=embedding_cleared,
         message="通知快照已更新",
     )
+
+
+@router.delete(
+    "/notices/{notice_id}",
+    status_code=204,
+    summary="删除通知快照并将来源 URL 永久拉黑",
+)
+async def delete_notice(
+    notice_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> Response:
+    notice = await db.get(NoticeSnapshot, notice_id)
+    if notice is None:
+        raise AppError(404, "NOTICE_NOT_FOUND", "通知快照不存在")
+    source_url = (notice.source_url or "").strip()
+
+    await db.execute(delete(NoticeChunk).where(NoticeChunk.notice_id == notice_id))
+    checklists = list(await db.scalars(select(ProcessChecklist)))
+    for checklist in checklists:
+        current_ids = list(checklist.source_notice_ids or [])
+        filtered_ids = [
+            value
+            for value in current_ids
+            if _as_int(value) != notice_id
+        ]
+        if len(filtered_ids) != len(current_ids):
+            # 重新赋值以触发 JSON 列变更追踪，避免留下悬空引用。
+            checklist.source_notice_ids = filtered_ids
+    await db.delete(notice)
+    await db.commit()
+
+    if source_url:
+        notice_blocklist.add_blocked_notice_url(source_url)
+        notice_blocklist.remove_notice_urls_from_manifest(
+            notice_blocklist.resolve_notice_manifest_path(),
+            {source_url},
+        )
+    await bm25_index.rebuild_from_db(db)
+    return Response(status_code=204)
 
 
 @router.post(
@@ -1432,6 +1493,13 @@ async def _ensure_process_name_available(
 
 def _unique_ids(values: list[int]) -> list[int]:
     return list(dict.fromkeys(int(value) for value in values if int(value) > 0))
+
+
+def _as_int(value: object) -> int | None:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _validation_detail(exc: ValidationError) -> list[dict[str, str]]:

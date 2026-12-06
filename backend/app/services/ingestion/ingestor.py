@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.services.ingestion import notice_blocklist
 from app.services.ingestion.chunker import chunk_document
 from app.services.ingestion.image_notices import (
     PLACEHOLDER_CONTENTS,
@@ -914,8 +915,13 @@ async def ingest_corpus(
     policies_manifest: Path | None = None,
     notices_manifest: Path | None = None,
     project_root: Path | None = None,
+    notice_source_urls: set[str] | None = None,
 ) -> IngestionStats:
-    """读取核验清单并完成幂等入库；调用方负责最终 commit。"""
+    """读取核验清单并完成幂等入库；调用方负责最终 commit。
+
+    ``notice_source_urls`` 非 None 时仅处理集合内的通知条目，供增量同步使用。
+    黑名单中的 URL 在任何模式下都不会入库，避免已删除通知复活。
+    """
 
     root = (project_root or PROJECT_ROOT).resolve()
     stats = IngestionStats()
@@ -941,7 +947,19 @@ async def ingest_corpus(
 
     if notices_manifest is not None:
         manifest_path = Path(notices_manifest).resolve()
+        allowed_urls = (
+            {url.strip() for url in notice_source_urls if url.strip()}
+            if notice_source_urls is not None
+            else None
+        )
+        blocked_urls = notice_blocklist.read_blocked_notice_urls()
         for item in read_manifest(manifest_path):
+            source_url = _text(item.get("source_url")) or ""
+            if allowed_urls is not None and source_url not in allowed_urls:
+                continue
+            if source_url and source_url in blocked_urls:
+                logger.info("跳过黑名单中的通知 URL：%s", source_url)
+                continue
             try:
                 async with session.begin_nested():
                     await _upsert_notice_item(session, item, manifest_path, root, stats)
