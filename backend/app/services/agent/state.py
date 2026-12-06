@@ -9,7 +9,8 @@ from app.services.ingestion.chunker import estimate_token_count
 from app.services.retrieval.types import Evidence, QuerySlots, VersionContext
 
 ClarificationSlot = Literal["grade", "student_type", "topic"]
-DEFAULT_TOKEN_BUDGET = 6000
+DEFAULT_TOKEN_BUDGET = 4500
+MAX_EVIDENCE_ITEMS = 16
 
 
 @dataclass(slots=True)
@@ -99,6 +100,8 @@ class AgentState:
         added = 0
         existing_keys = {_evidence_key(item) for item in self.evidence_pool}
         for item in evidence:
+            if len(self.evidence_pool) >= MAX_EVIDENCE_ITEMS:
+                break
             key = _evidence_key(item)
             if key in existing_keys:
                 continue

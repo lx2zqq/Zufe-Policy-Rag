@@ -67,9 +67,11 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"
     # 问答生成输出预算；条件/流程类长回答需要足够空间，避免中途截断。
-    deepseek_chat_max_tokens: int = Field(default=4096, ge=512, le=8192)
+    deepseek_chat_max_tokens: int = Field(default=6144, ge=512, le=8192)
     # 问答思考档位：none/low/medium/high；空字符串表示不传该参数。
-    deepseek_chat_reasoning_effort: str = "low"
+    # 最终问答基于结构化证据归纳，默认关闭思考，避免思考 Token 挤占正文预算；
+    # Planner 等需要推理的调用方仍可显式使用 low/medium/high。
+    deepseek_chat_reasoning_effort: str = "none"
     # 校历/图片转写需要更高输出预算；高密度表格图优先低思考模式稳定输出纯文本。
     deepseek_vision_max_tokens: int = Field(default=4096, ge=1024, le=16384)
     deepseek_vision_reasoning_effort: str = "low"

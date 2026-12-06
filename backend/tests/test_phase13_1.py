@@ -542,9 +542,9 @@ class StreamingTruncatingDeepSeek:
 
 
 def test_deepseek_chat_max_tokens_is_configurable() -> None:
-    assert settings.deepseek_chat_max_tokens == 4096
+    assert settings.deepseek_chat_max_tokens == 6144
     assert Settings(deepseek_chat_max_tokens=2048).deepseek_chat_max_tokens == 2048
-    assert Settings().deepseek_chat_reasoning_effort == "low"
+    assert Settings().deepseek_chat_reasoning_effort == "none"
 
 
 @pytest.mark.asyncio

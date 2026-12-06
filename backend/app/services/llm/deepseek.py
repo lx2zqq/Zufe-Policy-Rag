@@ -137,19 +137,42 @@ class DeepSeekClient(BaseHTTPClient):
             )
             payload.pop("reasoning_effort")
             data, latency_ms = await self.post_json("chat/completions", payload)
-        choices = data.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise LLMError("DeepSeek 返回结果缺少 choices", provider=self.provider)
+        none_retry_used = False
+        while True:
+            choices = data.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise LLMError("DeepSeek 返回结果缺少 choices", provider=self.provider)
 
-        choice = choices[0] if isinstance(choices[0], dict) else {}
-        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
-        content = message.get("content")
-        finish_reason = choice.get("finish_reason")
-        if not isinstance(content, str) or not content.strip():
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            message = (
+                choice.get("message") if isinstance(choice.get("message"), dict) else {}
+            )
+            content = message.get("content")
+            finish_reason = choice.get("finish_reason")
+            if isinstance(content, str) and content.strip():
+                break
+
             reasoning_content = message.get("reasoning_content")
             has_reasoning = isinstance(reasoning_content, str) and bool(
                 reasoning_content.strip()
             )
+            if (
+                not none_retry_used
+                and payload.get("reasoning_effort") != "none"
+                and (has_reasoning or finish_reason == "length")
+            ):
+                # 思考 Token 耗尽输出预算时正文为空，关闭思考后仅重试一次。
+                logger.warning(
+                    "DeepSeek 正文为空（finish_reason=%s，reasoning_content=%s），"
+                    "改用 reasoning_effort=none 重试",
+                    finish_reason or "unknown",
+                    "有" if has_reasoning else "无",
+                )
+                payload["reasoning_effort"] = "none"
+                none_retry_used = True
+                data, latency_ms = await self.post_json("chat/completions", payload)
+                continue
+
             usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
             raise LLMError(
                 "DeepSeek 返回了空回答"
@@ -272,9 +295,11 @@ class DeepSeekClient(BaseHTTPClient):
         last_error: Exception | None = None
         attempt = 0
         reasoning_retry_used = False
+        none_retry_used = False
 
         while attempt <= self.max_retries:
             emitted = False
+            reasoning_seen = False
             content_parts: list[str] = []
             usage: dict[str, Any] = {}
             finish_reason: str | None = None
@@ -344,10 +369,31 @@ class DeepSeekClient(BaseHTTPClient):
                             finish_reason = str(choice["finish_reason"])
                         delta = choice.get("delta")
                         content = delta.get("content") if isinstance(delta, dict) else None
+                        if isinstance(delta, dict):
+                            reasoning = delta.get("reasoning_content")
+                            if isinstance(reasoning, str) and reasoning:
+                                reasoning_seen = True
                         if isinstance(content, str) and content:
                             emitted = True
                             content_parts.append(content)
                             yield ChatStreamChunk(delta=content)
+
+                if (
+                    not content_parts
+                    and (reasoning_seen or finish_reason == "length")
+                    and payload.get("reasoning_effort") != "none"
+                    and not none_retry_used
+                ):
+                    # 思考 Token 耗尽输出预算时正文为空，关闭思考后仅重试一次。
+                    logger.warning(
+                        "DeepSeek 流式正文为空（finish_reason=%s，reasoning_content=%s），"
+                        "改用 reasoning_effort=none 重试",
+                        finish_reason or "unknown",
+                        "有" if reasoning_seen else "无",
+                    )
+                    payload["reasoning_effort"] = "none"
+                    none_retry_used = True
+                    continue
 
                 latency_ms = int((time.perf_counter() - started) * 1000)
                 completion_estimate = _estimate_text_tokens("".join(content_parts))

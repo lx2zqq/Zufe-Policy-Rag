@@ -49,6 +49,12 @@ POLICY_RERANK_MIN_SCORE = 0.1
 CROSS_RERANK_TOP_K = 8
 CROSS_DOC_EXTRA_LIMIT = 2
 CROSS_DOC_MIN_RERANK_SCORE = 0.3
+# 仅在文档足够小时整篇载入；大文档改为精排命中条款的邻接扩展。
+FULL_DOC_MAX_CHUNKS = 12
+FULL_DOC_MAX_TOKENS = 3000
+ANCHOR_NEIGHBOR_SEED_TOP_K = 8
+ANCHOR_MAX_CHUNKS = 16
+ANCHOR_TOKEN_BUDGET = 4000
 # 综述/条件/流程类问题需要完整条款，不能只靠零散高相关片段。
 COMPREHENSIVE_QUESTION_RE = re.compile(
     r"怎么样|怎么|如何|条件|要求|资格|流程|步骤|材料|申请|办理|评定|评审|"
@@ -189,8 +195,11 @@ class HybridRetriever:
         )
         trace["policy"] = policy_trace
         trace["rerank_fallback"] = bool(policy_trace.get("rerank_fallback"))
-        # 整篇补全时 top_k 会再次截断关键条款，因此仅在普通召回时应用。
-        if top_k is not None and policy_trace.get("anchor_completion") != "full_document":
+        # 整篇补全或邻接扩展时 top_k 会再次截断关键条款，仅在普通召回时应用。
+        if top_k is not None and policy_trace.get("anchor_completion") not in {
+            "full_document",
+            "ranked_with_neighbors",
+        }:
             candidates = candidates[:top_k]
         evidence = [
             candidate.to_evidence(index)
@@ -410,16 +419,26 @@ class HybridRetriever:
             comprehensive_question
         )
         if len(anchor_ids) == 1 and comprehensive:
+            anchor_document_id = next(iter(anchor_ids))
             full_document = await self._load_full_document_candidates(
-                next(iter(anchor_ids))
+                anchor_document_id
             )
             if full_document is not None:
                 deduplicated = full_document
                 trace["anchor_completion"] = "full_document"
             else:
-                # 单文档综述问题不做同文档 MMR 惩罚，保留重排顺序补全核心条款。
-                deduplicated = primary
-                trace["anchor_completion"] = "ranked_partial"
+                # 大文档不再整篇倾倒，改为扩展精排命中条款的相邻片段。
+                neighbors = await self._load_anchor_neighbor_candidates(
+                    anchor_document_id,
+                    primary[:ANCHOR_NEIGHBOR_SEED_TOP_K],
+                )
+                if neighbors:
+                    deduplicated = neighbors
+                    trace["anchor_completion"] = "ranked_with_neighbors"
+                else:
+                    # 邻接查询不可用时不做同文档 MMR 惩罚，保留重排顺序。
+                    deduplicated = primary
+                    trace["anchor_completion"] = "ranked_partial"
             # 同文档 MMR 会压制“第七条”这类前提条款，综述类问题直接跳过。
             trace["mmr_skipped"] = True
         else:
@@ -527,7 +546,7 @@ class HybridRetriever:
         self,
         document_id: int,
     ) -> list[RetrievalCandidate] | None:
-        """整份政策条款总量不超预算时，按 chunk_index 全量载入避免漏条。"""
+        """仅小文档按 chunk_index 全量载入；大文档返回 None 交给邻接扩展。"""
 
         document = await self.session.get(PolicyDocument, document_id)
         if document is None:
@@ -544,7 +563,7 @@ class HybridRetriever:
         total_tokens = sum(
             estimate_token_count(chunk.content or "") for chunk in chunks
         )
-        if total_tokens > POLICY_TOKEN_BUDGET:
+        if len(chunks) > FULL_DOC_MAX_CHUNKS or total_tokens > FULL_DOC_MAX_TOKENS:
             return None
         return [
             RetrievalCandidate(
@@ -563,6 +582,70 @@ class HybridRetriever:
             )
             for chunk in chunks
         ]
+
+    async def _load_anchor_neighbor_candidates(
+        self,
+        document_id: int,
+        seeds: list[RetrievalCandidate],
+    ) -> list[RetrievalCandidate] | None:
+        """对精排命中条款做同文档 ±1 邻接扩展，按 chunk_index 升序去重。"""
+
+        seed_chunk_ids = {
+            candidate.chunk_id
+            for candidate in seeds
+            if candidate.chunk_id is not None
+        }
+        if not seed_chunk_ids:
+            return None
+        document = await self.session.get(PolicyDocument, document_id)
+        if document is None:
+            return None
+        seed_indexes = set(
+            (
+                await self.session.scalars(
+                    select(PolicyChunk.chunk_index).where(
+                        PolicyChunk.document_id == document_id,
+                        PolicyChunk.id.in_(seed_chunk_ids),
+                    )
+                )
+            ).all()
+        )
+        if not seed_indexes:
+            return None
+        neighbor_indexes: set[int] = set()
+        for index in seed_indexes:
+            neighbor_indexes.update({index - 1, index, index + 1})
+        chunks = list(
+            await self.session.scalars(
+                select(PolicyChunk)
+                .where(
+                    PolicyChunk.document_id == document_id,
+                    PolicyChunk.chunk_index.in_(neighbor_indexes),
+                )
+                .order_by(PolicyChunk.chunk_index, PolicyChunk.id)
+                .limit(ANCHOR_MAX_CHUNKS)
+            )
+        )
+        if not chunks:
+            return None
+        candidates = [
+            RetrievalCandidate(
+                key=f"policy:{chunk.id}",
+                source_type="正式政策",
+                content=chunk.content,
+                doc_title=document.title,
+                doc_number=document.doc_number,
+                clause_number=chunk.clause_number,
+                section_title=chunk.section_title,
+                status=document.status,
+                source_url=document.source_url,
+                doc_id=document.id,
+                chunk_id=chunk.id,
+                source_portal=document.source_portal,
+            )
+            for chunk in chunks
+        ]
+        return trim_by_token_budget(candidates, budget=ANCHOR_TOKEN_BUDGET)
 
     def _fuse_policy(
         self,
