@@ -225,6 +225,37 @@ def test_long_cited_answer_with_local_missing_notice_is_not_abstention() -> None
     assert _looks_like_abstention("未检索到相关证据。") is True
 
 
+def test_bold_heading_refusal_with_numbered_evidence_is_abstention() -> None:
+    answer = (
+        "**核心结论**：现有编号证据中**没有**国家助学贷款申请截止日期、"
+        "受理窗口及逾期处理方式的相关规定，无法给出确切的截止时间[1]。"
+    )
+
+    assert _looks_like_abstention(answer) is True
+
+
+def test_identity_hint_then_heading_refusal_is_abstention() -> None:
+    answer = (
+        "该项政策主要适用于研究生培养与导师管理，以下内容供参考。\n\n"
+        "## 核心结论\n\n"
+        "现有编号证据中**没有**专门规定“研究生导师双选”流程的条款，"
+        "相关证据仅涉及导师职责划分与培养环节管理，"
+        "未涵盖双选报名、时间安排及结果公示等事项[1][2]。"
+    )
+
+    assert _looks_like_abstention(answer) is True
+
+
+def test_trailing_local_missing_notice_is_not_abstention() -> None:
+    answer = (
+        "根据《浙江财经大学本科学生奖学金评审办法》[1]，本科生申请奖学金"
+        "需满足学业成绩与综合测评条件，并按学院通知提交申请表、成绩单等材料。"
+        "\n\n**注意事项**：现有证据中未提及具体咨询电话，建议通过学生工作部官网查询。"
+    )
+
+    assert _looks_like_abstention(answer) is False
+
+
 class _ExplodingResolver:
     async def resolve(self, *_args: Any, **_kwargs: Any) -> VersionContext:
         raise AssertionError("A2 消融不应调用版本解析")

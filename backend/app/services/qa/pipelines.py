@@ -1363,24 +1363,36 @@ def format_process_context(process_context: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+_IDENTITY_HINT_RE = re.compile(r"^该项政策主要适用于[^。]*以下内容供参考。?")
+_HEADING_PREFIX_RE = re.compile(r"^(?:核心结论|结论)[:：]?")
+_ABSTENTION_LEAD_RE = re.compile(
+    r"^(?:"
+    r"根据现有证据.{0,20}(?:无法|不能|不足)|"
+    r"(?:无法|不能)(?:回答|提供|给出|确定|确认)|"
+    r"(?:根据)?现有(?:编号)?(?:政策)?证据(?:中)?"
+    r"(?:没有|并未|未(?:找到|检索到|提及|包含|规定|载明|明确))"
+    r")"
+)
+_ABSTENTION_LOCAL_RE = re.compile(
+    r"根据现有证据.{0,20}(无法|不能|不足)|"
+    r"^(无法|不能)(回答|提供|给出|确定|确认)|"
+    r"证据不足|未检索到|没有足够证据"
+)
+
+
 def _looks_like_abstention(answer: str) -> bool:
     """识别回答开头的明确拒答/证据不足，避免把局部说明误判为整体拒答。"""
 
     compact = re.sub(r"[#*>`\s]+", "", answer)
-    head = compact[:200]
+    # 剥离身份差异提示与开篇标题，让真正的结论句位于 lead 首位。
+    normalized = _IDENTITY_HINT_RE.sub("", compact, count=1)
+    normalized = _HEADING_PREFIX_RE.sub("", normalized, count=1)
+    lead = normalized[:160]
+    # 只认剥离前缀后的开篇结论，避免把末尾“注意事项”里的局部缺失误判为拒答。
+    if _ABSTENTION_LEAD_RE.match(lead):
+        return True
     if len(compact) >= 80 and CITATION_RE.search(answer):
         # 长回答已有有效引用时，只认开头的明确拒答；
         # “未检索到某窗口”“证据不足”等更可能是局部限制说明。
-        return bool(
-            re.search(
-                r"^(?:根据现有证据.{0,20}(?:无法|不能|不足)|"
-                r"(?:无法|不能)(?:回答|提供|给出|确定|确认))",
-                head,
-            )
-        )
-    pattern = re.compile(
-        r"根据现有证据.{0,20}(无法|不能|不足)|"
-        r"^(无法|不能)(回答|提供|给出|确定|确认)|"
-        r"证据不足|未检索到|没有足够证据"
-    )
-    return bool(pattern.search(head))
+        return False
+    return bool(_ABSTENTION_LOCAL_RE.search(compact[:200]))
