@@ -248,6 +248,7 @@ export interface NoticeUpdateRequest {
   title?: string
   notice_type?: NoticeType
   source_portal?: NoticeSourcePortal
+  source_url?: string
   publish_date?: string | null
   content?: string | null
   attachment_links?: NoticeAttachmentLink[]
@@ -516,6 +517,10 @@ export async function patchNotice(
 ): Promise<NoticeUpdateResponse> {
   const { data } = await http.patch<NoticeUpdateResponse>(`/admin/notices/${noticeId}`, payload)
   return data
+}
+
+export async function deleteNotice(noticeId: number): Promise<void> {
+  await http.delete(`/admin/notices/${noticeId}`)
 }
 
 export async function parseNoticeImage(noticeId: number): Promise<NoticeImageParseResponse> {

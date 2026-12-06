@@ -30,6 +30,7 @@ import {
   formatApplicableGrades,
   formatApplicableStudentTypes,
   formatDate,
+  safeExternalUrl,
   statusToneClass,
 } from '@/utils/display'
 
@@ -1034,10 +1035,21 @@ async function saveEdit(): Promise<void> {
             />
           </el-select>
         </div>
-        <label class="form-field is-wide">
-          <span>官方原文链接</span>
+        <div class="form-field is-wide">
+          <div class="form-field-head">
+            <span>官方原文链接</span>
+            <a
+              v-if="safeExternalUrl(editForm.source_url)"
+              class="source-link"
+              :href="safeExternalUrl(editForm.source_url) ?? undefined"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              打开原文 ↗
+            </a>
+          </div>
           <input v-model="editForm.source_url" type="url" />
-        </label>
+        </div>
         <label class="form-field">
           <span>发文日期</span>
           <input v-model="editForm.issue_date" type="date" />
@@ -1285,11 +1297,32 @@ async function saveEdit(): Promise<void> {
   grid-column: 1 / -1;
 }
 
-.form-field > span {
+.form-field > span,
+.form-field-head > span {
   color: var(--ink-faint);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.05em;
+}
+
+.form-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.source-link {
+  color: var(--indigo);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.source-link:hover {
+  color: var(--cinnabar);
+  text-decoration: underline;
 }
 
 .form-field input {

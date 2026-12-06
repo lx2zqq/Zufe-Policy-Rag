@@ -4,6 +4,7 @@ import { onActivated, onMounted, reactive, ref, watch } from 'vue'
 
 import {
   convertNoticeToPolicy,
+  deleteNotice,
   parseNoticeImage,
   patchNotice,
   rolloverNotices,
@@ -34,6 +35,7 @@ import {
   errorMessage,
   formatDate,
   formatDateTime,
+  safeExternalUrl,
   truncate,
 } from '@/utils/display'
 
@@ -81,6 +83,7 @@ const loading = ref(false)
 const loadError = ref('')
 const busyId = ref<number | null>(null)
 const parsingId = ref<number | null>(null)
+const deletingId = ref<number | null>(null)
 const filters = reactive<{
   type: NoticeType | ''
   source_portal: NoticeSourcePortal | ''
@@ -117,6 +120,7 @@ const editForm = reactive<{
   title: string
   notice_type: NoticeType
   source_portal: NoticeSourcePortal
+  source_url: string
   publish_date: string
   content: string
   attachment_text: string
@@ -126,6 +130,7 @@ const editForm = reactive<{
   title: '',
   notice_type: 'notice',
   source_portal: 'zufe',
+  source_url: '',
   publish_date: '',
   content: '',
   attachment_text: '',
@@ -253,6 +258,40 @@ async function toggleExpired(notice: NoticeListItem): Promise<void> {
   }
 }
 
+async function removeNotice(notice: NoticeListItem): Promise<void> {
+  if (deletingId.value !== null) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将永久删除通知「${notice.title}」及其切片，并自动拉黑来源网址，后续同步不再重新抓取。此操作不可撤销，确认删除？`,
+      '删除通知',
+      {
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  deletingId.value = notice.id
+  try {
+    await deleteNotice(notice.id)
+    ElMessage.success('通知已删除，来源网址已加入拉黑名单')
+    if (result.value.items.length === 1 && result.value.page > 1) {
+      result.value.page -= 1
+    }
+    emit('changed')
+    await loadNotices()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '通知删除失败'))
+  } finally {
+    deletingId.value = null
+  }
+}
+
 function isImageNotice(notice: NoticeListItem): boolean {
   if (notice.notice_type === 'calendar') {
     return true
@@ -370,6 +409,7 @@ function openEdit(notice: NoticeListItem): void {
   editForm.title = notice.title
   editForm.notice_type = notice.notice_type
   editForm.source_portal = notice.source_portal
+  editForm.source_url = notice.source_url
   editForm.publish_date = notice.publish_date ?? ''
   editForm.content = notice.content ?? ''
   editForm.attachment_text = notice.attachment_links.map(attachmentLine).join('\n')
@@ -406,6 +446,18 @@ function buildPatch(): NoticeUpdateRequest {
   if (editForm.source_portal !== target.source_portal) {
     patch.source_portal = editForm.source_portal
   }
+  const sourceUrl = editForm.source_url.trim()
+  if (sourceUrl !== target.source_url) {
+    if (!sourceUrl) {
+      editError.value = '来源网址不能为空'
+      return {}
+    }
+    if (!/^https?:\/\//i.test(sourceUrl)) {
+      editError.value = '来源网址需以 http:// 或 https:// 开头'
+      return {}
+    }
+    patch.source_url = sourceUrl
+  }
   if (editForm.publish_date !== (target.publish_date ?? '')) {
     patch.publish_date = editForm.publish_date || null
   }
@@ -433,13 +485,16 @@ async function saveEdit(): Promise<void> {
     editError.value = '通知标题不能为空'
     return
   }
+  editError.value = ''
   const patch = buildPatch()
+  if (editError.value) {
+    return
+  }
   if (!Object.keys(patch).length) {
     ElMessage.info('没有需要保存的字段变化')
     return
   }
   editSaving.value = true
-  editError.value = ''
   try {
     const response = await patchNotice(editTarget.value.id, patch)
     replaceNotice(response.notice)
@@ -649,6 +704,17 @@ function replaceNotice(notice: NoticeListItem): void {
           </p>
           <p class="notice-meta">
             快照 #{{ notice.id }} · 附件 {{ notice.attachment_links.length }} 个
+            <template v-if="safeExternalUrl(notice.source_url)">
+              ·
+              <a
+                class="source-link"
+                :href="safeExternalUrl(notice.source_url) ?? undefined"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                查看原文 ↗
+              </a>
+            </template>
           </p>
         </div>
 
@@ -672,6 +738,16 @@ function replaceNotice(notice: NoticeListItem): void {
             @click="toggleExpired(notice)"
           >
             {{ notice.is_expired ? '恢复未过期' : '标记过期' }}
+          </el-button>
+          <el-button
+            size="small"
+            type="danger"
+            plain
+            :loading="deletingId === notice.id"
+            :disabled="deletingId !== null && deletingId !== notice.id"
+            @click="removeNotice(notice)"
+          >
+            删除
           </el-button>
         </div>
       </article>
@@ -720,6 +796,21 @@ function replaceNotice(notice: NoticeListItem): void {
           <span>发布日期</span>
           <input v-model="editForm.publish_date" type="date" />
         </label>
+        <div class="form-field is-wide">
+          <div class="form-field-head">
+            <span>来源网址</span>
+            <a
+              v-if="safeExternalUrl(editForm.source_url)"
+              class="source-link"
+              :href="safeExternalUrl(editForm.source_url) ?? undefined"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              打开原文 ↗
+            </a>
+          </div>
+          <input v-model="editForm.source_url" type="url" />
+        </div>
         <div class="form-field is-wide">
           <span>正文</span>
           <el-input
@@ -1166,11 +1257,32 @@ function replaceNotice(notice: NoticeListItem): void {
   grid-column: 1 / -1;
 }
 
-.form-field > span {
+.form-field > span,
+.form-field-head > span {
   color: var(--ink-faint);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.05em;
+}
+
+.form-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.source-link {
+  color: var(--indigo);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.source-link:hover {
+  color: var(--cinnabar);
+  text-decoration: underline;
 }
 
 .form-field input,
