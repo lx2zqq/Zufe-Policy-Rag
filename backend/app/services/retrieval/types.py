@@ -121,6 +121,7 @@ class Evidence:
     doc_id: int | None = None
     chunk_id: int | None = None
     notice_id: int | None = None
+    notice_chunk_id: int | None = None
     source_portal: str | None = None
 
     def to_citation(self, excerpt_length: int = 240) -> dict[str, Any]:
@@ -216,5 +217,6 @@ class RetrievalCandidate:
             doc_id=self.doc_id,
             chunk_id=self.chunk_id,
             notice_id=self.notice_id,
+            notice_chunk_id=self.notice_chunk_id,
             source_portal=self.source_portal,
         )

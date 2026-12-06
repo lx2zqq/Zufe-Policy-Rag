@@ -11,7 +11,7 @@ from app.services.retrieval.types import RetrievalCandidate
 RRF_K = 60
 MMR_LAMBDA = 0.7
 POLICY_TOKEN_BUDGET = 6000
-NOTICE_TOKEN_BUDGET = 1200
+NOTICE_TOKEN_BUDGET = 2400
 
 
 def reciprocal_rank_fusion(

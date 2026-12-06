@@ -46,6 +46,10 @@ NOTICE_BM25_TOP_K = 20
 NOTICE_RERANK_MIN_SCORE = 0.1
 NOTICE_POLICY_QUERY_MIN_SCORE = 0.5
 POLICY_RERANK_MIN_SCORE = 0.1
+# 通知常按长文切片，末尾片段命中最容易丢掉开头的标题、背景与总时间窗口。
+NOTICE_FIRST_CHUNK_COMPLETION_LIMIT = 3
+CALENDAR_EXPAND_MAX_CHUNKS = 4
+PRIORITY_NOTICE_SOURCE_TYPES = frozenset({"校历", "时效通知"})
 CROSS_RERANK_TOP_K = 8
 CROSS_DOC_EXTRA_LIMIT = 2
 CROSS_DOC_MIN_RERANK_SCORE = 0.3
@@ -793,10 +797,166 @@ class HybridRetriever:
             for candidate in reranked
         ]
         deduplicated = select_mmr(reranked, relevance, lambda_=0.7)
-        trimmed = trim_by_token_budget(deduplicated, budget=NOTICE_TOKEN_BUDGET)
         trace["mmr_candidates"] = len(deduplicated)
+        completed, completion_trace = await self._complete_notice_chunk_context(
+            deduplicated
+        )
+        trace.update(completion_trace)
+        trimmed = trim_by_token_budget(completed, budget=NOTICE_TOKEN_BUDGET)
         trace["final_candidates"] = len(trimmed)
         return trimmed, trace
+
+    async def _complete_notice_chunk_context(
+        self,
+        candidates: list[RetrievalCandidate],
+    ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
+        """补齐命中通知的首段切片，并整片带出小型校历。
+
+        选课/考试总时间窗口通常只写在通知首段，校历第一学期安排也只落在
+        chunk_index=0；如果只召回末尾“咨询电话”或第二学期切片，回答就会
+        缺少年份与日期口径。
+        """
+
+        trace: dict[str, Any] = {
+            "notice_first_chunk_added": 0,
+            "notice_first_chunk_notice_ids": [],
+            "calendar_expanded_notice_ids": [],
+        }
+        if not candidates:
+            return candidates, trace
+
+        source_type_by_notice: dict[int, str] = {}
+        ordered_notice_ids: list[int] = []
+        for candidate in candidates:
+            notice_id = candidate.notice_id
+            if notice_id is None or notice_id in source_type_by_notice:
+                continue
+            source_type_by_notice[notice_id] = candidate.source_type
+            ordered_notice_ids.append(notice_id)
+        if not ordered_notice_ids:
+            return candidates, trace
+
+        # 校历与时效通知优先补全，其余类型在预算有余时再补。
+        priority_notice_ids = [
+            notice_id
+            for notice_id in ordered_notice_ids
+            if source_type_by_notice[notice_id] in PRIORITY_NOTICE_SOURCE_TYPES
+        ]
+        selected_notice_ids = (
+            priority_notice_ids
+            + [
+                notice_id
+                for notice_id in ordered_notice_ids
+                if notice_id not in priority_notice_ids
+            ]
+        )[:NOTICE_FIRST_CHUNK_COMPLETION_LIMIT]
+
+        try:
+            chunks = list(
+                await self.session.scalars(
+                    select(NoticeChunk)
+                    .where(NoticeChunk.notice_id.in_(selected_notice_ids))
+                    .order_by(
+                        NoticeChunk.notice_id,
+                        NoticeChunk.chunk_index,
+                        NoticeChunk.id,
+                    )
+                )
+            )
+        except Exception as exc:
+            logger.warning("通知首段切片补查失败，保留原召回顺序：%s", exc)
+            trace["notice_first_chunk_error"] = str(exc)
+            return candidates, trace
+
+        chunks_by_notice: dict[int, list[NoticeChunk]] = {}
+        for chunk in chunks:
+            chunks_by_notice.setdefault(chunk.notice_id, []).append(chunk)
+
+        candidates_by_notice: dict[int, list[RetrievalCandidate]] = {}
+        existing_chunk_ids: set[int] = set()
+        for candidate in candidates:
+            if candidate.notice_id is None:
+                continue
+            candidates_by_notice.setdefault(candidate.notice_id, []).append(candidate)
+            if candidate.notice_chunk_id is not None:
+                existing_chunk_ids.add(candidate.notice_chunk_id)
+
+        replacement_blocks: dict[int, list[RetrievalCandidate]] = {}
+        for notice_id in selected_notice_ids:
+            notice_chunks = chunks_by_notice.get(notice_id) or []
+            existing = candidates_by_notice.get(notice_id) or []
+            if not notice_chunks or not existing:
+                continue
+            existing_by_chunk_id = {
+                candidate.notice_chunk_id: candidate
+                for candidate in existing
+                if candidate.notice_chunk_id is not None
+            }
+            template = existing[0]
+            calendar_expand = (
+                source_type_by_notice[notice_id] == "校历"
+                and len(notice_chunks) <= CALENDAR_EXPAND_MAX_CHUNKS
+            )
+            if calendar_expand:
+                # 小型校历整片按 chunk_index 输出，避免只保留第二学期。
+                block: list[RetrievalCandidate] = []
+                for chunk in notice_chunks:
+                    known = existing_by_chunk_id.get(chunk.id)
+                    if known is not None:
+                        block.append(known)
+                    else:
+                        block.append(_candidate_from_notice_chunk_row(chunk, template))
+                        trace["notice_first_chunk_added"] += 1
+                # 保留库内已找不到的陈旧候选，避免静默丢证据。
+                block.extend(
+                    candidate
+                    for candidate in existing
+                    if candidate.notice_chunk_id
+                    not in {chunk.id for chunk in notice_chunks}
+                )
+                replacement_blocks[notice_id] = block
+                trace["calendar_expanded_notice_ids"].append(notice_id)
+                continue
+
+            first_chunk = next(
+                (chunk for chunk in notice_chunks if chunk.chunk_index == 0),
+                None,
+            )
+            if first_chunk is None or first_chunk.id in existing_chunk_ids:
+                continue
+            replacement_blocks[notice_id] = [
+                _candidate_from_notice_chunk_row(first_chunk, template),
+                *existing,
+            ]
+            trace["notice_first_chunk_notice_ids"].append(notice_id)
+            trace["notice_first_chunk_added"] += 1
+
+        if not replacement_blocks:
+            return candidates, trace
+
+        # 在通知首次出现的位置整体替换为该通知的有序切片块。
+        merged: list[RetrievalCandidate] = []
+        emitted_notice_ids: set[int] = set()
+        for candidate in candidates:
+            notice_id = candidate.notice_id
+            if notice_id in replacement_blocks:
+                if notice_id in emitted_notice_ids:
+                    continue
+                merged.extend(replacement_blocks[notice_id])
+                emitted_notice_ids.add(notice_id)
+            else:
+                merged.append(candidate)
+
+        deduplicated: list[RetrievalCandidate] = []
+        seen_chunk_ids: set[int] = set()
+        for candidate in merged:
+            chunk_id = candidate.notice_chunk_id
+            if chunk_id is not None:
+                if chunk_id in seen_chunk_ids:
+                    continue
+                seen_chunk_ids.add(chunk_id)
+            deduplicated.append(candidate)
+        return deduplicated, trace
 
     async def _hydrate_missing_embeddings(
         self,
@@ -1144,6 +1304,29 @@ def _candidate_from_notice_chunk(
         notice_chunk_id=chunk.id,
         source_portal=notice.source_portal,
         embedding=_as_float_list(chunk.embedding),
+    )
+
+
+def _candidate_from_notice_chunk_row(
+    chunk: NoticeChunk,
+    template: RetrievalCandidate,
+) -> RetrievalCandidate:
+    """用同一通知已召回候选的元数据，构造补全的首段/校历切片。"""
+
+    return RetrievalCandidate(
+        key=f"notice_chunk:{chunk.id}",
+        source_type=template.source_type,
+        content=(chunk.content or template.doc_title).strip(),
+        doc_title=template.doc_title,
+        section_title=chunk.section_title,
+        status=template.status,
+        source_url=template.source_url,
+        fetched_at=template.fetched_at,
+        publish_date=template.publish_date,
+        is_expired=template.is_expired,
+        notice_id=chunk.notice_id,
+        notice_chunk_id=chunk.id,
+        source_portal=template.source_portal,
     )
 
 

@@ -181,6 +181,8 @@ class AgentState:
 def _evidence_key(evidence: Evidence) -> tuple[Any, ...]:
     if evidence.chunk_id is not None:
         return ("policy", evidence.chunk_id)
+    if evidence.notice_chunk_id is not None:
+        return ("notice_chunk", evidence.notice_chunk_id)
     if evidence.notice_id is not None:
         return ("notice", evidence.notice_id)
     return (

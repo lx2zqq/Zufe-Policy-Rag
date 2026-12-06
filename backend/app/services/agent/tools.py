@@ -409,7 +409,7 @@ async def _search_notices_and_calendar(
         notice_type=args.notice_type,
         top_k=args.top_k,
     )
-    evidence = bundle.notice_evidence[: args.top_k]
+    evidence = _deduplicate_notice_evidence(bundle.notice_evidence)[: args.top_k]
 
     notice_ids = [item.notice_id for item in evidence if item.notice_id is not None]
     attachments: dict[int, list[Any]] = {}
@@ -673,6 +673,20 @@ def _diff_evidence(
             if len(evidence) >= 8:
                 return evidence
     return evidence
+
+
+def _deduplicate_notice_evidence(evidence: list[Evidence]) -> list[Evidence]:
+    """按切片 ID 保序去重，避免同一通知切片在工具结果中出现两次。"""
+
+    seen: set[tuple[int | None, int | None]] = set()
+    deduplicated: list[Evidence] = []
+    for item in evidence:
+        key = (item.notice_chunk_id, item.notice_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduplicated.append(item)
+    return deduplicated
 
 
 def _evidence_summary(evidence: Evidence) -> dict[str, Any]:
