@@ -432,6 +432,17 @@ def _extract_publish_date(html: bytes) -> str | None:
     return None
 
 
+def _resolve_publish_date(candidate: NoticeCandidate, html: bytes) -> str | None:
+    """详情页日期可能落后于重新发布后的列表日期，取两者中较晚者。"""
+
+    detail_date = _extract_publish_date(html)
+    detail_parsed = _iso_date(detail_date)
+    listing_parsed = _iso_date(candidate.listing_date)
+    if listing_parsed is not None and (detail_parsed is None or listing_parsed > detail_parsed):
+        return candidate.listing_date
+    return detail_date or candidate.listing_date
+
+
 def _looks_like_column_page(html: bytes) -> bool:
     """HTML 无正文容器且链接文字占比过高时，判定为栏目索引页。"""
 
@@ -606,7 +617,7 @@ def _build_notice_item(
     logger: logging.Logger | None = None,
 ) -> dict[str, Any]:
     content = parsed.text if parsed.ok else None
-    publish_date = _extract_publish_date(result.content) or candidate.listing_date
+    publish_date = _resolve_publish_date(candidate, result.content)
     attachment_links = _extract_attachment_urls(
         result.content,
         result.final_url,
@@ -640,6 +651,7 @@ def _build_notice_item(
         "category": candidate.category,
         "source_url": candidate.url,
         "publish_date": publish_date,
+        "listing_date": candidate.listing_date,
         "fetched_at": result.fetched_at.isoformat(timespec="seconds"),
         "content": content,
         "attachment_links": attachment_links,
@@ -685,6 +697,24 @@ def _notice_needs_refetch(existing: dict[str, Any]) -> bool:
         return True
     links = existing.get("attachment_links")
     return not image_attachment_urls(links if isinstance(links, list) else [])
+
+
+def _should_refetch_incremental(existing: dict[str, Any], candidate: NoticeCandidate) -> bool:
+    """增量模式下判断已入库通知是否因列表日期或标题变化而需要重抓。"""
+
+    if _notice_needs_refetch(existing):
+        return True
+
+    listing_date = _iso_date(candidate.listing_date)
+    if listing_date is not None:
+        previous = _iso_date(
+            str(existing.get("listing_date") or existing.get("publish_date") or "")
+        )
+        if previous is None or listing_date > previous:
+            return True
+
+    candidate_title = candidate.title.strip()
+    return bool(candidate_title) and candidate_title != str(existing.get("title") or "").strip()
 
 
 def _already_downloaded(existing: dict[str, Any] | None) -> bool:
@@ -865,7 +895,7 @@ def _published_before_cutoff(
 ) -> bool:
     if candidate.notice_type != "notice" or cutoff_date is None:
         return False
-    published = _extract_publish_date(result.content) or candidate.listing_date
+    published = _resolve_publish_date(candidate, result.content)
     published_date = _iso_date(published)
     return published_date is not None and published_date < cutoff_date
 
@@ -992,10 +1022,24 @@ def run(
                 )
                 continue
             existing = store.get(candidate.url)
+            incremental_refetch = False
             if incremental and existing is not None:
-                logger.info("[%s/%s] 增量跳过已入库：%s", index, len(selected), candidate.title)
-                continue
-            if _already_downloaded(existing):
+                if not _should_refetch_incremental(existing, candidate):
+                    logger.info(
+                        "[%s/%s] 增量跳过已入库：%s",
+                        index,
+                        len(selected),
+                        candidate.title,
+                    )
+                    continue
+                incremental_refetch = True
+                logger.info(
+                    "[%s/%s] 增量检测到更新，重新采集：%s",
+                    index,
+                    len(selected),
+                    candidate.title,
+                )
+            if not incremental_refetch and _already_downloaded(existing):
                 logger.info("[%s/%s] 断点跳过：%s", index, len(selected), candidate.title)
                 continue
 

@@ -75,6 +75,7 @@ const uploadError = ref('')
 const uploadResult = ref<PolicyUploadResponse | null>(null)
 const deletingId = ref<number | null>(null)
 const rechunkingId = ref<number | null>(null)
+const rechunkingAll = ref(false)
 
 const convertVisible = ref(false)
 const convertSaving = ref(false)
@@ -460,7 +461,7 @@ async function submitConvert(): Promise<void> {
 }
 
 async function rechunkPolicyRow(policy: PolicyListItem): Promise<void> {
-  if (rechunkingId.value !== null) {
+  if (rechunkingId.value !== null || rechunkingAll.value) {
     return
   }
   try {
@@ -491,6 +492,41 @@ async function rechunkPolicyRow(policy: PolicyListItem): Promise<void> {
     ElMessage.error(errorMessage(error, '政策重新切分失败'))
   } finally {
     rechunkingId.value = null
+  }
+}
+
+async function rechunkAllPolicies(): Promise<void> {
+  if (rechunkingAll.value || rechunkingId.value !== null) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      '将按最新切分规则对全部含正文的政策重新切分条款、重算向量并刷新检索索引（耗时约数十秒），确认继续？',
+      '全量重切条款',
+      {
+        confirmButtonText: '开始重切',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  rechunkingAll.value = true
+  try {
+    const response = await rechunkPolicy({})
+    ElMessage.success(
+      `${response.message} · 生成 ${response.chunk_count} 条切片，向量化 ${response.embedded_chunks} 条`,
+    )
+    if (response.warnings.length) {
+      ElMessage.warning(response.warnings.join('；'))
+    }
+    emit('changed')
+    await loadPolicies()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '政策全量重切失败'))
+  } finally {
+    rechunkingAll.value = false
   }
 }
 
@@ -849,7 +885,17 @@ async function saveEdit(): Promise<void> {
     <section class="policy-admin surface">
       <div class="panel-heading">
         <h2>政策元数据管理</h2>
-        <span class="panel-kicker">共 {{ listResult.total }} 份</span>
+        <div class="panel-actions">
+          <span class="panel-kicker">共 {{ listResult.total }} 份</span>
+          <el-button
+            size="small"
+            :loading="rechunkingAll"
+            :disabled="rechunkingId !== null"
+            @click="rechunkAllPolicies"
+          >
+            全量重切条款
+          </el-button>
+        </div>
       </div>
 
       <div class="list-toolbar">
@@ -951,7 +997,7 @@ async function saveEdit(): Promise<void> {
             <el-button
               size="small"
               :loading="rechunkingId === policy.id"
-              :disabled="rechunkingId !== null && rechunkingId !== policy.id"
+              :disabled="rechunkingAll || (rechunkingId !== null && rechunkingId !== policy.id)"
               @click="rechunkPolicyRow(policy)"
             >
               重新切分
@@ -1204,6 +1250,13 @@ async function saveEdit(): Promise<void> {
   font-size: 20px;
   font-weight: 600;
   line-height: 1.4;
+}
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
 }
 
 .panel-body {
