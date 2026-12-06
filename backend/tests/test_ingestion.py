@@ -25,7 +25,12 @@ from app.services.ingestion.metadata_extractor import (
     extract_student_types,
     normalize_doc_number,
 )
-from app.services.ingestion.parser import parse_document, parse_file
+from app.services.ingestion.parser import (
+    parse_document,
+    parse_file,
+    reflow_plain_text,
+    strip_web_boilerplate,
+)
 from app.services.ingestion.process_defaults import (
     CHECKLIST_KEYS,
     MISSING_VALUE,
@@ -96,6 +101,108 @@ def test_html_cleaning_magic_validation_and_error_page() -> None:
     error_page = parse_file(FIXTURES / "error_404.html")
     assert not error_page.ok
     assert "错误页" in (error_page.parse_error or "")
+
+
+def test_web_boilerplate_stripped_before_reflow_and_chunking() -> None:
+    raw = (
+        "学生工作部\n"
+        "●新闻速推\n"
+        "●通知公告\n"
+        "●学工风采\n"
+        "●资助育人\n"
+        "●值班安排\n"
+        "您现在的位置：首页>>\n"
+        ">>学校规章详细\n"
+        "【园区管理】浙江财经大学“特色寝室”评选条例\n"
+        "为营造整洁文明的学生社区环境，结合学校实际，制定本条例。\n"
+        "一、基本条件\n"
+        "参评寝室须同时满足以下基本条件：\n"
+        "1. 寝室成员遵守校纪校规，无违纪处分记录。\n"
+        "2. 寝室卫生整洁，无违规使用大功率电器记录。\n"
+    )
+
+    cleaned = reflow_plain_text(raw)
+
+    for noise in ("●新闻速推", "您现在的位置", ">>学校规章详细", "学生工作部"):
+        assert noise not in cleaned
+    assert "【园区管理】浙江财经大学“特色寝室”评选条例" in cleaned
+    assert "为营造整洁文明的学生社区环境" in cleaned
+    assert "一、基本条件" in cleaned
+    assert "寝室成员遵守校纪校规" in cleaned
+
+    chunks = chunk_document(cleaned)
+    combined = "\n".join(chunk.content for chunk in chunks)
+    for noise in ("●新闻速推", "您现在的位置", ">>学校规章详细", "学生工作部"):
+        assert noise not in combined
+    assert "【园区管理】浙江财经大学“特色寝室”评选条例" in combined
+    assert "为营造整洁文明的学生社区环境" in combined
+    assert "寝室成员遵守校纪校规" in combined
+    assert any(chunk.clause_number == "一" for chunk in chunks)
+
+
+def test_web_boilerplate_keeps_normal_policy_opening() -> None:
+    text = (
+        "浙江财经大学“特色寝室”评选条例\n"
+        "为营造整洁文明的学生社区环境，结合学校实际，制定本条例。\n"
+        "一、基本条件\n"
+        "参评寝室须同时满足以下基本条件：\n"
+        "1. 寝室成员遵守校纪校规，无违纪处分记录。\n"
+    )
+
+    cleaned = reflow_plain_text(text)
+
+    assert cleaned.startswith("浙江财经大学“特色寝室”评选条例")
+    assert "为营造整洁文明的学生社区环境" in cleaned
+    assert "一、基本条件" in cleaned
+    assert "寝室成员遵守校纪校规" in cleaned
+
+
+def test_web_boilerplate_bullet_menu_fallback_and_empty_guard() -> None:
+    raw = (
+        "学生工作部\n"
+        "●新闻速推\n"
+        "●通知公告\n"
+        "●值班安排\n"
+        "浙江财经大学“特色寝室”评选条例\n"
+        "一、基本条件\n"
+    )
+
+    cleaned = strip_web_boilerplate(raw)
+
+    assert cleaned.startswith("浙江财经大学“特色寝室”评选条例")
+    assert "学生工作部" not in cleaned
+    assert "●新闻速推" not in cleaned
+
+    only_menu = "学生工作部\n●新闻速推\n●通知公告\n●值班安排\n"
+    # 剥离后正文为空时必须回退原文，避免误清空极短文档。
+    assert strip_web_boilerplate(only_menu) == only_menu
+
+
+def test_html_parse_strips_breadcrumb_and_top_navigation() -> None:
+    html = """
+    <html><head><title>【园区管理】浙江财经大学“特色寝室”评选条例</title></head>
+    <body>
+      <div id="content">
+        <div class="wrapper">学生工作部<br>●新闻速推<br>●通知公告<br>●值班安排</div>
+        <p>您现在的位置：首页&gt;&gt;</p>
+        <p>&gt;&gt;学校规章详细</p>
+        <p>【园区管理】浙江财经大学“特色寝室”评选条例</p>
+        <p>为营造整洁文明的学生社区环境，结合学校实际，制定本条例。</p>
+        <p>一、基本条件</p>
+        <p>参评寝室须同时满足以下基本条件：</p>
+        <p>1. 寝室成员遵守校纪校规，无违纪处分记录。</p>
+      </div>
+    </body></html>
+    """
+
+    parsed = parse_document(html.encode("utf-8"), filename="policy.html")
+
+    assert parsed.ok
+    for noise in ("●新闻速推", "您现在的位置", ">>学校规章详细", "学生工作部"):
+        assert noise not in parsed.text
+    assert "【园区管理】浙江财经大学“特色寝室”评选条例" in parsed.text
+    assert "一、基本条件" in parsed.text
+    assert "寝室成员遵守校纪校规" in parsed.text
 
 
 def test_metadata_extraction_uses_body_not_webpage_date() -> None:

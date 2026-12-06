@@ -99,6 +99,16 @@ JS_SHELL_MARKERS = (
     "window.location.href",
     "id=\"app\"",
 )
+WEB_BOILERPLATE_SCAN_LINES = 40
+BREADCRUMB_START_RE = re.compile(
+    r"^\s*(?:您现在的位置|当前位置|您的位置)\s*[：:]"
+    r"|^\s*首页\s*(?:>>|»|>)"
+)
+BREADCRUMB_CONTINUATION_RE = re.compile(r"^\s*(?:>>|»|>)")
+BREADCRUMB_CONTINUATION_MAX_CHARS = 40
+BULLET_MENU_RE = re.compile(r"^\s*[●•]\s*(.*)$")
+BULLET_MENU_MAX_CHARS = 12
+BULLET_MENU_MIN_LINES = 3
 
 
 class DocumentParseError(ValueError):
@@ -126,6 +136,60 @@ def normalize_text(text: str) -> str:
     while cleaned_lines and cleaned_lines[-1] == "":
         cleaned_lines.pop()
     return MULTI_BLANK_RE.sub("\n\n", "\n".join(cleaned_lines)).strip()
+
+
+def _is_short_bullet_menu_line(line: str) -> bool:
+    match = BULLET_MENU_RE.match(line.strip())
+    if match is None:
+        return False
+    item = SPACE_RE.sub(" ", match.group(1)).strip()
+    return bool(item) and len(item) <= BULLET_MENU_MAX_CHARS
+
+
+def strip_web_boilerplate(text: str) -> str:
+    """剥离页面顶部导航与面包屑，仅在文档开头扫描以避免误伤正文。"""
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    non_empty = [index for index, line in enumerate(lines) if line.strip()]
+    scan = non_empty[:WEB_BOILERPLATE_SCAN_LINES]
+    if not scan:
+        return text
+
+    breadcrumb_pos = next(
+        (
+            pos
+            for pos, index in enumerate(scan)
+            if BREADCRUMB_START_RE.match(lines[index].strip())
+        ),
+        None,
+    )
+    if breadcrumb_pos is not None:
+        last_pos = breadcrumb_pos
+        for pos in range(breadcrumb_pos + 1, len(scan)):
+            candidate = lines[scan[pos]].strip()
+            if (
+                BREADCRUMB_CONTINUATION_RE.match(candidate)
+                and len(candidate) <= BREADCRUMB_CONTINUATION_MAX_CHARS
+            ):
+                last_pos = pos
+                continue
+            break
+        cleaned = "\n".join(lines[scan[last_pos] + 1 :]).strip()
+        return cleaned or text
+
+    # 无面包屑时，仅处理文档最开头的连续短菜单项及其上方的单行站点名。
+    for start_pos in (0, 1):
+        if start_pos >= len(scan):
+            continue
+        run_end = start_pos
+        while run_end < len(scan) and _is_short_bullet_menu_line(lines[scan[run_end]]):
+            run_end += 1
+        if run_end - start_pos >= BULLET_MENU_MIN_LINES:
+            cleaned = "\n".join(lines[scan[run_end - 1] + 1 :]).strip()
+            return cleaned or text
+
+    return text
 
 
 def sha256_text(text: str) -> str:
@@ -379,7 +443,7 @@ def _html_to_text(data: bytes) -> tuple[str, str | None]:
         for line in raw_text.splitlines()
         if not META_LINE_RE.match(line.strip()) and not SITE_LINE_RE.match(line.strip())
     ]
-    text = normalize_text("\n".join(kept_lines))
+    text = strip_web_boilerplate(normalize_text("\n".join(kept_lines)))
     if len(text) < 5:
         raise DocumentParseError("HTML 正文清洗后为空")
     return text, title
@@ -467,7 +531,8 @@ def reflow_plain_text(text: str) -> str:
     """供存量文本清洗复用的段落重排入口。"""
 
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    return reflow_pdf_lines(normalized.split("\n"))
+    stripped = strip_web_boilerplate(normalized)
+    return reflow_pdf_lines(stripped.split("\n"))
 
 
 def _clean_pdf_page_lines(page_texts: Iterable[str]) -> list[list[str]]:
