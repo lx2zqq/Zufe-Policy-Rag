@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "zufe-policy-rag-backend"
 version = "0.8.0"
-description = "浙江财经大学学生政策问答系统后端（Phase 8.6）"
+description = "浙江财经大学学生政策问答系统后端"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<1.0",

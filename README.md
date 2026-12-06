@@ -1,52 +1,47 @@
 # 浙江财经大学学生政策问答系统
 
-面向高校学生政策场景的版本感知 RAG 问答系统。系统将正式政策、时效通知、办事指南与校历统一入库，通过混合检索、版本解析与多步 Agent，输出可逐条追溯原文的答案，并在证据不足时明确拒答。仅用于政策查询与辅助理解，不替代学校有关部门的正式解释。
+面向高校学生政策场景的版本感知 RAG 问答系统。系统将正式政策、时效通知、办事指南与校历统一入库，通过版本与身份过滤、混合检索、多步 Agent 与条款级引用核验，输出可逐条追溯原文的答案，并在证据不足时明确拒答。仅用于政策查询与辅助理解，不替代学校有关部门的正式解释。
 
-![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
-![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
-![PostgreSQL + pgvector](https://img.shields.io/badge/PostgreSQL-16_%2B_pgvector-4169E1?logo=postgresql&logoColor=white)
-![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+> **免登录体验**：启动后未登录访问根路径将进入 `/welcome` 游客体验页，可直接体验问答能力（游客会话不落库）；登录后可保存完整会话与 Agent 轨迹。
 
 ## 核心特性
 
-围绕“政策是否仍然有效、依据出自哪一条、没有依据时怎么办”三个问题设计：
+围绕“**政策是否仍然有效、依据出自哪一条、没有依据时怎么办**”三个核心问题设计：
 
-- **版本感知检索**：解析适用年级、学生类别与版本意图，对现行、废止、待核验文档做隔离过滤；修订链进入检索上下文，旧版误用可被识别并解释。
-- **混合检索与重排**：条款级切分后由 BM25 与 pgvector 双路召回，经 RRF 融合、BGE Reranker 精排与 MMR 去冗；查询向量不可用时自动退回 BM25。
-- **4 步规划执行 Agent**：自研 Planner–Executor，Planner 输出严格 JSON 并由 Pydantic 校验；6 个正交工具、最多 4 步，连续非法输出或满步无有效证据时自动回退 G2，全程 SSE 流式输出。
-- **条款级引用核验与拒答**：回答中的 `[n]` 可定位到具体政策条款；后置校验拦截越界编号、缺失引用与过期信息，无有效证据时直接拒答，不生成无依据文本。
-- **通知/校历时效隔离与办事清单**：通知、指南与校历使用独立快照通道，按发布日期、抓取时间与过期状态过滤；10 项办事流程结构化抽取，缺失字段统一标注“未在公开材料中找到”。
-- **完整管理后台**：知识库九项健康指标、文档上传/解析/入库、版本关系登记、BM25 热重建、通知刷新与增量同步、教务会话过期提醒、反馈核验；学生端覆盖问答、版本对比、办事流程与时效通知。
+- **版本与身份感知检索**：解析适用年级（支持 `YYYY-` / `YYYY+` 与区间重叠判定）、学生类别层级（如“研究生”自动覆盖硕士/博士研究生，并与继续教育隔离）及版本意图；对现行、废止、待核验文档做 Pre-filtering 隔离，修订链进入检索上下文，旧版误用可被识别并解释。
+- **多形态文档解析与条款级切分**：支持 HTML、DOCX、PDF（`pdfplumber` 表格提取 + `pypdf` 文本回流）及图片型通知/校历的视觉转写；自动清洗正文顶部导航与面包屑，按“章–节–条”与编号层级精准切分并处理长条款拆片边界，支持管理端一键全量重切。
+- **混合检索、大文档扩展与重排**：条款级切分后由 BM25 与 pgvector 双路召回，经 RRF 融合、BGE Reranker 精排、MMR 去冗与大文档邻接扩展（保留后半段高分种子条款）；通知侧采用多切片索引（`NoticeChunk`），支持证据去重并补齐首段与校历召回；查询向量不可用时自动退回 BM25。
+- **4 步规划执行 Agent 与思考分流**：自研 Planner–Executor，Planner 具备政策目录感知能力并输出经 Pydantic 严格校验的 JSON；提供 6 个正交工具、最多 4 步执行，连续非法输出或满步无有效证据时自动回退 G2。推理与生成按需分流：最终问答默认关闭思考模式（`reasoning_effort="none"`，`max_tokens=6144`）并收紧证据上下文，避免思考 Token 挤占正文预算导致截断，全程 SSE 流式输出。
+- **条款级引用核验与拒答**：全角/半角引用归一化并重排为连续编号，回答中的 `[n]` 可直接定位到具体政策条款或来源原文；后置校验拦截越界编号、缺失引用与过期信息，无有效证据时直接拒答。
+- **四渠道真增量同步与完整管理后台**：统一 `open` / `zufe` / `xsgl` / `jwc` 四个来源渠道，支持通知认证水位线回溯、内容更新重抓、单条删除拉黑防复抓与政策/通知双向转换；后台覆盖知识库九项健康指标、文档上传/解析/全量重切、版本关系登记、BM25 热重建、同步变更明细、教务会话过期提醒、反馈核验与用户管理；学生端覆盖问答、版本对比、10 项结构化办事流程与时效通知。
 
 ## 系统架构
 
 ```mermaid
 flowchart TB
-    subgraph ingest["① 离线采集与入库"]
+    subgraph ingest["① 离线采集与多形态入库"]
         direction LR
-        SRC["公开来源白名单<br/>政策 / 通知 / 指南 / 校历"] --> CRAWL["采集与人工核验清单"]
-        CRAWL --> PARSE["解析 · 章-节-条切分 · 版本关系"]
+        SRC["四渠道公开来源<br/>政策 / 通知 / 指南 / 校历"] --> CRAWL["真增量同步 · 水位线 · 删除拉黑"]
+        CRAWL --> PARSE["清洗 · PDF 表格 / 图片 OCR<br/>章-节-条切分 · 版本关系"]
         PARSE --> EMB["智谱 Embedding · 1024 维"]
         EMB --> DB[("PostgreSQL 16 + pgvector")]
     end
 
-    subgraph retrieve["② 混合检索与版本解析"]
+    subgraph retrieve["② 版本感知混合检索"]
         direction LR
-        SLOT["提问 + 年级 / 学生类别"] --> VERSION["版本意图解析<br/>Pre-filtering"]
+        SLOT["提问 + 年级 / 学生类别"] --> VERSION["版本与身份解析<br/>Pre-filtering"]
         VERSION --> HYBRID["BM25 + pgvector<br/>RRF 融合"]
-        HYBRID --> RERANK["BGE Reranker + MMR"]
+        HYBRID --> RERANK["BGE Reranker + MMR<br/>大文档邻接扩展"]
     end
 
     subgraph generate["③ Agent 生成与引用核验"]
         direction LR
-        AGENT["G3 Planner–Executor<br/>6 工具 · 4 步上限"] --> LLM["DeepSeek 生成<br/>SSE 逐字输出"]
-        LLM --> VERIFY["条款级引用核验<br/>拒答 / 降级"]
+        AGENT["G3 Planner–Executor<br/>目录感知 · 6 工具 · 4 步上限"] --> LLM["DeepSeek 生成<br/>SSE 逐字输出"]
+        LLM --> VERIFY["条款级引用核验<br/>连续编号 / 拒答 / 降级"]
     end
 
     subgraph client["④ 前端工作台"]
-        UI["智能问答 / 版本对比 / 办事流程<br/>时效通知 / 管理后台"]
+        UI["游客体验 / 智能问答 / 版本对比<br/>办事流程 / 时效通知 / 管理后台"]
     end
 
     DB -.-> HYBRID
@@ -58,28 +53,29 @@ flowchart TB
 
 上图对应四条主链路：
 
-- **离线入库**：白名单采集生成核验清单，人工确认文号、效力与适用年级后幂等入库；通知与政策分表存储，向量统一为 1024 维。
-- **在线检索**：先按年级、学生类别与版本意图做 Pre-filtering，再执行 BM25/向量双路召回、RRF 融合、BGE 精排与 MMR 去冗。
-- **生成核验**：G3 按需调用 6 个工具；回答生成后由 Grounding 校验引用编号、条款存在性与效力状态，不满足条件时拒答。
-- **前端消费**：REST 负责查询与详情，SSE 负责 `trace → citations → token → done` 的逐字输出与 Agent 轨迹展示。
+- **离线入库与增量同步**：四渠道采集与人工核验清单幂等入库，通知按认证水位线与内容变更做真增量同步，删除记录写入黑名单避免复抓；政策与通知分表切片存储，向量统一为 1024 维。
+- **在线检索**：先按年级区间、学生类别层级与版本意图做 Pre-filtering，再执行 BM25/向量双路召回、RRF 融合、BGE 精排、MMR 去冗与大文档邻接扩展。
+- **生成核验**：G3 按需调用 6 个正交工具（`search_policy`、`get_policy_clauses`、`compare_policy_versions`、`search_notices_and_calendar`、`get_process_checklist`、`ask_clarification`）；回答生成后由 Grounding 校验引用编号、条款存在性与效力状态，不满足条件时拒答。
+- **前端消费**：REST 负责查询、对比与管理操作，SSE 负责 `trace → citations → token → done` 的逐字输出与 Agent 轨迹展示。
 
 ## 技术栈
 
 | 层级 | 选型 |
 | :--- | :--- |
 | 后端 | Python 3.11 · FastAPI · Pydantic v2 · SQLAlchemy 2.0 async · Alembic |
-| 检索与模型 | BM25 · pgvector · RRF · MMR · bge-reranker-v2-m3；DeepSeek 对话、智谱 Embedding（1024 维） |
+| 文档与采集 | BeautifulSoup4 · `pdfplumber` · `pypdf` · `python-docx` · Pillow · Playwright（可选，教务登录会话） |
+| 检索与模型 | BM25（`rank-bm25` + `jieba`）· pgvector · RRF · MMR · `BAAI/bge-reranker-v2-m3`；DeepSeek 对话与视觉转写、智谱 `embedding-3`（1024 维） |
 | 前端 | Vue 3 · TypeScript · Vite · Pinia · Vue Router · Element Plus |
-| 数据库 | PostgreSQL 16 + pgvector，`VECTOR(1024)` + HNSW 余弦索引 |
+| 数据库 | PostgreSQL 16 + pgvector，`VECTOR(1024)` + HNSW 余弦索引（离线单测使用 `aiosqlite`） |
 | 部署 | Docker Compose · Nginx（History 回退与 SSE 反代不缓冲） |
-| 质量 | Ruff · pytest · vue-tsc（严格类型检查） |
+| 质量 | Ruff · pytest（30 个测试文件 / 297 条用例）· `vue-tsc` 严格类型检查 |
 
 外部模型通过统一封装接入，Embedding、Rerank 与对话生成可独立降级；评测统计仅依赖 Python 标准库，不引入 numpy/scipy 等科学计算依赖。
 
 工程约束：
 
 - 数据库访问统一走 SQLAlchemy 2.0 async + asyncpg，SSE 生成不阻塞事件循环。
-- 登录用户的 Trace、引用、耗时与 Token 全部落库，历史会话可完整回放；游客问答不落库。
+- 认证采用 JWT + bcrypt，普通学生接口内置滑动窗口限流（默认 10 次/分钟、60 次/天）；登录用户的 Trace、引用、耗时与 Token 全部落库可回放，游客问答不落库。
 - Rerank、Embedding 与生成模型分别提供兜底路径，单点故障不导致整条链路不可用。
 
 ## 快速开始
@@ -125,7 +121,7 @@ npm install
 npm run dev
 ```
 
-访问 <http://localhost:5173>。首次启动后数据库为空，需按 [`docs/OPERATIONS.md`](docs/OPERATIONS.md) 完成采集、人工复核、幂等入库与批量向量化；采集参数、离线评测、人工复核与日常运维命令均在该手册中展开。
+访问 <http://localhost:5173>（未登录自动进入 `/welcome` 游客体验页）。首次启动后数据库为空，需按 [docs/OPERATIONS.md](docs/OPERATIONS.md) 完成采集、人工复核、幂等入库与批量向量化；采集参数、离线评测、人工复核与日常运维命令均在该手册中展开。
 
 Windows Git Bash 使用 `source .venv/Scripts/activate`，macOS / Linux 使用 `source .venv/bin/activate`。
 
@@ -134,12 +130,13 @@ Windows Git Bash 使用 `source .venv/Scripts/activate`，macOS / Linux 使用 `
 ```text
 .
 ├── backend/
-│   ├── app/                 # FastAPI 路由、服务层、模型、Schema 与 CLI
-│   └── tests/               # 离线回归、API 与评测测试
+│   ├── app/                 # FastAPI 路由、服务层（检索/Agent/核验/入库/管理）、模型与 CLI
+│   ├── alembic/             # 数据库迁移脚本
+│   └── tests/               # 30 个离线回归、API、切片与同步测试文件（297 条用例）
 ├── frontend/
-│   └── src/                 # 问答、版本对比、流程、通知与管理后台
+│   └── src/                 # 游客页、问答、版本对比、流程、通知与管理后台
 ├── eval/                    # 54 题种子集、指标、评测与 kappa 脚本
-├── scripts/                 # 白名单采集、入库与流程清单抽取
+├── scripts/                 # 四渠道采集、入库与流程清单抽取
 ├── docs/                    # SPEC.md（规格）与 OPERATIONS.md（运维）
 ├── docker-compose.yml       # db + backend + frontend 全栈编排
 └── .env.example             # 环境变量模板
@@ -167,17 +164,31 @@ Windows Git Bash 使用 `source .venv/Scripts/activate`，macOS / Linux 使用 `
 - `human_review_sample.csv`：分层抽样 40% 供人工复核；
 - `predictions.jsonl`：逐题预测缓存，支持断点续跑与复现。
 
-三组消融分别关闭单一能力：**A1** 在 G2 上关闭通知通道，**A2** 在 G2 上关闭版本 Pre-filtering，**A3** 在 G3 上关闭后置引用校验。指标覆盖 Recall@k、MRR、引用准确率/覆盖率、旧版误用率、拒答/误答率、时延与 Token；统计输出包含配对 McNemar 精确检验与 Bootstrap 95% 置信区间，人工复核使用 Cohen's kappa。运行方式、参数与复核流程见 [`docs/OPERATIONS.md`](docs/OPERATIONS.md)。
+三组消融分别关闭单一能力：**A1** 在 G2 上关闭通知通道，**A2** 在 G2 上关闭版本 Pre-filtering，**A3** 在 G3 上关闭后置引用校验。指标覆盖 Recall@k、MRR、引用准确率/覆盖率、旧版误用率、拒答/误答率、时延与 Token；统计输出包含配对 McNemar 精确检验与 Bootstrap 95% 置信区间，人工复核使用 Cohen's kappa。运行方式、参数与复核流程见 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+
+### 实测结果（test_seed.jsonl，30 题）
+
+| 模式 | 完全正确率 | Recall@5 | MRR@10 | 引用准确率 | 无效引用率 | 旧版误用率 | 平均时延(ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| G0 | 13.3% | 0.0% | 0.000 | 0.0% | 0.0% | 0.0% | 1486 |
+| G1 | 66.7% | 64.0% | 0.593 | 32.5% | 0.0% | 60.0% | 1943 |
+| G2 | 93.3% | 100.0% | 0.933 | 62.0% | 0.0% | 40.0% | 2292 |
+| G3 | 80.0% | 92.0% | 0.827 | 72.0% | 0.0% | 40.0% | 5086 |
+| A1 | 70.0% | 64.0% | 0.593 | 36.0% | 0.0% | 40.0% | 1783 |
+| A2 | 86.7% | 96.0% | 0.920 | 55.9% | 0.0% | 60.0% | 2563 |
+| A3 | 90.0% | 88.0% | 0.793 | 60.8% | 3.3% | 20.0% | 5199 |
+
+> 数据来自 2026-12-06 真实模型与数据库调用，完整指标与 McNemar 检验见 `eval/results/main/summary_table.md`（本地评测产物，不提交 Git）。
 
 ## 文档索引
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [`docs/SPEC.md`](docs/SPEC.md) | 单一事实来源：系统边界、数据库 Schema、检索与引用规格、Agent 约束、接口契约、评测设计 |
-| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | 本地启动、Docker 部署、语料采集与复核、入库与向量化、接口调试、评测、人工复核与验收命令 |
+| [docs/SPEC.md](docs/SPEC.md) | 单一事实来源：系统边界、数据库 Schema、检索与引用规格、Agent 约束、接口契约、评测设计 |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 本地启动、Docker 部署、语料采集与复核、入库与向量化、接口调试、评测、人工复核与验收命令 |
 | [`docker-compose.yml`](docker-compose.yml) | 数据库、后端与前端全栈编排 |
-| [`.env.example`](.env.example) | 数据库、模型、认证与前端跨域环境变量模板 |
-| [`eval/dataset/`](eval/dataset/) | 54 题开发/测试种子集与评测数据格式示例 |
-| [`frontend/.env.example`](frontend/.env.example) | 前后端分离部署时的前端 API 前缀模板 |
+| [.env.example](.env.example) | 数据库、模型、认证与前端跨域环境变量模板 |
+| [eval/dataset/](eval/dataset/) | 54 题开发/测试种子集与评测数据格式示例 |
+| [frontend/.env.example](frontend/.env.example) | 前后端分离部署时的前端 API 前缀模板 |
 
-> 使用边界：系统不进行个人资格判定，不抓取需登录或纯 JS 动态渲染的内容；流程缺失字段不允许模型猜测补全。
+> 使用边界：系统不进行个人资格判定，流程缺失字段不允许模型猜测补全；教务内网通知仅通过管理员本机人工登录授权会话（可选 Playwright 依赖）抓取，不绕过认证或存储明文密码。
