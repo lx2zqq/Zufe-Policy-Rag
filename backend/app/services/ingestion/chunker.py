@@ -351,35 +351,114 @@ def _fallback_heading(line: str) -> tuple[int, str, str] | None:
     return None
 
 
+MAX_SECTION_TITLE_CHARS = 30
+HEADING_END_PUNCTUATION = frozenset("。；！？;!?.")
+
+
+def _is_structural_heading(level: int, title: str) -> bool:
+    """仅“一、”“（一）”的短标题算结构标题，避免长句正文污染 section_title。"""
+
+    if level not in (1, 2):
+        return False
+    normalized = title.strip()
+    if not normalized or len(normalized) > MAX_SECTION_TITLE_CHARS:
+        return False
+    return normalized[-1] not in HEADING_END_PUNCTUATION
+
+
+def _has_structural_heading(lines: list[str]) -> bool:
+    for line in lines:
+        heading = _fallback_heading(line)
+        if heading is not None and _is_structural_heading(heading[0], heading[2]):
+            return True
+    return False
+
+
+def _expand_numbered_entry(
+    entry: dict[str, Any],
+    metadata: dict[str, Any],
+) -> list[PolicyChunkData]:
+    """结构条款下的“1./2./3.”合并成条；超长时优先在编号边界处拆片。"""
+
+    lines: list[str] = entry["lines"]
+    item_starts: list[int] = entry["item_starts"]
+    content = normalize_text("\n".join(lines))
+    if not item_starts or len(content) <= MAX_CHUNK_CHARS:
+        return _expand_long_clause(entry["marker"], entry["section_title"], content, metadata)
+
+    # 首段为标题与引导句，后续每段以一行“1./2./3.”开头。
+    segments: list[list[str]] = [lines[: item_starts[0]]]
+    for index, start in enumerate(item_starts):
+        end = item_starts[index + 1] if index + 1 < len(item_starts) else len(lines)
+        segments.append(lines[start:end])
+
+    groups: list[list[str]] = []
+    current_lines = list(segments[0])
+    packed_items = 0
+    for segment in segments[1:]:
+        candidate = normalize_text("\n".join([*current_lines, *segment]))
+        # 首个编号条款始终与标题/引导句同片；单个编号自身超长时交给句级重叠拆分。
+        if packed_items and len(candidate) > MAX_CHUNK_CHARS:
+            groups.append(current_lines)
+            current_lines = list(segment)
+        else:
+            current_lines.extend(segment)
+        packed_items += 1
+    groups.append(current_lines)
+
+    chunks: list[PolicyChunkData] = []
+    for group in groups:
+        chunks.extend(
+            _expand_long_clause(
+                entry["marker"],
+                entry["section_title"],
+                normalize_text("\n".join(group)),
+                metadata,
+            )
+        )
+    return chunks
+
+
 def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[PolicyChunkData]:
+    # 文档存在“一、/（一）”时，“1./2./3.”并入当前条款；否则才按编号独立切分。
+    has_structural_parent = _has_structural_heading(lines)
     entries: list[dict[str, Any]] = []
     parents: dict[int, str] = {}
     current: dict[str, Any] | None = None
     preamble_lines: list[str] = []
 
+    def entry_has_body() -> bool:
+        # 首行是标题本身，其后任一非空行都算实质正文。
+        return current is not None and any(raw.strip() for raw in current["lines"][1:])
+
     def flush_current() -> None:
         nonlocal current
-        if current is not None:
-            entries.append(current)
+        if current is None:
+            return
+        # 纯标题（如“二、评选类别”）只作为后续条目的 section_title，不单独成片。
+        if current["structural"] and not entry_has_body():
             current = None
+            return
+        entries.append(current)
+        current = None
+
+    def append_content(raw_line: str) -> None:
+        if current is not None:
+            current["lines"].append(raw_line)
+        elif not saw_heading:
+            preamble_lines.append(raw_line)
 
     saw_heading = False
     note_mode = False
     for line in lines:
         stripped = line.strip()
         if not stripped:
-            if current is not None:
-                current["lines"].append(line)
-            elif not saw_heading:
-                preamble_lines.append(line)
+            append_content(line)
             continue
 
         if NOTE_RE.match(stripped):
             note_mode = True
-            if current is not None:
-                current["lines"].append(line)
-            elif not saw_heading:
-                preamble_lines.append(line)
+            append_content(line)
             continue
 
         if ATTACHMENT_RE.match(stripped):
@@ -389,11 +468,12 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
             parents.clear()
             title = normalize_text(stripped)
             current = {
-                "level": 1,
+                "structural": False,
                 "marker": title,
                 "title": title,
                 "section_title": title,
                 "lines": [stripped],
+                "item_starts": [],
             }
             continue
 
@@ -406,26 +486,63 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
                 note_mode = False
 
         if detected is None:
+            append_content(line)
+            continue
+
+        level, marker, title = detected
+
+        if not has_structural_parent:
+            if level != 3:
+                # 没有“一、/（一）”的文档里，长句化的上级编号按正文处理。
+                append_content(line)
+                continue
+            # 纯“1./2./3.”文档：按编号切分，section_title 不重复正文。
+            flush_current()
+            saw_heading = True
+            current = {
+                "structural": False,
+                "marker": marker,
+                "title": title,
+                "section_title": None,
+                "lines": [line],
+                "item_starts": [],
+            }
+            continue
+
+        if level == 3 or not _is_structural_heading(level, title):
+            # 存在“一、/（一）”时，1./2./3. 是当前条款的内容行，不进入 section_title。
             if current is not None:
+                if level == 3 and current["structural"]:
+                    current["item_starts"].append(len(current["lines"]))
                 current["lines"].append(line)
             elif not saw_heading:
                 preamble_lines.append(line)
+            else:
+                # 结构标题之间多出的正文行，兜底为独立片段避免丢失。
+                current = {
+                    "structural": False,
+                    "marker": "",
+                    "title": "",
+                    "section_title": None,
+                    "lines": [line],
+                    "item_starts": [],
+                }
             continue
 
         flush_current()
         saw_heading = True
-        level, marker, title = detected
-        for deeper in [depth for depth in parents if depth > level]:
-            parents.pop(deeper, None)
-        parent_path = [parents[depth] for depth in sorted(parents)]
-        section_title = " / ".join([*parent_path, title]).strip(" /")
+        # 同级标题必须出栈，否则“一、基本条件”会残留并拼进“二、评选类别”。
+        for depth in [depth for depth in parents if depth >= level]:
+            parents.pop(depth, None)
         parents[level] = title
+        section_title = " / ".join(parents[depth] for depth in sorted(parents))
         current = {
-            "level": level,
+            "structural": True,
             "marker": marker,
             "title": title,
             "section_title": section_title or None,
             "lines": [line],
+            "item_starts": [],
         }
 
     flush_current()
@@ -434,31 +551,29 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
 
     preamble = normalize_text("\n".join(preamble_lines))
     if preamble:
-        if len(preamble) <= MAX_PREAMBLE_ATTACH_CHARS:
-            entries[0]["lines"][0:0] = preamble.splitlines()
+        if entries and len(preamble) <= MAX_PREAMBLE_ATTACH_CHARS:
+            entry = entries[0]
+            preamble_rows = preamble.splitlines()
+            shift = len(preamble_rows)
+            # 前插后同步平移编号边界，保证拆片仍落在“1./2./3.”行首。
+            entry["item_starts"] = [start + shift for start in entry["item_starts"]]
+            entry["lines"][0:0] = preamble_rows
         else:
             entries.insert(
                 0,
                 {
-                    "level": 0,
+                    "structural": False,
                     "marker": PREAMBLE_CLAUSE,
                     "title": PREAMBLE_CLAUSE,
                     "section_title": None,
                     "lines": preamble.splitlines(),
+                    "item_starts": [],
                 },
             )
 
     chunks: list[PolicyChunkData] = []
     for entry in entries:
-        content = normalize_text("\n".join(entry["lines"]))
-        chunks.extend(
-            _expand_long_clause(
-                entry["marker"],
-                entry["section_title"],
-                content,
-                metadata,
-            )
-        )
+        chunks.extend(_expand_numbered_entry(entry, metadata))
     return chunks
 
 

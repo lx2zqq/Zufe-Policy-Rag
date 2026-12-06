@@ -228,11 +228,17 @@ def test_fallback_numbering_and_long_clause_overlap() -> None:
 
     assert "一" in clause_numbers
     assert "（一）" in clause_numbers
-    assert "1" in clause_numbers
+    # “1./2.”已并入所属“（一）”条款，不再单独成为切片。
+    assert "1" not in clause_numbers
     assert any(
         chunk.section_title and "申请条件" in chunk.section_title
         for chunk in fallback_chunks
     )
+    aggregated = [chunk for chunk in fallback_chunks if chunk.clause_number == "（一）"]
+    assert len(aggregated) == 1
+    assert aggregated[0].section_title == "申请条件 / 适用对象"
+    assert "1. 课程结课考试前提出申请。" in aggregated[0].content
+    assert "2. 已参加考试后不得补办缓考。" in aggregated[0].content
 
     sentence = "这一条规定了申请条件、办理材料和审核程序，学院与学校应当依规办理并及时告知学生。"
     long_text = "第十条　" + "".join(f"第{index}项{sentence}" for index in range(1, 25))
@@ -241,6 +247,93 @@ def test_fallback_numbering_and_long_clause_overlap() -> None:
     assert len(long_chunks) > 1
     assert all(chunk.clause_number == "第十条" for chunk in long_chunks)
     assert long_chunks[0].content[-40:] in long_chunks[1].content
+
+
+def test_numbering_merges_level_three_items_into_parent_clause() -> None:
+    text = (
+        "浙江财经大学“特色寝室”评选条例\n\n"
+        "一、基本条件\n"
+        "参评寝室须同时满足以下基本条件：\n"
+        "1. 寝室成员遵守校纪校规，无违纪处分记录。\n"
+        "2. 寝室卫生整洁，无违规使用大功率电器记录。\n\n"
+        "二、评选类别\n"
+        "（一）党员先锋\n"
+        "1. 寝室成员中党员比例不低于百分之五十。\n"
+        "2. 在思想引领和志愿服务中表现突出。\n"
+        "（二）学风优良\n"
+        "1. 寝室成员学习态度端正，成绩优良。\n"
+    )
+
+    chunks = chunk_document(text)
+    section_titles = [chunk.section_title for chunk in chunks]
+
+    # 同级标题不得串联，纯标题不得单独成片。
+    assert "基本条件 / 评选类别" not in section_titles
+    assert all(chunk.content.strip() != "二、评选类别" for chunk in chunks)
+
+    basic_chunks = [chunk for chunk in chunks if chunk.clause_number == "一"]
+    assert len(basic_chunks) == 1
+    basic_chunk = basic_chunks[0]
+    assert basic_chunk.section_title == "基本条件"
+    assert "一、基本条件" in basic_chunk.content
+    assert "参评寝室须同时满足以下基本条件" in basic_chunk.content
+    assert "1. 寝室成员遵守校纪校规" in basic_chunk.content
+    assert "2. 寝室卫生整洁" in basic_chunk.content
+    assert "1." not in (basic_chunk.section_title or "")
+
+    party_chunk = next(chunk for chunk in chunks if chunk.clause_number == "（一）")
+    assert party_chunk.section_title == "评选类别 / 党员先锋"
+    assert "1. 寝室成员中党员比例" in party_chunk.content
+    assert "2. 在思想引领" in party_chunk.content
+
+    study_chunk = next(chunk for chunk in chunks if chunk.clause_number == "（二）")
+    assert study_chunk.section_title == "评选类别 / 学风优良"
+    assert "1. 寝室成员学习态度端正" in study_chunk.content
+
+
+def test_numbering_splits_long_parent_clause_at_item_boundaries() -> None:
+    filler = "寝室成员应当严格遵守学校各项管理规定并积极参加集体活动，共同营造良好的学习生活环境。"
+    items = [f"{index}. {filler * 8}" for index in range(1, 4)]
+    text = "\n".join(
+        [
+            "一、基本条件",
+            "参评寝室须同时满足以下基本条件：",
+            *items,
+        ]
+    )
+
+    chunks = chunk_document(text)
+
+    assert len(chunks) > 1
+    assert all(chunk.clause_number == "一" for chunk in chunks)
+    assert all(chunk.section_title == "基本条件" for chunk in chunks)
+    # 切片只落在“1./2./3.”行首，每个编号条目完整保留在同一片内。
+    assert all(
+        chunk.content.strip().startswith(("一、基本条件", "1.", "2.", "3."))
+        for chunk in chunks
+    )
+    for item in items:
+        assert sum(1 for chunk in chunks if item in chunk.content) == 1
+
+
+def test_numbering_without_parent_headings_keeps_section_title_empty() -> None:
+    text = (
+        "关于暑期留宿申请事项的说明\n\n"
+        "1. 申请时间：6月20日至6月30日。\n"
+        "2. 申请方式：登录学工系统在线提交。\n"
+        "3. 审核安排：学院于7月5日前完成审核。\n"
+    )
+
+    chunks = chunk_document(text)
+
+    assert [chunk.clause_number for chunk in chunks] == ["1", "2", "3"]
+    assert all(chunk.section_title is None for chunk in chunks)
+    # section_title 不再复制正文，每条正文只出现一次。
+    assert all(
+        chunk.content.count(f"{index}.") == 1
+        for index, chunk in enumerate(chunks, start=1)
+    )
+    assert "关于暑期留宿申请事项的说明" in chunks[0].content
 
 
 async def test_version_chain_and_idempotent_reingest(
