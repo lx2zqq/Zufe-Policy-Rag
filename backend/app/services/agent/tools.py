@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notice import NoticeSnapshot, ProcessChecklist
-from app.models.policy import PolicyChunk, PolicyDocument
+from app.models.policy import STUDENT_QA_EXCLUDED_CATEGORY, PolicyChunk, PolicyDocument
 from app.services.agent.schemas import (
     AskClarificationArgs,
     ComparePolicyVersionsArgs,
@@ -282,7 +282,7 @@ async def _get_policy_clauses(
         doc_id=args.doc_id,
         doc_number=args.doc_number,
     )
-    if document is None:
+    if document is None or document.category == STUDENT_QA_EXCLUDED_CATEGORY:
         return ToolResult(
             tool_name="get_policy_clauses",
             ok=False,
@@ -351,6 +351,8 @@ async def _compare_policy_versions(
             old_doc_id=args.old_doc_id,
             new_doc_id=args.new_doc_id,
         )
+        if STUDENT_QA_EXCLUDED_CATEGORY in {old_document.category, new_document.category}:
+            raise PolicyDiffError("未找到可用于学生问答的政策版本")
         old_document, new_document, relations, diff = await compare_policy_ids(
             context.db,
             old_doc_id=old_document.id,

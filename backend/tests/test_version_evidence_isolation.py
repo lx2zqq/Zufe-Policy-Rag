@@ -41,6 +41,8 @@ async def version_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
 
 async def _seed_three_versions(
     factory: async_sessionmaker[AsyncSession],
+    *,
+    current_issue_date: date | None = date(2025, 4, 17),
 ) -> dict[str, int]:
     """构造 2015(repealed) -> 2020(repealed) -> 2025(effective) 废止链。"""
 
@@ -74,7 +76,7 @@ async def _seed_three_versions(
             category="学校规章",
             source_url="https://example.invalid/policy-2025",
             status="effective",
-            issue_date=date(2025, 4, 17),
+            issue_date=current_issue_date,
             applicable_grades=["all"],
             applicable_student_types=["本科生"],
             content_hash="3" * 64,
@@ -188,6 +190,56 @@ async def test_earliest_history_question_skips_intermediate_repealed_version(
         document for document in context.matched_documents if document.is_target
     )
     assert target.id == ids["2015"]
+
+
+@pytest.mark.asyncio
+async def test_missing_target_year_does_not_leak_repealed_documents(
+    version_db: async_sessionmaker[AsyncSession],
+) -> None:
+    # 模拟现行版缺少可推导年份（issue_date/doc_number/title 均无年份）的脏数据。
+    ids = await _seed_three_versions(version_db, current_issue_date=None)
+    question = "2025版勤工助学管理办法的校内劳动报酬标准如何确定？"
+    context = await _resolve(version_db, question)
+
+    # 年份未命中时不得回退整条废止链，只保留现行有效文档。
+    assert context.valid_doc_ids == [ids["2025"]]
+    assert ids["2020"] not in context.valid_doc_ids
+    assert ids["2015"] not in context.valid_doc_ids
+    assert not any(document.is_target for document in context.matched_documents)
+    assert any("未找到与 2025 对应的版本记录" in warning for warning in context.warnings)
+
+
+@pytest.mark.asyncio
+async def test_unmatched_target_year_keeps_only_effective_documents(
+    version_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_three_versions(version_db)
+    question = "2024版勤工助学管理办法的校内劳动报酬标准如何确定？"
+    context = await _resolve(version_db, question)
+
+    assert context.valid_doc_ids == [ids["2025"]]
+    assert ids["2020"] not in context.valid_doc_ids
+    assert ids["2015"] not in context.valid_doc_ids
+    assert any("未找到与 2024 对应的版本记录" in warning for warning in context.warnings)
+
+
+@pytest.mark.asyncio
+async def test_unmatched_year_without_title_match_still_hides_repealed(
+    version_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_three_versions(version_db)
+    slots = QuerySlots(intent="version_check", time_ref="2024", student_type="本科生")
+    async with version_db() as session:
+        context = await VersionResolver().resolve(
+            session,
+            slots,
+            question="请问 2024 年的具体标准是什么？",
+        )
+
+    assert context.valid_doc_ids == [ids["2025"]]
+    assert ids["2020"] not in context.valid_doc_ids
+    assert ids["2015"] not in context.valid_doc_ids
+    assert any("未找到与 2024 对应的版本记录" in warning for warning in context.warnings)
 
 
 @pytest.mark.asyncio

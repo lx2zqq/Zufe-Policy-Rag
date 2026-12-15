@@ -25,6 +25,8 @@ from app.models.base import (
     TimestampMixin,
 )
 
+STUDENT_QA_EXCLUDED_CATEGORY = "学生问答隔离"
+
 
 class PolicyDocument(Base, TimestampMixin):
     __tablename__ = "policy_documents"

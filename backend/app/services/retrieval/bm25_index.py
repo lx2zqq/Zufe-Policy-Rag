@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notice import NoticeChunk, NoticeSnapshot
-from app.models.policy import PolicyChunk, PolicyDocument
+from app.models.policy import STUDENT_QA_EXCLUDED_CATEGORY, PolicyChunk, PolicyDocument
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,7 @@ class Bm25PolicyEntry:
     status: str
     source_url: str | None
     source_portal: str
+    excluded_from_student_qa: bool = False
 
 
 @dataclass(slots=True)
@@ -175,6 +176,7 @@ class BM25Index:
                 PolicyDocument.status,
                 PolicyDocument.source_url,
                 PolicyDocument.source_portal,
+                PolicyDocument.category,
             ).join(
                 PolicyDocument,
                 PolicyChunk.document_id == PolicyDocument.id,
@@ -192,6 +194,7 @@ class BM25Index:
                     status=status,
                     source_url=source_url,
                     source_portal=source_portal,
+                    excluded_from_student_qa=category == STUDENT_QA_EXCLUDED_CATEGORY,
                 )
                 for (
                     chunk_id,
@@ -204,6 +207,7 @@ class BM25Index:
                     status,
                     source_url,
                     source_portal,
+                    category,
                 ) in rows
             ]
             notice_statement = select(
@@ -321,6 +325,8 @@ class BM25Index:
         scores = bm25.get_scores(tokens)
         hits: list[Bm25Hit] = []
         for index, entry in enumerate(entries):
+            if entry.excluded_from_student_qa:
+                continue
             if valid_doc_ids is not None and entry.document_id not in valid_doc_ids:
                 continue
             score = float(scores[index])

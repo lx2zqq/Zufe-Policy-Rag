@@ -44,6 +44,7 @@ REFUSAL_HINTS: tuple[str, ...] = (
     "暂无法回答",
 )
 PUNCTUATION_RE = re.compile(r"[\s　，。；：、（）()《》“”‘’\"'!?？,.;:\[\]【】\-—…·]+")
+MARKDOWN_FORMAT_RE = re.compile(r"[*_`~#|]+")
 CITATION_RE = re.compile(r"\[(\d{1,3})\]")
 
 
@@ -53,11 +54,12 @@ CITATION_RE = re.compile(r"\[(\d{1,3})\]")
 
 
 def normalize_text(text: str | None) -> str:
-    """去除引用编号、空白与常见标点，统一大小写，供关键词与大写匹配。"""
+    """去除引用编号、Markdown 格式符、空白与常见标点，统一大小写。"""
 
     if not text:
         return ""
-    return PUNCTUATION_RE.sub("", CITATION_RE.sub("", text)).lower()
+    cleaned = MARKDOWN_FORMAT_RE.sub("", CITATION_RE.sub("", text))
+    return PUNCTUATION_RE.sub("", cleaned).lower()
 
 
 def evidence_key(item: dict[str, Any]) -> tuple[str, int] | None:

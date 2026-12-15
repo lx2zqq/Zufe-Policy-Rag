@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.policy import PolicyDocument, PolicyRelation
+from app.models.policy import STUDENT_QA_EXCLUDED_CATEGORY, PolicyDocument, PolicyRelation
 from app.services.ingestion.metadata_extractor import normalize_doc_number
 from app.services.retrieval.bm25_index import tokenize
 from app.services.retrieval.types import (
@@ -86,16 +86,31 @@ class VersionResolver:
         question: str,
     ) -> VersionContext:
         documents = list(
-            await session.scalars(select(PolicyDocument).order_by(PolicyDocument.id))
+            await session.scalars(
+                select(PolicyDocument)
+                .where(PolicyDocument.category.is_distinct_from(STUDENT_QA_EXCLUDED_CATEGORY))
+                .order_by(PolicyDocument.id)
+            )
         )
+        document_ids = {document.id for document in documents}
         relations = list(
-            await session.scalars(select(PolicyRelation).order_by(PolicyRelation.id))
+            await session.scalars(
+                select(PolicyRelation)
+                .where(
+                    PolicyRelation.new_doc_id.in_(document_ids),
+                    PolicyRelation.old_doc_id.in_(document_ids),
+                )
+                .order_by(PolicyRelation.id)
+            )
         )
         infos = {document.id: _build_doc_info(document) for document in documents}
 
         _infer_version_years(infos, relations)
         historical = slots.intent in HISTORICAL_INTENTS
         target_year = slots.time_ref if slots.time_ref and slots.time_ref.isdigit() else None
+        wants_full_chain = _wants_full_version_chain(question, slots.intent)
+        # 指定年份且非对比/沿革/废止依据查询：年份未命中时也不得放开整条废止链。
+        year_scoped = bool(target_year and not wants_full_chain)
         # 匹配到的完整版本组，用于 version_notes 提示；valid_doc_ids 只决定检索范围。
         context_doc_ids: set[int] = set()
 
@@ -108,23 +123,29 @@ class VersionResolver:
                     for doc_id in closure_ids
                     if infos[doc_id].version_year == target_year
                 }
-                if target_year
-                and matched_ids
-                and not _wants_full_version_chain(question, slots.intent)
+                if target_year and matched_ids and not wants_full_chain
                 else set()
             )
-            # 明确指定年份且非对比/沿革/废止依据查询时，只放行目标版本及其
-            # 替代版本，避免整条废止链上的无关旧版进入检索证据池。
-            included_ids = (
-                _scoped_version_ids(scoped_targets, infos, relations)
-                if scoped_targets
-                else closure_ids
-            )
-            if not included_ids:
-                included_ids = {document.id for document in documents}
-                warnings_note = "未定位到具体政策标题，已放开历史库并结合检索结果判断版本。"
-            else:
+            if scoped_targets:
+                # 明确指定年份并命中版本：只放行目标版本及其替代版本。
+                included_ids = _scoped_version_ids(scoped_targets, infos, relations)
                 warnings_note = None
+            elif year_scoped:
+                # 指定年份在版本链中没有精确匹配：默认仅保留现行有效文档，
+                # 避免把 repealed 旧文当作证据泄漏进检索池。
+                included_ids = _effective_doc_ids(infos, closure_ids or None)
+                warnings_note = (
+                    None
+                    if matched_ids
+                    else "未定位到具体政策标题，仅保留现行有效版本。"
+                )
+            else:
+                included_ids = closure_ids
+                if not included_ids:
+                    included_ids = {document.id for document in documents}
+                    warnings_note = "未定位到具体政策标题，已放开历史库并结合检索结果判断版本。"
+                else:
+                    warnings_note = None
             # 版本状态/对比问题只判断历史沿革，不以当前年级截断旧版记录。
             valid_doc_ids = sorted(included_ids)
             context_doc_ids = set(closure_ids) or set(valid_doc_ids)
@@ -145,7 +166,7 @@ class VersionResolver:
         active_infos = [infos[doc_id] for doc_id in valid_doc_ids if doc_id in infos]
         conflict_titles = _detect_conflicts(active_infos)
         anchor_doc_ids = (
-            sorted(_anchor_document_ids(question, documents))
+            sorted(_anchor_document_ids(question, [info.document for info in active_infos]))
             if slots.intent in ANCHOR_INTENTS
             else []
         )
@@ -475,6 +496,27 @@ def _scoped_version_ids(
                 break
             frontier.extend(successors.get(candidate_id, ()))
     return included
+
+
+def _effective_doc_ids(
+    infos: dict[int, _DocInfo],
+    pool_ids: set[int] | None = None,
+) -> set[int]:
+    """仅在候选池内保留现行有效文档；候选池为空时退回全库有效文档。"""
+
+    scope = pool_ids if pool_ids else set(infos)
+    effective = {
+        doc_id
+        for doc_id in scope
+        if infos[doc_id].document.status == "effective"
+    }
+    if effective:
+        return effective
+    return {
+        doc_id
+        for doc_id, info in infos.items()
+        if info.document.status == "effective"
+    }
 
 
 def _detect_conflicts(infos: list[_DocInfo]) -> list[str]:

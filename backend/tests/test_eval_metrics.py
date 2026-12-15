@@ -26,6 +26,7 @@ from eval.metrics import (  # noqa: E402
     compute_metrics,
     mcnemar_exact,
     mrr_at_k,
+    normalize_text,
     recall_at_k,
     summarize_mode,
 )
@@ -144,6 +145,17 @@ def test_answer_and_citation_metrics() -> None:
     assert metrics["citation_accuracy"] == 1.0
     assert metrics["citation_coverage"] == 1.0
     assert metrics["source_type_accuracy"] == 1.0
+
+
+def test_normalize_text_strips_markdown_formatting() -> None:
+    assert normalize_text("已有**二次**转换、*休学*或`退学`。") == "已有二次转换休学或退学"
+
+    record = _record(gold_keywords=["二次转换", "休学", "退学"])
+    prediction = _prediction(
+        record,
+        answer="已有**二次**转换；正在休学或应予以__退学__。",
+    )
+    assert answer_correct(prediction, record) is True
 
 
 def test_unanswerable_abstention_metrics() -> None:

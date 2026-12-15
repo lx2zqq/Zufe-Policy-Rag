@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notice import NoticeChunk, NoticeSnapshot
-from app.models.policy import PolicyChunk, PolicyDocument
+from app.models.policy import STUDENT_QA_EXCLUDED_CATEGORY, PolicyChunk, PolicyDocument
 from app.services.ingestion.chunker import estimate_token_count
 from app.services.llm.client import RerankOutcome
 from app.services.retrieval.bm25_index import (
@@ -1062,7 +1062,10 @@ class HybridRetriever:
                 distance_expression.label("distance"),
             )
             .join(PolicyDocument, PolicyChunk.document_id == PolicyDocument.id)
-            .where(PolicyChunk.embedding.is_not(None))
+            .where(
+                PolicyChunk.embedding.is_not(None),
+                PolicyDocument.category.is_distinct_from(STUDENT_QA_EXCLUDED_CATEGORY),
+            )
             .order_by(distance_expression)
             .limit(limit)
         )
