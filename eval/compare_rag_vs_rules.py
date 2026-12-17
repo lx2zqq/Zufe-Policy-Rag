@@ -299,9 +299,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    os.environ.setdefault("JWT_SECRET", "offline-eval-secret-placeholder")
-    os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite://")
-    os.environ.setdefault("ADMIN_PASSWORD", "offline-eval-admin-pass")
+    # 仅离线模式注入占位环境变量，避免覆盖 .env 中的 PostgreSQL 等真实配置。
+    if not args.with_rag:
+        os.environ.setdefault("JWT_SECRET", "offline-eval-secret-placeholder")
+        os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite://")
+        os.environ.setdefault("ADMIN_PASSWORD", "offline-eval-admin-pass")
 
     cases = _load_cases(args.dataset)
     rule_results = evaluate_rules_offline(cases)

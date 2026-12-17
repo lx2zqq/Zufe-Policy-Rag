@@ -93,6 +93,8 @@ async function handleRefresh(): Promise<void> {
 
 function handlePoliciesChanged(payload?: { notices?: boolean }): void {
   freshness.bumpPolicies()
+  // 政策变化会影响核对规则引用到的来源，需让前台核对页缓存失效。
+  freshness.bumpAssistanceRules()
   // 政策转通知后通知库同样变化，需要让前台通知页静默刷新。
   if (payload?.notices) {
     freshness.bumpNotices()
@@ -102,6 +104,8 @@ function handlePoliciesChanged(payload?: { notices?: boolean }): void {
 
 function handleNoticesChanged(payload?: { policies?: boolean }): void {
   freshness.bumpNotices()
+  // 通知变化会影响核对规则引用到的来源，需让前台核对页缓存失效。
+  freshness.bumpAssistanceRules()
   // 通知转政策后政策库同样变化。
   if (payload?.policies) {
     freshness.bumpPolicies()

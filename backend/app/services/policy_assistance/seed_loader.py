@@ -300,6 +300,8 @@ async def seed_policy_rules(
             )
             for other in other_actives:
                 other.status = "archived"
+            if other_actives:
+                await db.flush()
 
         if existing is None:
             rule = PolicyRule(
