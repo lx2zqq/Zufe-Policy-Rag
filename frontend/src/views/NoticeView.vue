@@ -11,6 +11,7 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 
 import { listNotices } from '@/api/notices'
+import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
@@ -439,7 +440,7 @@ function typeClass(type: NoticeType): string {
           </div>
         </div>
 
-        <p v-else-if="loadError" class="list-error">{{ loadError }}</p>
+        <ErrorBanner v-else-if="loadError" class="list-error-banner" :message="loadError" />
 
         <div v-else-if="!result.items.length" class="empty">
           <div>

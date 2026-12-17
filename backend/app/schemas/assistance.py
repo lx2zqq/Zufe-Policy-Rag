@@ -128,6 +128,7 @@ class CreateTaskRequest(BaseModel):
     source_process_id: int | None = Field(default=None, ge=1)
     process_name: str | None = Field(default=None, max_length=200)
     due_at: datetime | None = None
+    note: str | None = Field(default=None, max_length=1000)
 
 
 class UpdateTaskRequest(BaseModel):

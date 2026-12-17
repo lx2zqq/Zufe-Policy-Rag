@@ -31,8 +31,10 @@ import PolicyCatalogPanel from '@/components/policy/PolicyCatalogPanel.vue'
 import PolicyDetailPanel from '@/components/policy/PolicyDetailPanel.vue'
 import PolicyDiffPanel from '@/components/policy/PolicyDiffPanel.vue'
 import PolicyFilterBar from '@/components/policy/PolicyFilterBar.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import {
+  INTERNAL_POLICY_CATEGORIES,
   POLICY_STATUS_LABELS,
   SOURCE_PORTAL_LABELS,
   errorMessage,
@@ -63,6 +65,7 @@ const result = ref({
 })
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 const freshness = useFreshnessStore()
 const loading = ref(false)
 const listError = ref('')
@@ -119,7 +122,11 @@ const viewModeOptions = [
   { value: 'compare', label: '对比' },
 ]
 
-const categoryOptions = computed(() => policyCategories.value)
+const categoryOptions = computed(() =>
+  auth.isAdmin
+    ? policyCategories.value
+    : policyCategories.value.filter((category) => !INTERNAL_POLICY_CATEGORIES.has(category)),
+)
 const highlightClause = computed(() => {
   const raw = route.query.clause
   const value = Array.isArray(raw) ? raw[0] : raw
@@ -320,7 +327,9 @@ async function refreshPolicyData(): Promise<void> {
   }
 }
 
-async function loadPolicies(options: { silent?: boolean } = {}): Promise<void> {
+async function loadPolicies(
+  options: { silent?: boolean; syncSelection?: boolean } = {},
+): Promise<void> {
   const requestId = ++listRequestSeq
   if (!options.silent) {
     loading.value = true
@@ -350,8 +359,26 @@ async function loadPolicies(options: { silent?: boolean } = {}): Promise<void> {
       compareOldOptions.value = [...response.items]
       compareNewOptions.value = [...response.items]
     }
-    // 首次进入且 URL 未指定文档时，列表加载完成后自动打开第一份政策。
-    if (
+    if (options.syncSelection && viewMode.value === 'reader') {
+      const currentId = loadingDocId ?? detail.value?.document.id ?? null
+      if (!response.items.length) {
+        detailRequestSeq += 1
+        loadingDocId = null
+        detailLoading.value = false
+        detailError.value = ''
+        detail.value = null
+        if ('doc' in route.query || 'clause' in route.query) {
+          const nextQuery = { ...route.query }
+          delete nextQuery.doc
+          delete nextQuery.clause
+          void router.replace({ path: route.path, query: nextQuery })
+        }
+      } else if (!currentId || !response.items.some((item) => item.id === currentId)) {
+        hasAutoOpened = true
+        void openDetail(response.items[0].id, { scroll: false })
+      }
+    } else if (
+      // 首次进入且 URL 未指定文档时，列表加载完成后自动打开第一份政策。
       !hasAutoOpened &&
       viewMode.value === 'reader' &&
       !routeDocId() &&
@@ -411,7 +438,7 @@ function applyFilters(): void {
     searchTimer = undefined
   }
   result.value.page = 1
-  void loadPolicies()
+  void loadPolicies({ syncSelection: true })
 }
 
 function resetFilters(): void {
@@ -424,7 +451,7 @@ function resetFilters(): void {
   filters.category = ''
   filters.keyword = ''
   result.value.page = 1
-  void loadPolicies()
+  void loadPolicies({ syncSelection: true })
 }
 
 function goToPage(page: number): void {
@@ -571,11 +598,25 @@ function askAboutPolicy(): void {
   if (!document) {
     return
   }
-  const number = document.doc_number ? `（${document.doc_number}）` : ''
+  const dateRaw = document.issue_date || document.effective_date || ''
+  const yearMatch = dateRaw.match(/^(\d{4})/)
+  const year = yearMatch?.[1] ?? ''
+  const metaParts: string[] = []
+  if (document.doc_number) {
+    metaParts.push(document.doc_number)
+  }
+  if (
+    year &&
+    !document.title.includes(year) &&
+    !(document.doc_number && document.doc_number.includes(year))
+  ) {
+    metaParts.push(`${year}年`)
+  }
+  const suffix = metaParts.length ? `（${metaParts.join('，')}）` : ''
   void router.push({
     path: '/chat',
     query: {
-      draft: `关于《${document.title}》${number}，`,
+      draft: `关于《${document.title}》${suffix}，`,
     },
   })
 }
@@ -607,6 +648,7 @@ function askAboutPolicy(): void {
         :page="result.page"
         :pages="result.pages"
         :selected-id="detail?.document.id ?? null"
+        :is-admin="auth.isAdmin"
         @open="openDetail"
         @page-change="goToPage"
       />
@@ -632,6 +674,8 @@ function askAboutPolicy(): void {
             :loading="detailLoading"
             :error="detailError"
             :highlight-clause="highlightClause"
+            :is-admin="auth.isAdmin"
+            :has-results="result.items.length > 0"
             @ask="askAboutPolicy"
             @open-document="openDetail"
             @compare-relation="compareFromRelation"

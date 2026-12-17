@@ -21,6 +21,7 @@ import ProcessAdmin from '@/components/admin/ProcessAdmin.vue'
 import RelationAdmin from '@/components/admin/RelationAdmin.vue'
 import RuleAdmin from '@/components/admin/RuleAdmin.vue'
 import UserAdmin from '@/components/admin/UserAdmin.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage } from '@/utils/display'
 
@@ -50,6 +51,7 @@ const tabs: TabItem[] = [
   { key: 'users', label: '用户' },
 ]
 
+const auth = useAuthStore()
 const freshness = useFreshnessStore()
 const report = ref<HealthReportResponse | null>(null)
 const reportLoading = ref(true)
@@ -61,6 +63,9 @@ const activeTab = ref<TabKey>('documents')
 const noticeRefreshToken = ref(0)
 
 onMounted(() => {
+  if (!auth.isAdmin || auth.loggingOut) {
+    return
+  }
   void loadReport()
   void loadSyncStatus()
 })

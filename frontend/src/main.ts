@@ -52,22 +52,26 @@ window.addEventListener('auth:unauthorized', () => {
     return
   }
   unauthorizedHandling = true
-  try {
-    useChatStore(pinia).reset()
-    auth.logout()
-    const current = router.currentRoute.value
-    if (current.meta.requiresAuth && current.name !== 'login') {
-      ElMessage.warning('登录已过期，请重新登录')
-      void router.push({
-        name: 'login',
-        query: { redirect: current.fullPath },
-      })
-    } else {
-      ElMessage.warning('登录已过期，已切换为访客模式')
+  auth.setLoggingOut(true)
+  void (async () => {
+    try {
+      useChatStore(pinia).reset()
+      const current = router.currentRoute.value
+      if (current.meta.requiresAuth && current.name !== 'login') {
+        await router.replace({
+          name: 'login',
+          query: { redirect: current.fullPath },
+        })
+        ElMessage.warning('登录已过期，请重新登录')
+      } else {
+        ElMessage.warning('登录已过期，已切换为访客模式')
+      }
+    } finally {
+      auth.logout()
+      auth.setLoggingOut(false)
+      unauthorizedHandling = false
     }
-  } finally {
-    unauthorizedHandling = false
-  }
+  })()
 })
 
 app.mount('#app')

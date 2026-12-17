@@ -569,3 +569,45 @@ async def test_admin_assistance_workflow_permissions_and_source_recheck(
         item["rule_key"] == "defer_exam"
         for item in recheck_notice.json()["flagged_rules"]
     )
+
+
+@pytest.mark.asyncio
+async def test_custom_task_create_with_note_and_due_at(
+    phase2_client: AsyncClient,
+    phase2_db: async_sessionmaker[AsyncSession],
+) -> None:
+    seeded = await _seed_all_p0_corpus(phase2_db)
+    stu_h = _auth(seeded["stu_token"])
+
+    created = await phase2_client.post(
+        "/api/v1/me/tasks",
+        headers=stu_h,
+        json={
+            "process_name": "自建期末缓考材料准备",
+            "due_at": "2026-12-31T15:59:00Z",
+            "note": "先去校医院开具证明",
+        },
+    )
+    assert created.status_code == 200
+    body = created.json()
+    assert body["process_name"] == "自建期末缓考材料准备"
+    assert body["due_at"] is not None
+    assert body["snapshot"]["custom"] is True
+    assert body["snapshot"]["note"] == "先去校医院开具证明"
+
+    task_id = body["id"]
+    patched = await phase2_client.patch(
+        f"/api/v1/me/tasks/{task_id}",
+        headers=stu_h,
+        json={"due_at": "2027-01-15T15:59:00Z"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["due_at"].startswith("2027-01-15")
+
+    cleared = await phase2_client.patch(
+        f"/api/v1/me/tasks/{task_id}",
+        headers=stu_h,
+        json={"due_at": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["due_at"] is None

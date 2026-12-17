@@ -3,10 +3,13 @@ import { computed } from 'vue'
 
 type TextAlign = 'left' | 'center' | 'right'
 
+type ParagraphLevel = 'normal' | 'clause' | 'sub-item' | 'numbered-item'
+
 interface ParagraphBlock {
   type: 'paragraph'
   key: string
   text: string
+  level: ParagraphLevel
 }
 
 interface TableBlock {
@@ -25,6 +28,19 @@ const props = defineProps<{
 
 const TABLE_LINE_RE = /^\s*\|.*\|\s*$/
 const TABLE_SEPARATOR_CELL_RE = /^:?-{3,}:?$/
+function detectParagraphLevel(text: string): ParagraphLevel {
+  if (/^(?:第\s*[一二三四五六七八九十百零〇\d]+\s*[章节条]|附件\s*\d*)/.test(text)) {
+    return 'clause'
+  }
+  if (/^(?:[（(][一二三四五六七八九十\d]+[）)]|[一二三四五六七八九十]+[、.．])/.test(text)) {
+    return 'sub-item'
+  }
+  if (/^\d{1,3}[、.．)）]/.test(text)) {
+    return 'numbered-item'
+  }
+  return 'normal'
+}
+
 const BLOCK_START_RE =
   /^\s*(?:第\s*[一二三四五六七八九十百零〇\d]+\s*[章节条]|[一二三四五六七八九十]+[、.．]|[（(][一二三四五六七八九十\d]+[）)]|\d{1,3}[、.．)）]|附件\s*\d*|(?:注|备注)\s*[：:])/
 
@@ -43,7 +59,12 @@ function parseContent(content: string): ContentBlock[] {
     const text = joinParagraphLines(paragraph)
     paragraph = []
     if (text) {
-      result.push({ type: 'paragraph', key: `p-${key}`, text })
+      result.push({
+        type: 'paragraph',
+        key: `p-${key}`,
+        text,
+        level: detectParagraphLevel(text),
+      })
       key += 1
     }
   }
@@ -186,7 +207,11 @@ function cellAlign(cell: string): TextAlign {
 <template>
   <div class="clause-content">
     <template v-for="block in blocks" :key="block.key">
-      <p v-if="block.type === 'paragraph'" class="clause-paragraph">
+      <p
+        v-if="block.type === 'paragraph'"
+        class="clause-paragraph"
+        :class="`is-${block.level}`"
+      >
         {{ block.text }}
       </p>
       <div v-else-if="block.type === 'table'" class="clause-table-wrap">
@@ -233,6 +258,16 @@ function cellAlign(cell: string): TextAlign {
   font-size: 15px;
   line-height: 1.85;
   overflow-wrap: anywhere;
+}
+
+.clause-paragraph.is-sub-item {
+  padding-left: 1.5em;
+  text-indent: -1.5em;
+}
+
+.clause-paragraph.is-numbered-item {
+  padding-left: 2.2em;
+  text-indent: -1.2em;
 }
 
 .clause-table-wrap {

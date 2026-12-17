@@ -1,21 +1,29 @@
 <script setup lang="ts">
 import type { PolicyListItem } from '@/api/policies'
+import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import {
   POLICY_STATUS_LABELS,
   SOURCE_PORTAL_LABELS,
   formatDate,
+  formatPolicyCategory,
   statusToneClass,
 } from '@/utils/display'
 
-defineProps<{
-  items: PolicyListItem[]
-  loading: boolean
-  error: string
-  page: number
-  pages: number
-  selectedId: number | null
-}>()
+withDefaults(
+  defineProps<{
+    items: PolicyListItem[]
+    loading: boolean
+    error: string
+    page: number
+    pages: number
+    selectedId: number | null
+    isAdmin?: boolean
+  }>(),
+  {
+    isAdmin: false,
+  },
+)
 
 const emit = defineEmits<{
   open: [docId: number]
@@ -41,7 +49,7 @@ function changePage(page: number): void {
       </div>
     </div>
 
-    <p v-else-if="error" class="list-error">{{ error }}</p>
+    <ErrorBanner v-else-if="error" class="list-error-banner" :message="error" />
 
     <div v-else-if="!items.length" class="empty">
       <div>
@@ -73,7 +81,9 @@ function changePage(page: number): void {
           <span class="policy-title">{{ policy.title }}</span>
           <p class="policy-meta">
             <span>{{ SOURCE_PORTAL_LABELS[policy.source_portal] ?? policy.source_portal }}</span>
-            <span v-if="policy.category">{{ policy.category }}</span>
+            <span v-if="formatPolicyCategory(policy.category, isAdmin)">
+              {{ formatPolicyCategory(policy.category, isAdmin) }}
+            </span>
             <span>{{ formatDate(policy.issue_date) }}</span>
           </p>
         </div>
@@ -136,11 +146,8 @@ function changePage(page: number): void {
   width: 40%;
 }
 
-.list-error {
-  padding: 24px 18px;
-  margin: 0;
-  color: var(--cinnabar);
-  font-size: 13px;
+.list-error-banner {
+  margin: 18px;
 }
 
 .policy-list {

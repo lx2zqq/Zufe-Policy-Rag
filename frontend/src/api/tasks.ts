@@ -42,6 +42,7 @@ export interface TaskSnapshot {
   process_name?: string
   category?: string | null
   custom?: boolean
+  note?: string
 }
 
 export interface PersonalTask {
@@ -65,6 +66,7 @@ export interface CreateTaskPayload {
   source_process_id?: number
   process_name?: string
   due_at?: string | null
+  note?: string | null
 }
 
 export interface UpdateTaskPayload {

@@ -52,8 +52,8 @@
   /* 墨色 */
   --ink: #101828;
   --ink-soft: #344256;
-  --ink-faint: #667085;
-  --ink-muted: #98a2b3;
+  --ink-faint: #525e73;
+  --ink-muted: #6c7789;
 
   /* 主色与语义色 */
   --indigo: #1e3a5f;
@@ -310,27 +310,27 @@ a {
 }
 
 .status-tag.is-repealed {
-  color: #5b6b7c;
+  color: #495868;
   background: #f0f3f5;
-  border-color: rgba(91, 107, 124, 0.14);
+  border-color: rgba(73, 88, 104, 0.16);
 }
 
 .status-tag.is-notice {
-  color: #b45309;
+  color: #9a4207;
   background: #fdf2e6;
-  border-color: rgba(180, 83, 9, 0.14);
+  border-color: rgba(154, 66, 7, 0.16);
 }
 
 .status-tag.is-pending {
-  color: #9a5a12;
+  color: #8a4b08;
   background: var(--amber-faint);
-  border-color: rgba(154, 90, 18, 0.16);
+  border-color: rgba(138, 75, 8, 0.18);
 }
 
 .status-tag.is-expired {
-  color: #b45309;
+  color: #9a4207;
   background: #fdf2e6;
-  border-color: rgba(180, 83, 9, 0.14);
+  border-color: rgba(154, 66, 7, 0.16);
 }
 
 .status-tag.is-neutral {
@@ -577,6 +577,28 @@ a {
   border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow: var(--shadow-float);
+}
+
+.toast-with-link {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.toast-jump-link {
+  padding: 1px 8px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.16);
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.toast-jump-link:hover {
+  color: #fff;
+  background: var(--indigo);
 }
 
 .el-popper.is-light,

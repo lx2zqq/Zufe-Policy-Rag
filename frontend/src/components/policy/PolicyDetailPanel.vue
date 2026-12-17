@@ -6,6 +6,7 @@ import type {
 } from '@/api/policies'
 import { computed, nextTick, ref, watch } from 'vue'
 
+import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
 import {
   POLICY_STATUS_LABELS,
@@ -13,16 +14,26 @@ import {
   SOURCE_PORTAL_LABELS,
   formatApplicableGrades,
   formatDate,
+  formatPolicyCategory,
   safeExternalUrl,
   statusToneClass,
 } from '@/utils/display'
 
-const props = defineProps<{
-  detail: PolicyDetailResponse | null
-  loading: boolean
-  error: string
-  highlightClause?: string | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    detail: PolicyDetailResponse | null
+    loading: boolean
+    error: string
+    highlightClause?: string | null
+    isAdmin?: boolean
+    hasResults?: boolean
+  }>(),
+  {
+    highlightClause: null,
+    isAdmin: false,
+    hasResults: true,
+  },
+)
 
 const emit = defineEmits<{
   ask: []
@@ -134,10 +145,10 @@ watch(
       <span class="skeleton-line"></span>
     </div>
 
-    <p v-else-if="error" class="reader-error">{{ error }}</p>
+    <ErrorBanner v-else-if="error" class="reader-error-banner" :message="error" />
 
     <div v-else-if="!detail" class="workspace-empty">
-      选择左侧政策查看条款
+      {{ hasResults ? '选择左侧政策查看条款' : '当前筛选条件下暂无政策' }}
     </div>
 
     <article v-else class="reader">
@@ -189,7 +200,9 @@ watch(
         <h2>{{ detail.document.title }}</h2>
         <div class="reader-meta">
           <span>{{ SOURCE_PORTAL_LABELS[detail.document.source_portal] ?? detail.document.source_portal }}</span>
-          <span v-if="detail.document.category">{{ detail.document.category }}</span>
+          <span v-if="formatPolicyCategory(detail.document.category, isAdmin)">
+            {{ formatPolicyCategory(detail.document.category, isAdmin) }}
+          </span>
           <span>发文 {{ formatDate(detail.document.issue_date) }}</span>
           <span>生效 {{ formatDate(detail.document.effective_date) }}</span>
           <span>适用 {{ formatApplicableGrades(detail.document.applicable_grades) }}</span>
@@ -280,11 +293,8 @@ watch(
   width: 70%;
 }
 
-.reader-error {
-  padding: 26px;
-  margin: 0;
-  color: var(--cinnabar);
-  font-size: 12px;
+.reader-error-banner {
+  margin: 22px;
 }
 
 .workspace-empty {
@@ -513,7 +523,7 @@ watch(
 
 .clause-row {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
+  grid-template-columns: 84px minmax(0, 1fr);
   gap: 14px;
   padding: 13px 0;
   border-bottom: 1px solid var(--line);
@@ -540,6 +550,7 @@ watch(
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 1.7;
+  white-space: nowrap;
 }
 
 .clause-group + .clause-group {
@@ -605,7 +616,7 @@ watch(
   }
 
   .clause-row {
-    grid-template-columns: 64px minmax(0, 1fr);
+    grid-template-columns: 74px minmax(0, 1fr);
     gap: 10px;
   }
 }

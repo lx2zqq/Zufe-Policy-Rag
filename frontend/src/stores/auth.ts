@@ -12,9 +12,14 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(readToken())
   const user = ref<User | null>(null)
   const loading = ref(false)
+  const loggingOut = ref(false)
 
   const isAuthenticated = computed(() => Boolean(token.value))
   const isAdmin = computed(() => user.value?.role === 'admin')
+
+  function setLoggingOut(value: boolean): void {
+    loggingOut.value = value
+  }
 
   function applySession(session: AuthResponse): void {
     token.value = session.access_token
@@ -108,8 +113,10 @@ export const useAuthStore = defineStore('auth', () => {
     token,
     user,
     loading,
+    loggingOut,
     isAuthenticated,
     isAdmin,
+    setLoggingOut,
     login,
     register,
     fetchCurrentUser,

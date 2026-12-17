@@ -34,7 +34,7 @@ const emit = defineEmits<{
 }>()
 
 const OVERALL_LABELS: Record<OverallStatus, string> = {
-  satisfied: '公开条件已满足（非最终审批）',
+  satisfied: '公开条件已满足',
   unsatisfied: '存在未满足条件',
   incomplete: '待补充条件',
   needs_review: '需人工核实',
@@ -55,10 +55,6 @@ const applicableItems = computed(() =>
 
 <template>
   <div class="result-panel">
-    <div class="disclaimer-bar">
-      <span>{{ disclaimer || '仅作公开政策辅助核对，不代表学校最终审批' }}</span>
-    </div>
-
     <div class="summary-card" :class="`is-${overallStatus}`">
       <div class="summary-top">
         <span class="overall-badge" :class="`is-${overallStatus}`">
@@ -120,6 +116,10 @@ const applicableItems = computed(() =>
         />
       </article>
     </div>
+
+    <p class="disclaimer-note">
+      {{ disclaimer || '仅作公开政策辅助核对，不代表学校最终审批' }}
+    </p>
   </div>
 </template>
 
@@ -130,13 +130,10 @@ const applicableItems = computed(() =>
   gap: 12px;
 }
 
-.disclaimer-bar {
-  padding: 8px 12px;
-  color: var(--ink-soft);
-  background: var(--surface-muted);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  font-size: 12.5px;
+.disclaimer-note {
+  margin: 2px 0 0;
+  color: var(--ink-faint);
+  font-size: 12px;
   line-height: 1.5;
 }
 

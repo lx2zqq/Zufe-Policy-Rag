@@ -173,6 +173,7 @@ async def create_task(
         source_process_id=payload.source_process_id,
         process_name=payload.process_name,
         due_at=payload.due_at,
+        note=payload.note,
     )
     return PersonalTaskResponse.model_validate(data)
 

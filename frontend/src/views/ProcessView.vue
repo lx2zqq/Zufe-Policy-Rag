@@ -7,6 +7,7 @@ import type { ScenarioCatalogItem } from '@/api/assistance'
 import { listProcesses } from '@/api/processes'
 import type { ProcessChecklistItem } from '@/api/processes'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
+import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
@@ -273,7 +274,7 @@ const missingNoticeSourceIds = computed(() => {
       <span v-for="index in 5" :key="index" class="skeleton-line"></span>
     </div>
 
-    <p v-else-if="loadError" class="error-panel surface">{{ loadError }}</p>
+    <ErrorBanner v-else-if="loadError" class="surface" :message="loadError" />
 
     <div v-else-if="!processes.length" class="empty surface">
       <div>
@@ -970,6 +971,11 @@ const missingNoticeSourceIds = computed(() => {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .filter-bar > :deep(.pill-tabs) {
+    width: 100%;
+    max-width: 100%;
   }
 
   .filter-count {

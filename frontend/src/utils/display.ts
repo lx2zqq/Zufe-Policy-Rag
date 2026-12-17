@@ -10,6 +10,22 @@ export const POLICY_STATUS_LABELS: Record<PolicyStatus, string> = {
   pending_review: '待核验',
 }
 
+export const INTERNAL_POLICY_CATEGORIES = new Set(['学生问答隔离'])
+
+export function formatPolicyCategory(
+  category?: string | null,
+  isAdmin = false,
+): string | null {
+  const value = category?.trim()
+  if (!value) {
+    return null
+  }
+  if (!isAdmin && INTERNAL_POLICY_CATEGORIES.has(value)) {
+    return null
+  }
+  return value
+}
+
 export const SOURCE_PORTAL_LABELS: Record<SourcePortal, string> = {
   open: '信息公开网',
   zufe: '学校官网',

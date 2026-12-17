@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
@@ -19,6 +19,7 @@ import { ApiRequestError } from '@/api/http'
 import { createTask, TASK_ITEM_TYPE_LABELS } from '@/api/tasks'
 import type { PersonalTask } from '@/api/tasks'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
+import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage } from '@/utils/display'
 
@@ -53,6 +54,8 @@ const formValues = reactive<Record<string, unknown>>({})
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewResult = ref<AssistancePreviewResponse | null>(null)
+const currentInputRevision = ref(0)
+const previewedRevision = ref(-1)
 
 const saving = ref(false)
 const creatingTask = ref(false)
@@ -66,6 +69,15 @@ const drawerVisible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
 })
+
+const canSubmitPreview = computed(
+  () =>
+    Boolean(previewResult.value) &&
+    !previewLoading.value &&
+    !previewError.value &&
+    !ruleNeedsReview.value &&
+    previewedRevision.value === currentInputRevision.value,
+)
 
 const visibleFields = computed<InputFieldSpec[]>(() => {
   const fields = schemaData.value?.input_schema.fields ?? []
@@ -137,6 +149,10 @@ async function loadSchema(ruleKey: string): Promise<void> {
     }
     schemaData.value = data
     resetFormValues(data)
+    currentInputRevision.value += 1
+    previewedRevision.value = -1
+    previewResult.value = null
+    previewError.value = ''
     await runPreviewNow()
   } catch (error) {
     if (seq !== schemaSeq) {
@@ -180,7 +196,12 @@ function buildEffectiveInputs(): Record<string, unknown> {
 }
 
 function schedulePreview(): void {
+  currentInputRevision.value += 1
   savedEvaluation.value = null
+  previewResult.value = null
+  previewedRevision.value = -1
+  previewError.value = ''
+  previewLoading.value = true
   clearDebounce()
   debounceTimer = window.setTimeout(() => {
     debounceTimer = undefined
@@ -191,27 +212,32 @@ function schedulePreview(): void {
 async function runPreviewNow(): Promise<void> {
   const ruleKey = schemaData.value?.rule_key
   if (!ruleKey) {
+    previewLoading.value = false
     return
   }
   const seq = ++previewSeq
+  const targetRevision = currentInputRevision.value
   previewLoading.value = true
   previewError.value = ''
   try {
     const result = await previewAssistance(ruleKey, buildEffectiveInputs())
-    if (seq !== previewSeq) {
+    if (seq !== previewSeq || targetRevision !== currentInputRevision.value) {
       return
     }
     previewResult.value = result
+    previewedRevision.value = targetRevision
   } catch (error) {
     if (seq !== previewSeq) {
       return
     }
+    previewResult.value = null
+    previewedRevision.value = -1
     if (error instanceof ApiRequestError && error.code === 'RULE_NEEDS_REVIEW') {
       ruleNeedsReview.value = true
     }
     previewError.value = errorMessage(error, '条件核对试算失败')
   } finally {
-    if (seq === previewSeq) {
+    if (seq === previewSeq && debounceTimer === undefined) {
       previewLoading.value = false
     }
   }
@@ -248,8 +274,10 @@ function handleTextInput(key: string, raw: string): void {
   schedulePreview()
 }
 
-async function handleSaveReport(): Promise<EvaluationDetailResponse | null> {
-  if (!schemaData.value || saving.value) {
+async function handleSaveReport(
+  options: { silent?: boolean } = {},
+): Promise<EvaluationDetailResponse | null> {
+  if (!schemaData.value || saving.value || !canSubmitPreview.value) {
     return savedEvaluation.value
   }
   saving.value = true
@@ -262,7 +290,9 @@ async function handleSaveReport(): Promise<EvaluationDetailResponse | null> {
     savedEvaluation.value = detail
     freshness.bumpTasks()
     emit('saved', detail)
-    ElMessage.success('已保存核对报告快照')
+    if (!options.silent) {
+      ElMessage.success('已保存核对报告快照')
+    }
     return detail
   } catch (error) {
     ElMessage.error(errorMessage(error, '保存核对报告失败'))
@@ -273,19 +303,39 @@ async function handleSaveReport(): Promise<EvaluationDetailResponse | null> {
 }
 
 async function handleGenerateTask(): Promise<void> {
-  if (!schemaData.value || creatingTask.value) {
+  if (!schemaData.value || creatingTask.value || !canSubmitPreview.value) {
     return
   }
   creatingTask.value = true
   try {
-    const evaluation = savedEvaluation.value ?? (await handleSaveReport())
+    const evaluation =
+      savedEvaluation.value ?? (await handleSaveReport({ silent: true }))
     if (!evaluation) {
       return
     }
     const task = await createTask({ source_evaluation_id: evaluation.id })
     freshness.bumpTasks()
     emit('task-created', task)
-    ElMessage.success('已生成个人办理事项，可在「我的事项」中跟踪进度')
+    const msgHandle = ElMessage.success({
+      duration: 4500,
+      showClose: true,
+      message: h('span', { class: 'toast-with-link' }, [
+        '已生成个人办理事项',
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'toast-jump-link',
+            onClick: () => {
+              msgHandle.close()
+              drawerVisible.value = false
+              void router.push({ path: '/tasks', query: { task: String(task.id) } })
+            },
+          },
+          '查看事项',
+        ),
+      ]),
+    })
   } catch (error) {
     ElMessage.error(errorMessage(error, '生成个人办理事项失败'))
   } finally {
@@ -349,7 +399,13 @@ function goTasks(): void {
     </div>
 
     <div v-else-if="schemaError" class="drawer-error-box" :class="{ 'is-review': ruleNeedsReview }">
-      <strong>{{ ruleNeedsReview ? '规则依据变更，暂停新核对' : '无法载入核对规则' }}</strong>
+      <div class="drawer-error-title">
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+          <path d="M10 6.2v4.6M10 13.4v.4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.6" />
+        </svg>
+        <strong>{{ ruleNeedsReview ? '规则依据变更，暂停新核对' : '无法载入核对规则' }}</strong>
+      </div>
       <p>{{ schemaError }}</p>
       <el-button
         v-if="!ruleNeedsReview && ruleKey"
@@ -366,6 +422,12 @@ function goTasks(): void {
           <h4>个人条件填写</h4>
           <span class="section-hint">未填写项默认留空，不会自动填 0 或否</span>
         </div>
+
+        <ErrorBanner
+          v-if="previewError"
+          class="form-error-banner"
+          :message="previewError"
+        />
 
         <div class="field-grid">
           <div
@@ -455,13 +517,18 @@ function goTasks(): void {
       <section class="preview-section">
         <div class="section-head">
           <h4>逐项核对结果</h4>
-          <span v-if="previewLoading" class="preview-sync">计算中…</span>
+          <span v-if="previewLoading" class="preview-sync">核对中…</span>
         </div>
 
-        <p v-if="previewError" class="preview-error">{{ previewError }}</p>
+        <div v-if="previewLoading && !previewResult" class="preview-pending">
+          <i aria-hidden="true"></i>
+          <span>核对中…</span>
+        </div>
+
+        <ErrorBanner v-else-if="previewError" :message="previewError" compact />
 
         <ConditionResultList
-          v-if="previewResult"
+          v-if="previewResult && !previewError"
           :overall-status="previewResult.overall_status"
           :result-summary="previewResult.result_summary"
           :items="previewResult.items"
@@ -474,7 +541,7 @@ function goTasks(): void {
         />
 
         <div
-          v-if="previewResult && previewResult.recommended_items.length"
+          v-if="previewResult && !previewError && previewResult.recommended_items.length"
           class="recommended-box"
         >
           <h5>可生成的个人办理事项（共 {{ previewResult.recommended_items.length }} 项）</h5>
@@ -508,15 +575,15 @@ function goTasks(): void {
           </el-button>
           <el-button
             :loading="saving"
-            :disabled="!previewResult || ruleNeedsReview"
-            @click="handleSaveReport"
+            :disabled="!canSubmitPreview"
+            @click="handleSaveReport()"
           >
             {{ savedEvaluation ? '已保存报告' : '保存核对报告' }}
           </el-button>
           <el-button
             type="primary"
             :loading="creatingTask"
-            :disabled="!previewResult || ruleNeedsReview"
+            :disabled="!canSubmitPreview"
             @click="handleGenerateTask"
           >
             生成个人办理事项
@@ -567,9 +634,26 @@ function goTasks(): void {
   border-color: rgba(180, 83, 9, 0.24);
 }
 
+.drawer-error-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.drawer-error-title svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--cinnabar);
+}
+
+.drawer-error-box.is-review .drawer-error-title svg {
+  color: var(--amber);
+}
+
 .drawer-error-box strong {
   display: block;
-  margin-bottom: 6px;
   color: var(--ink);
   font-size: 14px;
 }
@@ -694,13 +778,38 @@ function goTasks(): void {
   line-height: 1.55;
 }
 
-.preview-error {
-  padding: 10px 12px;
-  margin: 0 0 10px;
-  color: var(--cinnabar);
-  background: var(--cinnabar-faint);
+.form-error-banner {
+  margin-bottom: 12px;
+}
+
+.preview-pending {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 14px;
+  color: var(--ink-faint);
+  background: var(--paper);
+  border: 1px solid var(--line);
   border-radius: 10px;
   font-size: 13px;
+}
+
+.preview-pending i {
+  width: 7px;
+  height: 7px;
+  background: var(--indigo);
+  border-radius: 50%;
+  animation: preview-pulse 1.4s var(--ease) infinite;
+}
+
+@keyframes preview-pulse {
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .recommended-box {

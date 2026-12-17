@@ -1,3 +1,4 @@
+import { ElMessage } from 'element-plus'
 import { createRouter, createWebHistory } from 'vue-router'
 
 import MainLayout from '@/layouts/MainLayout.vue'
@@ -95,7 +96,7 @@ router.beforeEach(async (to) => {
     }
   }
 
-  if (to.name === 'login' && auth.isAuthenticated) {
+  if (to.name === 'login' && auth.isAuthenticated && !auth.loggingOut) {
     return { name: 'chat' }
   }
 
@@ -107,6 +108,10 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.adminOnly && !auth.isAdmin) {
+    ElMessage.warning({
+      message: '仅管理员可访问管理页面，已返回问答',
+      grouping: true,
+    })
     return { name: 'chat' }
   }
 

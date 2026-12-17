@@ -6,7 +6,6 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import BrandMark from '@/components/BrandMark.vue'
 import ProfileDialog from '@/components/ProfileDialog.vue'
 import { useAuthStore } from '@/stores/auth'
-import { useChatStore } from '@/stores/chat'
 
 interface NavItem {
   path: string
@@ -17,7 +16,6 @@ interface NavItem {
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
-const chat = useChatStore()
 const profileVisible = ref(false)
 
 const navItems: NavItem[] = [
@@ -54,11 +52,15 @@ function openProfile(): void {
   profileVisible.value = true
 }
 
-function handleLogout(): void {
-  chat.reset()
-  auth.logout()
+async function handleLogout(): Promise<void> {
+  auth.setLoggingOut(true)
+  try {
+    await router.replace({ name: 'login' })
+  } finally {
+    auth.logout()
+    auth.setLoggingOut(false)
+  }
   ElMessage.success('已退出登录')
-  void router.push({ name: 'login' })
 }
 
 function goLogin(): void {
@@ -129,7 +131,7 @@ function goLogin(): void {
     </header>
 
     <main class="app-main">
-      <RouterView v-slot="{ Component }">
+      <RouterView v-if="!auth.loggingOut" v-slot="{ Component }">
         <KeepAlive :include="cachedViews" :key="keepAliveKey">
           <component :is="Component" />
         </KeepAlive>

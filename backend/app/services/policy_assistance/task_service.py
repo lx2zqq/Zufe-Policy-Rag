@@ -164,6 +164,7 @@ async def create_personal_task(
     source_process_id: int | None = None,
     process_name: str | None = None,
     due_at: datetime | None = None,
+    note: str | None = None,
 ) -> dict[str, Any]:
     if source_evaluation_id is None and source_process_id is None and not (
         process_name and process_name.strip()
@@ -251,6 +252,8 @@ async def create_personal_task(
             }
         ]
         task_snapshot = {"custom": True}
+        if note and note.strip():
+            task_snapshot["note"] = note.strip()
 
     task = PersonalTask(
         user_id=user.id,

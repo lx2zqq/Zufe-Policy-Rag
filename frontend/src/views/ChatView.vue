@@ -21,6 +21,7 @@ import type { QaSessionSummary, RequestQaMode } from '@/api/qa'
 import AgentTracePanel from '@/components/AgentTracePanel.vue'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import ChatComposer from '@/components/ChatComposer.vue'
+import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import FeedbackDialog from '@/components/FeedbackDialog.vue'
 import RichAnswer from '@/components/RichAnswer.vue'
 import SessionSidebar from '@/components/SessionSidebar.vue'
@@ -827,13 +828,18 @@ function tokenTitle(message: ChatMessage): string {
                   <div class="assistant-main">
                     <AgentTracePanel
                       v-if="
-                        message.traceSteps.length ||
-                        message.status === 'streaming' ||
-                        message.fallbackReason
+                        auth.isAdmin
+                          ? message.traceSteps.length ||
+                            message.status === 'streaming' ||
+                            message.fallbackReason
+                          : message.status === 'streaming' || message.citations.length > 0
                       "
                       :steps="message.traceSteps"
                       :fallback-reason="message.fallbackReason"
                       :live="message.status === 'streaming'"
+                      :is-admin="auth.isAdmin"
+                      :citation-count="message.citations.length"
+                      @open-sources="openSourcePanel(message)"
                     />
 
                     <RichAnswer
@@ -844,7 +850,7 @@ function tokenTitle(message: ChatMessage): string {
                     />
 
                     <div
-                      v-if="message.status === 'streaming' && !message.content"
+                      v-if="auth.isAdmin && message.status === 'streaming' && !message.content"
                       class="streaming-line"
                     >
                       <i aria-hidden="true"></i>
@@ -859,12 +865,12 @@ function tokenTitle(message: ChatMessage): string {
                     <p v-if="message.status === 'aborted'" class="stream-note">
                       已停止生成。
                     </p>
-                    <p
+                    <ErrorBanner
                       v-if="message.status === 'error' && message.error"
-                      class="stream-note is-error"
-                    >
-                      {{ message.error }}
-                    </p>
+                      class="stream-error-banner"
+                      :message="message.error"
+                      compact
+                    />
 
                     <div
                       v-if="message.clarification && !clarificationResolved(message)"
@@ -906,7 +912,10 @@ function tokenTitle(message: ChatMessage): string {
                       </div>
                     </div>
 
-                    <div v-if="message.warnings.length" class="warning-note">
+                    <p v-if="message.warnings.length === 1" class="warning-inline">
+                      {{ message.warnings[0] }}
+                    </p>
+                    <div v-else-if="message.warnings.length > 1" class="warning-note">
                       <span class="warning-title">提示</span>
                       <ul class="warning-list">
                         <li v-for="(warning, warningIndex) in message.warnings" :key="warningIndex">
@@ -985,9 +994,12 @@ function tokenTitle(message: ChatMessage): string {
             </div>
 
             <p v-if="chat.sessionLoading" class="thread-status">载入中…</p>
-            <p v-if="chat.sessionError" class="thread-status is-error">
-              {{ chat.sessionError }}
-            </p>
+            <ErrorBanner
+              v-if="chat.sessionError"
+              class="thread-error-banner"
+              :message="chat.sessionError"
+              compact
+            />
             <div class="scroll-tail" aria-hidden="true"></div>
           </div>
         </div>
@@ -1016,8 +1028,8 @@ function tokenTitle(message: ChatMessage): string {
       </main>
 
       <aside
-        class="source-panel"
-        :class="{ open: sourcePanelOpen && sourceCitations.length > 0 }"
+        v-if="sourcePanelOpen && sourceCitations.length > 0"
+        class="source-panel open"
         aria-label="原文依据"
       >
         <div class="source-panel-inner">
@@ -1614,6 +1626,21 @@ function tokenTitle(message: ChatMessage): string {
   gap: 6px;
   align-items: center;
   min-width: 220px;
+}
+
+.stream-error-banner {
+  margin-top: 12px;
+}
+
+.thread-error-banner {
+  margin: 10px 0;
+}
+
+.warning-inline {
+  margin: 12px 0 0;
+  color: var(--ink-faint);
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
 .warning-note {

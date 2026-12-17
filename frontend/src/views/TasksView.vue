@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   deleteEvaluation,
@@ -25,9 +26,11 @@ import type { PersonalTask, PersonalTaskItem, TaskStatus } from '@/api/tasks'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import CitationEvidence from '@/components/assistance/CitationEvidence.vue'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
+import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
-import { errorMessage, formatDateTime } from '@/utils/display'
+import { errorMessage, formatDate, formatDateTime } from '@/utils/display'
 
 defineOptions({ name: 'TasksView' })
 
@@ -40,6 +43,9 @@ const OVERALL_BADGE_LABELS: Record<OverallStatus, string> = {
   needs_review: '需核实',
 }
 
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
 const freshness = useFreshnessStore()
 const seenTasksVersion = ref(freshness.tasksVersion)
 const seenRulesVersion = ref(freshness.assistanceRulesVersion)
@@ -51,7 +57,22 @@ const tasksLoading = ref(true)
 const tasksError = ref('')
 const activeTaskId = ref<number | null>(null)
 const updatingTaskStatus = ref(false)
+const updatingTaskDue = ref(false)
 const togglingItemId = ref<number | null>(null)
+
+const taskListRef = ref<HTMLElement | null>(null)
+const taskDetailRef = ref<HTMLElement | null>(null)
+const evalListRef = ref<HTMLElement | null>(null)
+const evalDetailRef = ref<HTMLElement | null>(null)
+
+const createDialogVisible = ref(false)
+const creatingCustomTask = ref(false)
+const createFormError = ref('')
+const createForm = reactive({
+  title: '',
+  dueDate: '',
+  note: '',
+})
 
 const evaluations = ref<EvaluationSummaryItem[]>([])
 const evaluationsLoading = ref(true)
@@ -92,10 +113,20 @@ const requiredPercent = computed(() => {
 })
 
 onMounted(() => {
+  if (!auth.isAuthenticated || auth.loggingOut) {
+    return
+  }
   void loadAllData()
 })
 
 onActivated(() => {
+  if (!auth.isAuthenticated || auth.loggingOut) {
+    return
+  }
+  const targetTaskId = routeTaskId()
+  if (targetTaskId !== null) {
+    void applyRouteTaskSelection(targetTaskId)
+  }
   if (
     seenTasksVersion.value !== freshness.tasksVersion ||
     seenRulesVersion.value !== freshness.assistanceRulesVersion
@@ -106,6 +137,19 @@ onActivated(() => {
   }
 })
 
+watch(
+  () => route.query.task,
+  () => {
+    if (route.name !== 'tasks') {
+      return
+    }
+    const targetTaskId = routeTaskId()
+    if (targetTaskId !== null) {
+      void applyRouteTaskSelection(targetTaskId)
+    }
+  },
+)
+
 watch(activeEvalId, (id) => {
   if (id !== null) {
     void loadEvaluationDetail(id)
@@ -114,12 +158,88 @@ watch(activeEvalId, (id) => {
   }
 })
 
+function routeTaskId(): number | null {
+  const raw = route.query.task
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (typeof value !== 'string' || !value.trim()) {
+    return null
+  }
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+function clearTaskQuery(): void {
+  if (!('task' in route.query)) {
+    return
+  }
+  const nextQuery = { ...route.query }
+  delete nextQuery.task
+  void router.replace({ path: route.path, query: nextQuery })
+}
+
+async function applyRouteTaskSelection(taskId: number): Promise<void> {
+  activeSection.value = 'tasks'
+  if (tasks.value.some((item) => item.id === taskId)) {
+    activeTaskId.value = taskId
+    clearTaskQuery()
+    return
+  }
+  await loadTasks(true)
+  if (tasks.value.some((item) => item.id === taskId)) {
+    activeTaskId.value = taskId
+  }
+  clearTaskQuery()
+}
+
+function toDateInputValue(iso?: string | null): string {
+  if (!iso) {
+    return ''
+  }
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) {
+    return ''
+  }
+  const year = parsed.getFullYear()
+  const month = String(parsed.getMonth() + 1).padStart(2, '0')
+  const day = String(parsed.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function toDueAtIso(dateValue: string): string | null {
+  const trimmed = dateValue.trim()
+  if (!trimmed) {
+    return null
+  }
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!match) {
+    return null
+  }
+  const localDate = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    23,
+    59,
+    0,
+  )
+  return localDate.toISOString()
+}
+
+function isTaskOverdue(task: PersonalTask): boolean {
+  if (!task.due_at || task.status === 'completed' || task.status === 'cancelled') {
+    return false
+  }
+  const dueMs = new Date(task.due_at).getTime()
+  return !Number.isNaN(dueMs) && dueMs < Date.now()
+}
+
 async function loadAllData(silent = false): Promise<void> {
   await Promise.all([loadTasks(silent), loadEvaluations(silent)])
 }
 
 async function loadTasks(silent = false): Promise<void> {
   const prevId = activeTaskId.value
+  const targetId = routeTaskId()
   if (!silent) {
     tasksLoading.value = true
     tasksError.value = ''
@@ -127,7 +247,11 @@ async function loadTasks(silent = false): Promise<void> {
   try {
     const items = await listTasks()
     tasks.value = items
-    if (prevId && items.some((item) => item.id === prevId)) {
+    if (targetId && items.some((item) => item.id === targetId)) {
+      activeSection.value = 'tasks'
+      activeTaskId.value = targetId
+      clearTaskQuery()
+    } else if (prevId && items.some((item) => item.id === prevId)) {
       activeTaskId.value = prevId
     } else {
       activeTaskId.value = items[0]?.id ?? null
@@ -320,6 +444,93 @@ function handleRecheckSaved(detail: EvaluationDetailResponse): void {
   })
 }
 
+function selectTask(taskId: number): void {
+  activeTaskId.value = taskId
+  if (window.matchMedia('(max-width: 860px)').matches) {
+    void nextTick(() => {
+      taskDetailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
+}
+
+function selectEvaluation(evalId: number): void {
+  activeEvalId.value = evalId
+  if (window.matchMedia('(max-width: 860px)').matches) {
+    void nextTick(() => {
+      evalDetailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
+}
+
+function scrollBackToList(target: 'tasks' | 'evaluations'): void {
+  const element = target === 'tasks' ? taskListRef.value : evalListRef.value
+  element?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+async function handleDueAtChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  await saveTaskDueAt(input.value)
+}
+
+async function saveTaskDueAt(dateValue: string): Promise<void> {
+  const task = activeTask.value
+  if (!task || updatingTaskDue.value) {
+    return
+  }
+  const nextDueAt = toDueAtIso(dateValue)
+  updatingTaskDue.value = true
+  try {
+    const updated = await updateTask(task.id, { due_at: nextDueAt })
+    replaceTaskInList(updated)
+    ElMessage.success(nextDueAt ? '截止时间已更新' : '已清除截止时间')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '更新截止时间失败'))
+  } finally {
+    updatingTaskDue.value = false
+  }
+}
+
+function openCreateDialog(): void {
+  createForm.title = ''
+  createForm.dueDate = ''
+  createForm.note = ''
+  createFormError.value = ''
+  createDialogVisible.value = true
+}
+
+function goProcesses(): void {
+  void router.push('/processes')
+}
+
+async function submitCreateTask(): Promise<void> {
+  if (creatingCustomTask.value) {
+    return
+  }
+  const title = createForm.title.trim()
+  if (!title) {
+    createFormError.value = '请输入事项标题'
+    return
+  }
+  createFormError.value = ''
+  creatingCustomTask.value = true
+  try {
+    const created = await createTask({
+      process_name: title,
+      due_at: toDueAtIso(createForm.dueDate),
+      note: createForm.note.trim() || null,
+    })
+    tasks.value = [created, ...tasks.value.filter((item) => item.id !== created.id)]
+    activeSection.value = 'tasks'
+    activeTaskId.value = created.id
+    createDialogVisible.value = false
+    ElMessage.success('已新建个人事项')
+  } catch (error) {
+    createFormError.value = errorMessage(error, '新建个人事项失败')
+  } finally {
+    creatingCustomTask.value = false
+  }
+}
+
 function handleRecheckTaskCreated(task: PersonalTask): void {
   replaceTaskInList(task)
   activeTaskId.value = task.id
@@ -334,12 +545,17 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
         <h2>我的事项</h2>
         <span class="self-tag">学生自主管理</span>
       </div>
-      <PillTabs
-        :model-value="activeSection"
-        :options="tabOptions"
-        aria-label="个人事项分类"
-        @change="changeSection"
-      />
+      <div class="topbar-actions">
+        <PillTabs
+          :model-value="activeSection"
+          :options="tabOptions"
+          aria-label="个人事项分类"
+          @change="changeSection"
+        />
+        <el-button type="primary" size="small" @click="openCreateDialog">
+          新建事项
+        </el-button>
+      </div>
     </header>
 
     <template v-if="activeSection === 'tasks'">
@@ -347,15 +563,19 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
         <span v-for="idx in 4" :key="idx" class="skeleton-line"></span>
       </div>
 
-      <p v-else-if="tasksError" class="error-panel surface">{{ tasksError }}</p>
+      <ErrorBanner v-else-if="tasksError" class="surface" :message="tasksError" />
 
       <div v-else-if="!tasks.length" class="empty-box surface">
         <strong>暂无个人办理事项</strong>
-        <p>可在「问答」或「办事清单」点击「按我的情况核对」并一键生成办理清单。</p>
+        <p>可从办事流程核对后自动生成，或手动新建待办事项。</p>
+        <div class="empty-actions">
+          <el-button @click="goProcesses">去办事流程核对</el-button>
+          <el-button type="primary" @click="openCreateDialog">新建事项</el-button>
+        </div>
       </div>
 
       <div v-else class="split-layout">
-        <aside class="list-pane surface">
+        <aside ref="taskListRef" class="list-pane surface">
           <div class="pane-head">
             <span>办理清单</span>
             <span>{{ tasks.length }}</span>
@@ -367,7 +587,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
               type="button"
               class="list-item"
               :class="{ active: task.id === activeTaskId }"
-              @click="activeTaskId = task.id"
+              @click="selectTask(task.id)"
             >
               <div class="item-top">
                 <strong>{{ task.process_name }}</strong>
@@ -377,16 +597,30 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                 <span>
                   必办 {{ task.progress.required_done }}/{{ task.progress.required_total }}
                 </span>
+                <span
+                  v-if="task.due_at"
+                  class="due-badge"
+                  :class="{ 'is-overdue': isTaskOverdue(task) }"
+                >
+                  截止 {{ formatDate(task.due_at) }}
+                </span>
                 <span>{{ formatDateTime(task.updated_at) }}</span>
               </div>
             </button>
           </div>
         </aside>
 
-        <section v-if="activeTask" class="detail-pane surface">
+        <section v-if="activeTask" ref="taskDetailRef" class="detail-pane surface">
           <header class="detail-head">
             <div>
               <div class="detail-kicker-row">
+                <button
+                  type="button"
+                  class="mobile-back-btn"
+                  @click="scrollBackToList('tasks')"
+                >
+                  ↑ 返回列表
+                </button>
                 <span class="self-badge">{{ activeTask.management_mode }}</span>
                 <span v-if="activeTask.snapshot.rule_title" class="source-note">
                   依据：{{ activeTask.snapshot.rule_title }}
@@ -417,6 +651,37 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
           </header>
 
           <div class="detail-body">
+            <div class="due-bar">
+              <label class="due-editor">
+                <span>截止时间</span>
+                <input
+                  type="date"
+                  class="due-input"
+                  :value="toDateInputValue(activeTask.due_at)"
+                  :disabled="updatingTaskDue"
+                  aria-label="截止时间"
+                  @change="handleDueAtChange"
+                />
+              </label>
+              <span v-if="activeTask.due_at" class="due-text" :class="{ 'is-overdue': isTaskOverdue(activeTask) }">
+                {{ formatDate(activeTask.due_at) }}{{ isTaskOverdue(activeTask) ? '（已逾期）' : '' }}
+              </span>
+              <span v-else class="due-text is-unset">未设置</span>
+              <button
+                v-if="activeTask.due_at"
+                type="button"
+                class="due-clear-btn"
+                :disabled="updatingTaskDue"
+                @click="saveTaskDueAt('')"
+              >
+                清除
+              </button>
+            </div>
+
+            <div v-if="activeTask.snapshot.note" class="custom-note-box">
+              <strong>备注</strong>
+              <p>{{ activeTask.snapshot.note }}</p>
+            </div>
             <div class="progress-box">
               <div class="progress-label">
                 <span>必办完成进度</span>
@@ -487,7 +752,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
         <span v-for="idx in 4" :key="idx" class="skeleton-line"></span>
       </div>
 
-      <p v-else-if="evaluationsError" class="error-panel surface">{{ evaluationsError }}</p>
+      <ErrorBanner v-else-if="evaluationsError" class="surface" :message="evaluationsError" />
 
       <div v-else-if="!evaluations.length" class="empty-box surface">
         <strong>暂无历史核对记录</strong>
@@ -495,7 +760,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
       </div>
 
       <div v-else class="split-layout">
-        <aside class="list-pane surface">
+        <aside ref="evalListRef" class="list-pane surface">
           <div class="pane-head">
             <span>核对报告</span>
             <span>{{ evaluations.length }}</span>
@@ -507,7 +772,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
               type="button"
               class="list-item"
               :class="{ active: ev.id === activeEvalId }"
-              @click="activeEvalId = ev.id"
+              @click="selectEvaluation(ev.id)"
             >
               <div class="item-top">
                 <strong>{{ ev.title }}</strong>
@@ -524,15 +789,22 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
           </div>
         </aside>
 
-        <section class="detail-pane surface">
+        <section ref="evalDetailRef" class="detail-pane surface">
           <div v-if="evalDetailLoading" class="loading-panel">
             <span v-for="idx in 4" :key="idx" class="skeleton-line"></span>
           </div>
-          <p v-else-if="evalDetailError" class="error-panel">{{ evalDetailError }}</p>
+          <ErrorBanner v-else-if="evalDetailError" class="detail-error-banner" :message="evalDetailError" />
           <template v-else-if="evalDetail">
             <header class="detail-head">
               <div>
                 <div class="detail-kicker-row">
+                  <button
+                    type="button"
+                    class="mobile-back-btn"
+                    @click="scrollBackToList('evaluations')"
+                  >
+                    ↑ 返回列表
+                  </button>
                   <span class="self-badge">历史核对快照 v{{ evalDetail.revision }}</span>
                   <span class="source-note">{{ formatDateTime(evalDetail.created_at) }}</span>
                 </div>
@@ -587,6 +859,59 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
       </div>
     </template>
 
+    <el-dialog
+      v-model="createDialogVisible"
+      title="新建个人事项"
+      width="min(440px, 92vw)"
+      :close-on-click-modal="true"
+    >
+      <form class="create-task-form" @submit.prevent="submitCreateTask">
+        <ErrorBanner v-if="createFormError" :message="createFormError" compact />
+
+        <label class="create-field">
+          <span>事项标题 <em>*</em></span>
+          <el-input
+            v-model="createForm.title"
+            maxlength="200"
+            placeholder="例如：准备期末缓考证明材料"
+          />
+        </label>
+
+        <label class="create-field">
+          <span>截止时间（可选）</span>
+          <input
+            v-model="createForm.dueDate"
+            type="date"
+            class="due-input is-full"
+          />
+        </label>
+
+        <label class="create-field">
+          <span>备注（可选）</span>
+          <el-input
+            v-model="createForm.note"
+            type="textarea"
+            :rows="3"
+            maxlength="1000"
+            placeholder="补充办理地点、材料清单或提醒"
+          />
+        </label>
+      </form>
+
+      <template #footer>
+        <div class="dialog-foot">
+          <el-button @click="createDialogVisible = false">取消</el-button>
+          <el-button
+            type="primary"
+            :loading="creatingCustomTask"
+            @click="submitCreateTask"
+          >
+            创建事项
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
+
     <AssistanceDrawer
       v-model="recheckDrawerVisible"
       :rule-key="recheckRuleKey"
@@ -615,6 +940,14 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   display: flex;
   gap: 10px;
   align-items: center;
+}
+
+.topbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  max-width: 100%;
 }
 
 .topbar-copy h2 {
@@ -669,6 +1002,14 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   font-size: 13.5px;
 }
 
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+  margin-top: 18px;
+}
+
 .split-layout {
   display: grid;
   grid-template-columns: minmax(250px, 0.72fr) minmax(0, 1.28fr);
@@ -679,6 +1020,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
 .list-pane,
 .detail-pane {
   overflow: hidden;
+  scroll-margin-top: calc(var(--nav-height) + 12px);
 }
 
 .pane-head {
@@ -1025,9 +1367,157 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   line-height: 1.55;
 }
 
+.due-badge {
+  color: var(--indigo);
+  font-weight: 500;
+}
+
+.due-badge.is-overdue {
+  color: var(--cinnabar);
+}
+
+.detail-error-banner {
+  margin: 18px;
+}
+
+.mobile-back-btn {
+  display: none;
+  padding: 2px 9px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.14);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.due-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 9px 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.due-editor {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.due-input {
+  height: 30px;
+  padding: 0 9px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.due-input.is-full {
+  width: 100%;
+  height: 36px;
+}
+
+.due-text {
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.due-text.is-overdue {
+  color: var(--cinnabar);
+  font-weight: 600;
+}
+
+.due-text.is-unset {
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+}
+
+.due-clear-btn {
+  padding: 2px 8px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.due-clear-btn:hover:not(:disabled) {
+  color: var(--cinnabar);
+  border-color: rgba(178, 58, 43, 0.25);
+}
+
+.custom-note-box {
+  padding: 10px 13px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.custom-note-box strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.custom-note-box p {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.create-task-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.create-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.create-field > span {
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.create-field em {
+  color: var(--cinnabar);
+  font-style: normal;
+}
+
+.dialog-foot {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
 @media (max-width: 860px) {
   .split-layout {
     grid-template-columns: 1fr;
+  }
+
+  .mobile-back-btn {
+    display: inline-flex;
+    align-items: center;
   }
 
   .detail-head,

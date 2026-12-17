@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import BrandMark from '@/components/BrandMark.vue'
@@ -30,6 +30,32 @@ const registerForm = reactive({
 })
 
 const studentTypes = ['本科生', '硕士研究生', '博士研究生']
+
+const redirectHint = computed(() => {
+  const target = route.query.redirect
+  if (typeof target !== 'string' || !target.startsWith('/') || target.startsWith('//')) {
+    return ''
+  }
+  if (target.startsWith('/tasks')) {
+    return '登录后继续查看我的事项'
+  }
+  if (target.startsWith('/chat')) {
+    return '登录后继续使用政策问答'
+  }
+  if (target.startsWith('/versions')) {
+    return '登录后继续浏览政策库'
+  }
+  if (target.startsWith('/processes')) {
+    return '登录后继续查看办事清单'
+  }
+  if (target.startsWith('/notices')) {
+    return '登录后继续查看通知与校历'
+  }
+  if (target.startsWith('/admin')) {
+    return '请使用管理员账号登录'
+  }
+  return '登录后继续访问目标页面'
+})
 
 function switchMode(nextMode: AuthMode): void {
   mode.value = nextMode
@@ -166,6 +192,8 @@ async function submitRegister(): Promise<void> {
               注册
             </button>
           </div>
+
+          <p v-if="redirectHint" class="redirect-hint">{{ redirectHint }}</p>
 
           <form
             v-if="mode === 'login'"
@@ -502,6 +530,18 @@ async function submitRegister(): Promise<void> {
     0 1px 2px rgba(15, 23, 42, 0.06),
     0 4px 9px -5px rgba(30, 58, 95, 0.24);
   font-weight: 600;
+}
+
+.redirect-hint {
+  margin: -12px 0 18px;
+  padding: 7px 12px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.1);
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
 }
 
 .auth-form {
