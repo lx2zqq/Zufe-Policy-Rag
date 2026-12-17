@@ -15,6 +15,7 @@
 - **AUTO 智能路由**：默认请求模式为 `AUTO`，由零额外 LLM 调用的确定性路由器按意图、跨文件特征、精确条款定位、多轮指代与身份槽位分流：高频单点事实、时效通知/校历与单政策条件问答走 `G2` 快路径；版本对比、流程核对、跨文件/精确条款定位及高歧义身份问题走 `G3` Agent。`G2` 零证据时自动升级 `G3` 重查一次，且升级后禁止回退重跑 `G2`，避免死循环；管理员仍可显式指定 `G0`–`G3` 做对照实验。
 - **条款级引用核验与拒答**：全角/半角引用归一化并重排为连续编号，回答中的 `[n]` 可直接定位到具体政策条款或来源原文；后置校验拦截越界编号、缺失引用与过期信息，无有效证据时直接拒答。
 - **四渠道真增量同步与完整管理后台**：统一 `open` / `zufe` / `xsgl` / `jwc` 四个来源渠道，支持通知认证水位线回溯、内容更新重抓、单条删除拉黑防复抓与政策/通知双向转换；后台覆盖知识库九项健康指标、文档上传/解析/全量重切、版本关系登记、BM25 热重建、同步变更明细、教务会话过期提醒、反馈核验与用户管理；学生端覆盖问答、版本对比、10 项结构化办事流程与时效通知。
+- **确定性政策条件辅助核对与个人办理事项**：支持从问答回答或办事清单进入“按我的情况核对”（首批 P0 覆盖本科普通课程缓考、补考、优秀学生奖学金一/二/三等），采用 Pydantic 严格校验的受限条件树与 `Decimal` 精确学分公式（禁用大模型算条件），自动识别缺失项、政策与指南口径冲突及排除项，支持保存不可变报告快照并在「我的事项」（`/tasks`）中跟踪勾选进度；关联政策修订/废止或通知过期时自动标为 `needs_review` 并阻断新核对，由管理员在后台「核对规则」Tab 复核并发布新版。
 
 ## 系统架构
 
@@ -69,7 +70,7 @@ flowchart TB
 | 前端 | Vue 3 · TypeScript · Vite · Pinia · Vue Router · Element Plus |
 | 数据库 | PostgreSQL 16 + pgvector，`VECTOR(1024)` + HNSW 余弦索引（离线单测使用 `aiosqlite`） |
 | 部署 | Docker Compose · Nginx（History 回退与 SSE 反代不缓冲） |
-| 质量 | Ruff · pytest（359 条后端自动化用例）· `vue-tsc` 严格类型检查 |
+| 质量 | Ruff · pytest（412 条后端自动化用例）· `vue-tsc` 严格类型检查 |
 
 外部模型通过统一封装接入，Embedding、Rerank 与对话生成可独立降级；评测统计仅依赖 Python 标准库，不引入 numpy/scipy 等科学计算依赖。
 
@@ -114,6 +115,7 @@ source .venv/bin/activate        # Windows PowerShell: .\.venv\Scripts\Activate.
 python -m pip install -e ".[dev]"
 alembic upgrade head
 python -m app.cli seed-admin
+python -m app.cli seed-policy-rules --activate
 uvicorn app.main:app --reload --port 8000
 
 # 3. 启动前端（新终端）
@@ -133,10 +135,10 @@ Windows Git Bash 使用 `source .venv/Scripts/activate`，macOS / Linux 使用 `
 ├── backend/
 │   ├── app/                 # FastAPI 路由、服务层（检索/Agent/核验/入库/管理）、模型与 CLI
 │   ├── alembic/             # 数据库迁移脚本
-│   └── tests/               # 离线回归、API、切片、版本隔离与同步测试（359 条用例）
+│   └── tests/               # 离线回归、API、切片、版本隔离、条件核对与同步测试（412 条用例）
 ├── frontend/
-│   └── src/                 # 游客页、问答、版本对比、流程、通知与管理后台
-├── eval/                    # 54 题种子集、指标、评测与 kappa 脚本
+│   └── src/                 # 游客页、问答、版本对比、流程、我的事项、通知与管理后台
+├── eval/                    # 54 题种子集、15 题条件核对边界集、指标、评测与对照脚本
 ├── scripts/                 # 四渠道采集、入库与流程清单抽取
 ├── docs/                    # SPEC.md（规格）与 OPERATIONS.md（运维）
 ├── docker-compose.yml       # db + backend + frontend 全栈编排
@@ -190,4 +192,4 @@ Windows Git Bash 使用 `source .venv/Scripts/activate`，macOS / Linux 使用 `
 | [eval/dataset/](eval/dataset/) | 54 题开发/测试种子集与评测数据格式示例 |
 | [frontend/.env.example](frontend/.env.example) | 前后端分离部署时的前端 API 前缀模板 |
 
-> 使用边界：系统不进行个人资格判定，流程缺失字段不允许模型猜测补全；教务内网通知仅通过管理员本机人工登录授权会话（可选 Playwright 依赖）抓取，不绕过认证或存储明文密码。
+> 使用边界：自由问答仅用于政策查询与辅助理解，不自行推定个人资格，流程缺失字段不允许模型猜测补全；独立条件核对模块仅在学生主动确认并填写条件后对公开可计算条件逐项辅助核对并绑定原文依据，结果不代表学校最终审批；教务内网通知仅通过管理员本机人工登录授权会话（可选 Playwright 依赖）抓取，不绕过认证或存储明文密码。

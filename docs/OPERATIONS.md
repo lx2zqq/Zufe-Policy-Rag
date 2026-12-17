@@ -321,6 +321,20 @@ docker compose exec db psql -U postgres -d zufe_policy -c "SELECT notice_type, c
 docker compose exec db psql -U postgres -d zufe_policy -c "SELECT process_name, steps_json FROM process_checklists ORDER BY id;"
 ```
 
+### 5.4 政策条件核对种子规则导入与演示准备
+
+语料入库并完成流程清单抽取后，可执行以下命令按文号、条款号与原文 URL 幂等绑定 P0 核对规则（`defer_exam`、`makeup_exam`、`scholarship_excellent_student`）：
+
+```powershell
+# 先预览绑定状态与待绑定清单，不写库
+.\backend\.venv\Scripts\python.exe -m app.cli seed-policy-rules --dry-run
+
+# 写入并在所有来源有效绑定时直接激活规则
+.\backend\.venv\Scripts\python.exe -m app.cli seed-policy-rules --activate
+```
+
+若库内尚未包含浙财大〔2026〕311 号、浙财大〔2025〕302 号或教务处《缓考申请注意事项》（`1051/7136.htm`），命令会保留规则为 `draft` 状态并打印精确的待绑定来源清单，不硬编码自增 ID。
+
 ---
 
 ## 6. 向量化与 BM25 索引
@@ -603,6 +617,21 @@ npm run dev
 11. 管理员打开“管理后台”，确认九项健康指标、BM25 同步状态、通知同步状态与上次同步时间；各 Tab 可加载文档、版本关系、通知与反馈列表，并可点击“立即同步通知”。
 12. 窄屏或手机尺寸下确认问答页出现“会话/证据”抽屉入口，核心页面无横向溢出。
 
+### 9.4 政策条件辅助核对三段演示流程
+
+1. **缓考申请（口径冲突对比 + 个人办理事项闭环）**：
+   - 在「问答」咨询缓考或打开「办事清单 — 缓考申请」，点击「按我的情况核对」打开核对抽屉。
+   - 依次选择全日制普通本科生、普通课程期末考核、考试尚未开始、因病住院/急诊留院观察、二级甲等医院证明材料。
+   - 观察结论进入 `需人工核实`，并列展示正式办法（浙财大〔2026〕311 号第二十八条：校医院或二甲及以上）与教务处办事指南（2025-03-05：三甲病假条）双栏对比；点击「定位原文」直接跳转并高亮对应条款。
+   - 点击「保存核对报告」并「生成个人办理事项」，进入「我的事项」（`/tasks`）勾选“联系学院教学办或教务处确认”子项，刷新页面验证进度与「学生自主管理」标识持久化。
+2. **优秀学生奖学金（`Decimal` 学分公式边界 + 回问答追问）**：
+   - 在「办事清单 — 奖助学金申请」或问答页面进入优秀学生奖学金核对，填写入学非毕业学年、无处分/欠费/警告/挂科及 `L=4, K=2, T=160, P=50, C=36.66`，验证系统精确判定未达 `N ≈ 36.67` 学分下限；改为 `C=36.67` 且一等排名 `10%`、最低分 `75` 分时，量化条件转为满足，同时显式提示第五条定性评议、第二十七条与单项奖学金不可同时申请及学院/学校公示要求。
+   - 点击「带公开条款回问答追问」，系统仅带入公开文号与条款草稿跳转 `/chat`，不泄露个人隐私表单字段。
+3. **来源变更治理与管理端复核发布**：
+   - 管理员将关联政策修订/废止或标记《缓考申请注意事项》通知过期后，在管理后台「核对规则」Tab 点击「一键复查来源」。
+   - 关联规则自动置为 `待复核（needs_review）`，学生端发起新核对被 409 阻断；学生在「我的事项 — 历史核对记录」中仍可查看旧报告快照，并看到醒目的「依据已变更，请重新核对」告警。
+   - 管理员在「核对规则」Tab 对待复核规则点击「复制草稿」→「编辑」更新来源绑定→「校验试算」→「发布」，同事务归档旧版并激活新版后，学生端恢复核对。
+
 ---
 
 ## 10. 评测与人工复核
@@ -762,23 +791,41 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 5. 先 `--limit` 小样本回归，再全量运行；
 6. 扩充至 200–240 题时保持六类题型与版本/通知题各 30–40 题的比例。
 
+### 10.6 纯 RAG vs 确定性规则引擎对照实验
+
+`eval/dataset/assistance_cases.jsonl` 收录 15 条覆盖缓考、补考、优秀学生奖学金边界条件与学分计算的复合样例（`ASSIST-01`–`ASSIST-15`），可通过 `eval/compare_rag_vs_rules.py` 进行验证与对照：
+
+```powershell
+# 离线验证确定性规则引擎（不连接数据库或大模型，输出 summary.md 与 results.json）
+.\backend\.venv\Scripts\python.exe -m eval.compare_rag_vs_rules --offline
+
+# 在线对照模式（需已入库 PostgreSQL 与 DEEPSEEK_API_KEY 等模型凭据）
+.\backend\.venv\Scripts\python.exe -m eval.compare_rag_vs_rules --with-rag --modes G2,AUTO
+```
+
 ---
 
 ## 11. 数据库 Schema
 
-系统按 SPEC 第 5 节建立 9 张表：
+系统按 SPEC 第 5 节建立 15 张表（经 Alembic `0001`–`0006` 迁移管理）：
 
 1. `users`
 2. `policy_documents`
 3. `policy_relations`
 4. `policy_chunks`
 5. `notice_snapshots`
-6. `process_checklists`
-7. `qa_sessions`
-8. `qa_records`
-9. `feedbacks`
+6. `notice_chunks`
+7. `process_checklists`
+8. `qa_sessions`
+9. `qa_records`
+10. `feedbacks`
+11. `policy_rules`
+12. `policy_evaluations`
+13. `policy_evaluation_items`
+14. `personal_tasks`
+15. `personal_task_items`
 
-`policy_chunks.embedding` 与 `notice_snapshots.embedding` 使用 `VECTOR(1024)`，并建立 HNSW 余弦距离索引；其他业务索引、唯一约束与外键均由 Alembic 初始迁移创建。
+`policy_chunks.embedding`、`notice_snapshots.embedding` 与 `notice_chunks.embedding` 使用 `VECTOR(1024)`，并建立 HNSW 余弦距离索引；`policy_rules`（按 `rule_key` 唯一 `active`）与 `personal_tasks`（按 `(user_id, source_evaluation_id)` 非空唯一）均声明 PostgreSQL/SQLite 双兼容部分唯一索引。
 
 ---
 
@@ -827,6 +874,26 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | `GET` | `/admin/feedbacks` | 查看学生反馈 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈 |
 | `GET` | `/admin/health-report` | 知识库健康报告 |
+| `GET` | `/assistance/scenarios` | 查询已激活的公开核对场景目录（可匿名访问） |
+| `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取核对表单 Schema 与来源依据 |
+| `POST` | `/assistance/preview` | 实时确定性条件试算（不落库，禁止返回 `eligible`） |
+| `POST` | `/assistance/evaluations` | 保存核对报告与快照（校验本人 `qa_record_id`） |
+| `GET` | `/assistance/evaluations` | 当前用户历史核对报告列表 |
+| `GET` | `/assistance/evaluations/{id}` | 单份历史核对报告详情与来源变更提示 |
+| `DELETE` | `/assistance/evaluations/{id}` | 删除当前用户历史核对报告 |
+| `POST` | `/me/tasks` | 从核对报告（幂等）或流程清单生成个人办理事项 |
+| `GET` | `/me/tasks` | 当前用户个人办理清单列表 |
+| `GET` | `/me/tasks/{id}` | 个人办理事项详情与子项进度 |
+| `PATCH` | `/me/tasks/{id}` | 更新个人办理事项状态或截止日期 |
+| `PATCH` | `/me/tasks/{id}/items/{item_id}` | 勾选/取消勾选子项并持久化 |
+| `DELETE` | `/me/tasks/{id}` | 删除当前用户个人办理事项 |
+| `GET` | `/admin/assistance/rules` | 管理端查询全部核对规则与版本状态 |
+| `POST` | `/admin/assistance/rules` | 新建规则或基于旧版复制草稿 |
+| `PATCH` | `/admin/assistance/rules/{id}` | 编辑草稿或 `needs_review` 规则 |
+| `POST` | `/admin/assistance/rules/{id}/validate` | 校验规则定义、来源与样例试算 |
+| `POST` | `/admin/assistance/rules/{id}/publish` | 同事务归档旧生效版并发布新版 |
+| `POST` | `/admin/assistance/rules/{id}/archive` | 归档指定核对规则 |
+| `POST` | `/admin/assistance/recheck-sources` | 全量复查生效规则关联来源一致性 |
 
 鉴权请求头：
 
@@ -834,7 +901,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 Authorization: Bearer <access_token>
 ```
 
-> 共 31 个路径方法（4 系统与认证 + 11 学生端 + 1 政策元数据 + 15 管理端）。`GET /policies`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 免登录开放；携带非法 Token 时仍返回 401。问答接口需登录；非管理员默认使用 `AUTO` 智能路由并忽略 `ablation`，管理员可显式指定 `AUTO/G0/G1/G2/G3` 或 `A1/A2/A3`。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
+> 全库共 66 个 OpenAPI 路径方法（含 20 个条件核对与个人事项端点）。`GET /policies`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 与 `GET /assistance/scenarios` 免登录开放（仅返回公开目录）；携带非法 Token 时仍返回 401。个人报告与事项接口强制登录且跨用户隔离返回 404；管理端接口强制管理员权限。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
 
 ---
 
@@ -878,8 +945,8 @@ docker compose ps
 
 ## 14. 安全与使用边界
 
-- 系统仅用于政策查询与辅助理解，不替代学校有关部门的正式解释。
-- 不进行个人资格判定，不根据个人数据输出“符合/不符合”的绝对结论。
+- 系统自由问答仅用于政策查询与辅助理解，不自行推定个人资格、不替代学校有关部门的正式解释。
+- 独立确定性规则模块仅在学生主动确认并填写条件后对公开可计算条件逐项辅助核对并绑定原文依据，严禁由大模型充当规则计算器或输出绝对审批结论。
 - 不绕过统一身份认证、不自动破解验证码；教务处「校内通知」仅通过人工登录后复用本地浏览器会话，会话过期时跳过认证栏目。
 - 办事流程中缺失字段统一标注“未在公开材料中找到”，不允许模型猜测补全。
 - JWT 密钥和管理员密码不得使用模板默认值进入生产环境。
