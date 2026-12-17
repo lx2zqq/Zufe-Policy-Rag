@@ -152,7 +152,7 @@ async def evaluate_rag_online(
 
     from app.core.config import settings
     from app.core.database import AsyncSessionLocal
-    from app.services.llm import LLMClients
+    from app.services.llm import build_llm_clients
     from app.services.qa.service import QAService
     from app.services.retrieval.bm25_index import bm25_index
 
@@ -161,7 +161,7 @@ async def evaluate_rag_online(
     if not settings.database_url or "sqlite" in settings.database_url:
         raise RuntimeError("在线对照需要连接已入库的 PostgreSQL 数据库")
 
-    clients = LLMClients()
+    clients = build_llm_clients()
     service = QAService(
         deepseek=clients.deepseek,
         embedding=clients.embedding,
