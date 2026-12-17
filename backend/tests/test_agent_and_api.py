@@ -1925,14 +1925,14 @@ async def test_stream_invalid_session_returns_unified_error(
     assert response.json()["code"] == "SESSION_NOT_FOUND"
 
 
-def test_openapi_contains_all_46_operations() -> None:
+def test_openapi_contains_all_59_operations() -> None:
     spec = create_app().openapi()
     operations = {
         (method.upper(), path)
         for path, methods in spec["paths"].items()
         for method in methods
     }
-    assert len(operations) == 46
+    assert len(operations) == 59
     expected = {
         ("PATCH", "/api/v1/auth/me"),
         ("POST", "/api/v1/auth/change-password"),
@@ -1976,5 +1976,18 @@ def test_openapi_contains_all_46_operations() -> None:
         ("GET", "/api/v1/admin/feedbacks"),
         ("PATCH", "/api/v1/admin/feedbacks/{id}"),
         ("GET", "/api/v1/admin/health-report"),
+        ("GET", "/api/v1/assistance/scenarios"),
+        ("GET", "/api/v1/assistance/scenarios/{rule_key}/schema"),
+        ("POST", "/api/v1/assistance/preview"),
+        ("POST", "/api/v1/assistance/evaluations"),
+        ("GET", "/api/v1/assistance/evaluations"),
+        ("GET", "/api/v1/assistance/evaluations/{evaluation_id}"),
+        ("DELETE", "/api/v1/assistance/evaluations/{evaluation_id}"),
+        ("POST", "/api/v1/me/tasks"),
+        ("GET", "/api/v1/me/tasks"),
+        ("GET", "/api/v1/me/tasks/{task_id}"),
+        ("PATCH", "/api/v1/me/tasks/{task_id}"),
+        ("PATCH", "/api/v1/me/tasks/{task_id}/items/{item_id}"),
+        ("DELETE", "/api/v1/me/tasks/{task_id}"),
     }
     assert expected <= operations

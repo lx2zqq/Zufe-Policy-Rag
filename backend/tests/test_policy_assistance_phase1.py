@@ -1,0 +1,753 @@
+"""Phase 1 政策条件辅助核对与个人办理事项单元测试与集成测试。"""
+
+from __future__ import annotations
+
+import importlib.util
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine, inspect, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import get_db
+from app.core.errors import AppError
+from app.core.security import create_access_token, hash_password
+from app.main import create_app
+from app.models.assistance import (
+    PersonalTask,
+    PolicyEvaluation,
+    PolicyRule,
+)
+from app.models.base import Base
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyChunk, PolicyDocument
+from app.models.qa import QaRecord, QaSession
+from app.models.user import User
+from app.services.policy_assistance.rule_engine import evaluate_rule
+from app.services.policy_assistance.rule_validator import (
+    validate_rule_definition,
+    validate_user_input,
+)
+from app.services.policy_assistance.schemas import DISCLAIMER_TEXT, SELF_MANAGED_LABEL
+from app.services.policy_assistance.seed_loader import (
+    load_seed_payloads,
+    seed_policy_rules,
+)
+
+
+@pytest_asyncio.fixture
+async def assistance_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    yield factory
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def assistance_client(
+    assistance_db: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncClient]:
+    app = create_app()
+
+    async def override_get_db() -> AsyncIterator[AsyncSession]:
+        async with assistance_db() as session:
+            try:
+                yield session
+            except Exception:
+                await session.rollback()
+                raise
+
+    app.dependency_overrides[get_db] = override_get_db
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+async def _seed_fixtures(
+    factory: async_sessionmaker[AsyncSession],
+) -> dict[str, Any]:
+    async with factory() as session:
+        stu1 = User(
+            username="stu_one",
+            password_hash=hash_password("Pass123456"),
+            role="student",
+            grade="2024",
+            student_type="本科生",
+            is_active=True,
+        )
+        stu2 = User(
+            username="stu_two",
+            password_hash=hash_password("Pass123456"),
+            role="student",
+            grade="2023",
+            student_type="研究生",
+            is_active=True,
+        )
+        session.add_all([stu1, stu2])
+        await session.flush()
+
+        qa_s1 = QaSession(user_id=stu1.id, title="缓考咨询")
+        qa_s2 = QaSession(user_id=stu2.id, title="他人咨询")
+        session.add_all([qa_s1, qa_s2])
+        await session.flush()
+
+        qa_r1 = QaRecord(session_id=qa_s1.id, question="缓考怎么申请", answer="考前申请")
+        qa_r2 = QaRecord(session_id=qa_s2.id, question="他人问题", answer="他人回答")
+        session.add_all([qa_r1, qa_r2])
+
+        doc_311 = PolicyDocument(
+            title="浙江财经大学本科生课程考核管理办法",
+            doc_number="浙财大〔2026〕311号",
+            source_portal="open",
+            source_url="https://open.zufe.edu.cn/26-311.pdf",
+            status="effective",
+            content_hash="hash_311_effective",
+        )
+        session.add(doc_311)
+        await session.flush()
+
+        session.add_all(
+            [
+                PolicyChunk(
+                    document_id=doc_311.id,
+                    clause_number="第二十八条",
+                    content="第二十八条 因病住院、急诊留院观察者（需提供校医院或二级甲等以上医院证明材料）……",
+                    chunk_index=0,
+                ),
+                PolicyChunk(
+                    document_id=doc_311.id,
+                    clause_number="第三十条",
+                    content="第三十条 除尔雅、标注不参与缓补考等特殊课程外，所有课程由学校统一组织缓补考。",
+                    chunk_index=1,
+                ),
+            ]
+        )
+
+        notice_7136 = NoticeSnapshot(
+            title="缓考申请注意事项",
+            source_portal="jwc",
+            notice_type="guide",
+            source_url="https://jwc.zufe.edu.cn/info/1051/7136.htm",
+            content="身体原因需提供三甲医院医学诊断证明书（病假条）……",
+            is_expired=False,
+        )
+        checklist = ProcessChecklist(
+            process_name="缓考申请",
+            category="教学事务",
+            steps_json={"steps": ["考前登录教务系统申请"], "materials": "诊断证明"},
+        )
+        session.add_all([notice_7136, checklist])
+        await session.commit()
+
+        seed_res = await seed_policy_rules(session, dry_run=False, activate=True)
+        assert not seed_res.has_unbound
+
+        return {
+            "stu1_id": stu1.id,
+            "stu2_id": stu2.id,
+            "stu1_token": create_access_token(str(stu1.id), stu1.role)[0],
+            "stu2_token": create_access_token(str(stu2.id), stu2.role)[0],
+            "qa_r1_id": qa_r1.id,
+            "qa_r2_id": qa_r2.id,
+            "doc_311_id": doc_311.id,
+            "notice_7136_id": notice_7136.id,
+            "checklist_id": checklist.id,
+        }
+
+
+def _auth_header(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_rule_engine_operators_decimal_and_tristate() -> None:
+    input_schema_json = {
+        "fields": [
+            {"key": "flag", "label": "布尔标记", "type": "boolean"},
+            {"key": "score", "label": "最低分", "type": "number"},
+            {"key": "rank", "label": "排名", "type": "number"},
+            {"key": "c_val", "label": "学年学分", "type": "number"},
+            {"key": "t_val", "label": "总学分", "type": "number"},
+            {"key": "p_val", "label": "已修学分", "type": "number"},
+            {"key": "l_val", "label": "学制", "type": "integer"},
+            {"key": "k_val", "label": "学年K", "type": "integer"},
+        ]
+    }
+    sources_json = [
+        {
+            "source_key": "s1",
+            "kind": "policy",
+            "title": "测试办法",
+            "excerpt": "测试摘录",
+        }
+    ]
+    expression_json = {
+        "op": "all",
+        "children": [
+            {
+                "op": "not",
+                "condition_key": "not_flag",
+                "label": "排除项为否",
+                "record_item": True,
+                "child": {
+                    "op": "eq",
+                    "condition_key": "flag_inner",
+                    "label": "内部",
+                    "field": "flag",
+                    "value": True,
+                    "record_item": False,
+                },
+            },
+            {
+                "op": "gte",
+                "condition_key": "score_min",
+                "label": "单科最低分",
+                "field": "score",
+                "value": 75,
+            },
+            {
+                "op": "lte",
+                "condition_key": "rank_max",
+                "label": "排名上限",
+                "field": "rank",
+                "value": 10,
+            },
+            {
+                "op": "credit_floor_met",
+                "condition_key": "credit_floor",
+                "label": "修读学分下限",
+                "params": {
+                    "C": "c_val",
+                    "T": "t_val",
+                    "P": "p_val",
+                    "L": "l_val",
+                    "K": "k_val",
+                },
+                "source_keys": ["s1"],
+            },
+        ],
+    }
+    schema, expr, srcs, actions = validate_rule_definition(
+        input_schema_json, expression_json, sources_json, {}
+    )
+
+    # 精确小数测试：T=160, P=40, L=4, K=2 -> 剩余 3 年，要求 (160-40)/3 = 40；
+    # 取 T=160, P=0, L=3, K=1 -> 160/3 = 53.3333...；C=53.33 应严格不满足，53.34 应满足。
+    norm_fail = validate_user_input(
+        schema,
+        expr,
+        {
+            "flag": False,
+            "score": 75,
+            "rank": 0,  # 0 必须被视为有效值而非 missing
+            "c_val": "53.33",
+            "t_val": 160,
+            "p_val": 0,
+            "l_val": 3,
+            "k_val": 1,
+        },
+    )
+    out_fail = evaluate_rule(
+        input_schema=schema,
+        expression=expr,
+        sources=srcs,
+        actions=actions,
+        normalized_input=norm_fail,
+    )
+    assert out_fail.overall_status == "unsatisfied"
+    items_map = {item.condition_key: item for item in out_fail.items}
+    assert items_map["not_flag"].status == "satisfied"  # flag=False 取反后为 satisfied
+    assert items_map["rank_max"].status == "satisfied"  # 0 <= 10 为 satisfied
+    assert items_map["credit_floor"].status == "unsatisfied"
+
+    norm_pass = validate_user_input(
+        schema,
+        expr,
+        {
+            "flag": False,
+            "score": 75,
+            "rank": 10,
+            "c_val": "53.34",
+            "t_val": 160,
+            "p_val": 0,
+            "l_val": 3,
+            "k_val": 1,
+        },
+    )
+    out_pass = evaluate_rule(
+        input_schema=schema,
+        expression=expr,
+        sources=srcs,
+        actions=actions,
+        normalized_input=norm_pass,
+    )
+    assert out_pass.overall_status == "satisfied"
+
+    # None 不得默认成 0 或 False
+    norm_missing = validate_user_input(schema, expr, {})
+    out_missing = evaluate_rule(
+        input_schema=schema,
+        expression=expr,
+        sources=srcs,
+        actions=actions,
+        normalized_input=norm_missing,
+    )
+    assert out_missing.overall_status == "incomplete"
+    assert set(out_missing.missing_fields) >= {"score", "rank", "c_val"}
+
+    # 矛盾学分输入应报 422
+    with pytest.raises(AppError) as exc_info:
+        validate_user_input(
+            schema,
+            expr,
+            {"t_val": 100, "p_val": 120, "l_val": 4, "k_val": 2, "c_val": 20},
+        )
+    assert exc_info.value.status_code == 422
+
+
+def test_rule_validator_rejects_disallowed_operator() -> None:
+    with pytest.raises(AppError) as exc_info:
+        validate_rule_definition(
+            {"fields": [{"key": "x", "label": "X", "type": "number"}]},
+            {
+                "op": "eval_python",
+                "condition_key": "bad",
+                "label": "非法",
+                "field": "x",
+            },
+            [],
+            {},
+        )
+    assert exc_info.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_defer_exam_all_core_branches_and_auth_isolation(
+    assistance_db: async_sessionmaker[AsyncSession],
+    assistance_client: AsyncClient,
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+
+    # 1. 匿名可读取场景目录，但不得访问 Schema / preview / evaluations / tasks
+    anon_scenarios = await assistance_client.get("/api/v1/assistance/scenarios")
+    assert anon_scenarios.status_code == 200
+    assert [item["rule_key"] for item in anon_scenarios.json()] == ["defer_exam"]
+
+    for method, url in (
+        ("GET", "/api/v1/assistance/scenarios/defer_exam/schema"),
+        ("POST", "/api/v1/assistance/preview"),
+        ("GET", "/api/v1/assistance/evaluations"),
+        ("GET", "/api/v1/me/tasks"),
+    ):
+        resp = await assistance_client.request(method, url, json={})
+        assert resp.status_code == 401
+
+    h1 = _auth_header(seeded["stu1_token"])
+    h2 = _auth_header(seeded["stu2_token"])
+
+    # 2. Schema 默认带入当前用户的 student_type
+    schema_resp = await assistance_client.get(
+        "/api/v1/assistance/scenarios/defer_exam/schema",
+        headers=h1,
+    )
+    assert schema_resp.status_code == 200
+    assert schema_resp.json()["user_defaults"]["student_type"] == "本科生"
+    assert schema_resp.json()["disclaimer"] == DISCLAIMER_TEXT
+
+    # 3. 正常医疗缓考（三甲医院）：satisfied + 推荐材料与步骤，无 eligible 字段
+    ok_resp = await assistance_client.post(
+        "/api/v1/assistance/preview",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "before_exam",
+                "defer_reason": "medical",
+                "medical_proof_level": "tertiary_hospital",
+            },
+        },
+    )
+    assert ok_resp.status_code == 200
+    ok_data = ok_resp.json()
+    assert "eligible" not in ok_data
+    assert ok_data["disclaimer"] == DISCLAIMER_TEXT
+    assert ok_data["overall_status"] == "satisfied"
+    assert ok_data["missing_fields"] == []
+    assert any(
+        item["item_key"] == "defer_mat_tertiary_cert"
+        for item in ok_data["recommended_items"]
+    )
+    # 未走到的分支条件为 not_applicable，不会追问 has_org_proof
+    item_status = {i["condition_key"]: i["status"] for i in ok_data["items"]}
+    assert item_status["school_event_proof"] == "not_applicable"
+
+    # 4. 二甲医院证明：触发口径冲突，进入 needs_review 并返回双来源
+    conflict_resp = await assistance_client.post(
+        "/api/v1/assistance/preview",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "before_exam",
+                "defer_reason": "medical",
+                "medical_proof_level": "secondary_a_hospital",
+            },
+        },
+    )
+    assert conflict_resp.status_code == 200
+    conflict_data = conflict_resp.json()
+    assert conflict_data["overall_status"] == "needs_review"
+    assert len(conflict_data["conflicts"]) == 1
+    conflict_sources = {s["source_key"] for s in conflict_data["conflicts"][0]["sources"]}
+    assert conflict_sources == {"doc_311_art28", "notice_7136"}
+
+    # 5. 已开考且未申请未到场：unsatisfied + 旷考风险提示，且不生成申请步骤
+    truancy_resp = await assistance_client.post(
+        "/api/v1/assistance/preview",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "started_without_application",
+            },
+        },
+    )
+    assert truancy_resp.status_code == 200
+    truancy_data = truancy_resp.json()
+    assert truancy_data["overall_status"] == "unsatisfied"
+    assert truancy_data["recommended_items"] == []
+    assert any(
+        "旷考" in item["explanation"]
+        for item in truancy_data["items"]
+        if item["condition_key"] == "exam_timing_valid"
+    )
+
+    # 6. 考试时间冲突：needs_review
+    exam_conflict_resp = await assistance_client.post(
+        "/api/v1/assistance/preview",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "before_exam",
+                "defer_reason": "exam_conflict",
+            },
+        },
+    )
+    assert exam_conflict_resp.status_code == 200
+    assert exam_conflict_resp.json()["overall_status"] == "needs_review"
+
+    # 7. 未完成输入：仅提示当前可见缺失字段
+    incomplete_resp = await assistance_client.post(
+        "/api/v1/assistance/preview",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+            },
+        },
+    )
+    assert incomplete_resp.status_code == 200
+    incomplete_data = incomplete_resp.json()
+    assert incomplete_data["overall_status"] == "incomplete"
+    assert incomplete_data["missing_fields"] == ["exam_timing"]
+
+    # 8. 保存报告 + qa_record_id 归属校验
+    bad_qa_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "qa_record_id": seeded["qa_r2_id"],  # 属于 stu2
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "before_exam",
+                "defer_reason": "medical",
+                "medical_proof_level": "tertiary_hospital",
+            },
+        },
+    )
+    assert bad_qa_resp.status_code == 404
+
+    save_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "qa_record_id": seeded["qa_r1_id"],
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "before_exam",
+                "defer_reason": "medical",
+                "medical_proof_level": "tertiary_hospital",
+            },
+        },
+    )
+    assert save_resp.status_code == 200
+    eval_id = save_resp.json()["id"]
+    assert save_resp.json()["qa_record_id"] == seeded["qa_r1_id"]
+
+    # 跨用户读取/删除报告返回 404
+    assert (
+        await assistance_client.get(
+            f"/api/v1/assistance/evaluations/{eval_id}", headers=h2
+        )
+    ).status_code == 404
+    assert (
+        await assistance_client.delete(
+            f"/api/v1/assistance/evaluations/{eval_id}", headers=h2
+        )
+    ).status_code == 404
+
+    # 9. 幂等生成个人事项 + 子项勾选持久化 + 跨用户隔离
+    t1 = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": eval_id},
+    )
+    t2 = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": eval_id},
+    )
+    assert t1.status_code == 200
+    assert t2.status_code == 200
+    assert t1.json()["id"] == t2.json()["id"]
+    assert t1.json()["management_mode"] == SELF_MANAGED_LABEL
+    task_id = t1.json()["id"]
+    first_item_id = t1.json()["items"][0]["id"]
+
+    # 跨用户操作任务返回 404
+    assert (
+        await assistance_client.get(f"/api/v1/me/tasks/{task_id}", headers=h2)
+    ).status_code == 404
+    assert (
+        await assistance_client.patch(
+            f"/api/v1/me/tasks/{task_id}/items/{first_item_id}",
+            headers=h2,
+            json={"status": "done"},
+        )
+    ).status_code == 404
+
+    # 本人勾选子项并刷新持久化
+    patch_item = await assistance_client.patch(
+        f"/api/v1/me/tasks/{task_id}/items/{first_item_id}",
+        headers=h1,
+        json={"status": "done"},
+    )
+    assert patch_item.status_code == 200
+    assert patch_item.json()["progress"]["done"] == 1
+
+    patch_task = await assistance_client.patch(
+        f"/api/v1/me/tasks/{task_id}",
+        headers=h1,
+        json={"status": "preparing"},
+    )
+    assert patch_task.status_code == 200
+    assert patch_task.json()["status"] == "preparing"
+
+    fetched_task = await assistance_client.get(
+        f"/api/v1/me/tasks/{task_id}",
+        headers=h1,
+    )
+    assert fetched_task.status_code == 200
+    assert fetched_task.json()["progress"]["done"] == 1
+    assert fetched_task.json()["status"] == "preparing"
+
+
+@pytest.mark.asyncio
+async def test_snapshot_immutability_and_source_drift_blocks_new_checks(
+    assistance_db: async_sessionmaker[AsyncSession],
+    assistance_client: AsyncClient,
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+    h1 = _auth_header(seeded["stu1_token"])
+
+    save_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "before_exam",
+                "defer_reason": "school_event",
+                "has_org_proof": True,
+            },
+        },
+    )
+    assert save_resp.status_code == 200
+    eval_id = save_resp.json()["id"]
+    original_title = save_resp.json()["title"]
+
+    # 修改规则标题与状态：历史快照不得变化；文档废止后规则自动进入 needs_review 并阻断新核对
+    async with assistance_db() as session:
+        rule = await session.scalar(
+            select(PolicyRule).where(PolicyRule.rule_key == "defer_exam")
+        )
+        assert rule is not None
+        rule.title = "管理员修改后的新标题"
+        doc = await session.get(PolicyDocument, seeded["doc_311_id"])
+        assert doc is not None
+        doc.status = "repealed"
+        await session.commit()
+
+    # 新试算应被 409 阻断，且规则自动转为 needs_review
+    blocked = await assistance_client.post(
+        "/api/v1/assistance/preview",
+        headers=h1,
+        json={"rule_key": "defer_exam", "inputs": {}},
+    )
+    assert blocked.status_code == 409
+
+    async with assistance_db() as session:
+        rule_after = await session.scalar(
+            select(PolicyRule).where(PolicyRule.rule_key == "defer_exam")
+        )
+        assert rule_after is not None
+        assert rule_after.status == "needs_review"
+
+    # 历史报告仍保留旧快照，并提示 source_changed=True
+    history = await assistance_client.get(
+        f"/api/v1/assistance/evaluations/{eval_id}",
+        headers=h1,
+    )
+    assert history.status_code == 200
+    history_data = history.json()
+    assert history_data["title"] == original_title
+    assert history_data["source_changed"] is True
+    assert history_data["source_change_notice"] == "依据已变更，请重新核对"
+
+
+@pytest.mark.asyncio
+async def test_partial_unique_indexes_and_seed_idempotency(
+    assistance_db: async_sessionmaker[AsyncSession],
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+
+    async with assistance_db() as session:
+        # 幂等重跑 seed_policy_rules 应全部 skipped
+        rerun = await seed_policy_rules(session, dry_run=False, activate=True)
+        assert all(item.action == "skipped" for item in rerun.items)
+
+        # 同 rule_key 不允许存在两条 active 记录
+        payload = load_seed_payloads()[0]
+        dup_rule = PolicyRule(
+            rule_key="defer_exam",
+            revision=2,
+            title="重复激活测试",
+            scenario="defer_exam",
+            input_schema_json=payload["input_schema"],
+            expression_json=payload["expression"],
+            sources_json=payload["sources"],
+            actions_json=payload["actions"],
+            status="active",
+        )
+        session.add(dup_rule)
+        with pytest.raises(IntegrityError):
+            await session.flush()
+        await session.rollback()
+
+        # 同用户同 source_evaluation_id 不允许存在两条 personal_tasks
+        ev = PolicyEvaluation(
+            user_id=seeded["stu1_id"],
+            rule_id=(
+                await session.scalar(
+                    select(PolicyRule.id).where(PolicyRule.rule_key == "defer_exam")
+                )
+            ),
+            overall_status="satisfied",
+            result_summary="ok",
+        )
+        session.add(ev)
+        await session.flush()
+
+        session.add(
+            PersonalTask(
+                user_id=seeded["stu1_id"],
+                process_name="任务1",
+                source_evaluation_id=ev.id,
+            )
+        )
+        await session.flush()
+        session.add(
+            PersonalTask(
+                user_id=seeded["stu1_id"],
+                process_name="任务2",
+                source_evaluation_id=ev.id,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            await session.flush()
+        await session.rollback()
+
+
+def test_alembic_0006_upgrade_and_downgrade_sqlite(tmp_path: Path) -> None:
+    db_file = tmp_path / "alembic_phase1.db"
+    backend_dir = Path(__file__).resolve().parents[1]
+    migration_path = backend_dir / "alembic" / "versions" / "0006_policy_assistance.py"
+    spec = importlib.util.spec_from_file_location("migration_0006", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    sync_engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(
+        sync_engine,
+        tables=[
+            User.__table__,
+            ProcessChecklist.__table__,
+            QaSession.__table__,
+            QaRecord.__table__,
+        ],
+    )
+    with sync_engine.begin() as conn:
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            migration.upgrade()
+
+    tables_after_up = set(inspect(sync_engine).get_table_names())
+    assert {
+        "policy_rules",
+        "policy_evaluations",
+        "policy_evaluation_items",
+        "personal_tasks",
+        "personal_task_items",
+    } <= tables_after_up
+
+    with sync_engine.begin() as conn:
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            migration.downgrade()
+
+    tables_after_down = set(inspect(sync_engine).get_table_names())
+    assert "policy_rules" not in tables_after_down
+    assert "personal_task_items" not in tables_after_down
+    sync_engine.dispose()

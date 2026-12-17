@@ -1,0 +1,603 @@
+{
+  "rule_key": "defer_exam",
+  "revision": 1,
+  "title": "本科普通课程缓考条件辅助核对",
+  "scenario": "defer_exam",
+  "process_name_hint": "缓考申请",
+  "subject_scope": {
+    "student_types": ["本科生"],
+    "course_scope": "普通本科课程期末考核（不含尔雅、标注不参与缓补考等特殊课程）"
+  },
+  "input_schema": {
+    "fields": [
+      {
+        "key": "student_type",
+        "label": "学生类别",
+        "type": "select",
+        "required": true,
+        "default_from_user": "student_type",
+        "options": [
+          {"value": "本科生", "label": "全日制普通本科生"},
+          {"value": "研究生", "label": "研究生（硕士/博士）"},
+          {"value": "其他", "label": "其他类别学生"}
+        ],
+        "help_text": "《本科生课程考核管理办法》仅适用于本科人才培养方案课程。"
+      },
+      {
+        "key": "course_category",
+        "label": "课程类型",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "options": [
+          {"value": "normal_final", "label": "普通课程期末考核"},
+          {"value": "special_course", "label": "尔雅或标注不参与缓补考等特殊课程"}
+        ],
+        "help_text": "除尔雅、标注不参与缓补考等特殊课程外，学校统一组织缓补考。"
+      },
+      {
+        "key": "exam_timing",
+        "label": "申请与考试时间状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"}
+        ],
+        "options": [
+          {"value": "before_exam", "label": "考试尚未开始，拟考前申请"},
+          {"value": "started_pending_approval", "label": "已开考，但考前已提交申请待审批"},
+          {"value": "started_without_application", "label": "已开考，考前未申请且未到场"}
+        ],
+        "help_text": "缓考原则上须在考试开始前按规定流程办理手续。"
+      },
+      {
+        "key": "defer_reason",
+        "label": "申请缓考原因",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]}
+        ],
+        "options": [
+          {"value": "medical", "label": "因病住院或急诊留院观察"},
+          {"value": "school_event", "label": "代表学校参加重要竞赛、会议、交流活动"},
+          {"value": "family_emergency", "label": "直系亲属发生重大变故等特殊情况"},
+          {"value": "exam_conflict", "label": "考试时间冲突"},
+          {"value": "other_approved", "label": "经认可的其他事项"},
+          {"value": "menstrual_or_other", "label": "生理期或其他未列入事由"}
+        ]
+      },
+      {
+        "key": "medical_proof_level",
+        "label": "医院证明材料等级",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "medical"}
+        ],
+        "options": [
+          {"value": "tertiary_hospital", "label": "三甲医院医学诊断证明书（加盖医院专用章）"},
+          {"value": "campus_hospital_trauma", "label": "明显踝扭伤等外伤经校医院现场诊断并签名"},
+          {"value": "secondary_a_hospital", "label": "二级甲等医院证明材料"},
+          {"value": "none_or_unready", "label": "暂未取得上述证明（或考前突发急病来不及准备）"}
+        ]
+      },
+      {
+        "key": "has_org_proof",
+        "label": "是否已取得组织单位证明材料",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "school_event"}
+        ],
+        "help_text": "代表学校参加重要竞赛、会议、交流活动须提供组织单位证明。"
+      },
+      {
+        "key": "has_family_proof",
+        "label": "是否可提供情况说明及签字盖章证明",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "family_emergency"}
+        ],
+        "help_text": "需提供情况说明，由父母其中一人签字，辅导员签署意见并签名，加盖学办章或学院副书记签名。"
+      }
+    ]
+  },
+  "sources": [
+    {
+      "source_key": "doc_311_art28",
+      "kind": "policy",
+      "title": "浙江财经大学本科生课程考核管理办法",
+      "doc_number": "浙财大〔2026〕311号",
+      "clause_number": "第二十八条",
+      "source_label": "正式政策 · 浙财大〔2026〕311号 第二十八条",
+      "excerpt": "第二十八条 学生应按时参加注册课程的考试，因下列原因不能按时参加期末考试，可申请缓考：（一）因病住院、急诊留院观察者（需提供校医院或二级甲等以上医院证明材料）。（二）直系亲属发生重大变故等特殊情况（需提供相关证明）。（三）代表学校参加重要竞赛、会议、交流活动（需提供组织单位证明）。（四）经认可的其他事项（需提供相关证明）。申请缓考原则上在考试开始前按规定流程办理手续，提交申请及相关证明材料，经审核批准后有效……未申请或申请未获批准而不参加考试者，按旷考处理。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕311号",
+        "title": "浙江财经大学本科生课程考核管理办法",
+        "clause_number": "第二十八条"
+      }
+    },
+    {
+      "source_key": "doc_311_art30",
+      "kind": "policy",
+      "title": "浙江财经大学本科生课程考核管理办法",
+      "doc_number": "浙财大〔2026〕311号",
+      "clause_number": "第三十条",
+      "source_label": "正式政策 · 浙财大〔2026〕311号 第三十条",
+      "excerpt": "第三十条 除尔雅、标注不参与缓补考等特殊课程外，所有课程由学校统一组织缓补考。缓补考课程名单、时间、地点于新学期开学前在教务系统公布。学生应主动查询并按时参加，学生因故自愿放弃补考资格，可在缓补考名单公布期间申请放弃参加考试。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕311号",
+        "title": "浙江财经大学本科生课程考核管理办法",
+        "clause_number": "第三十条"
+      }
+    },
+    {
+      "source_key": "notice_7136",
+      "kind": "notice",
+      "title": "缓考申请注意事项",
+      "clause_number": "2025-03-05 办事指南",
+      "source_label": "办事指南 · 教务处 2025-03-05",
+      "excerpt": "申请路径：教务系统——申请——教学项目报名申请。1.身体原因：需提供三甲医院开具的医学诊断证明书（简称病假条），该证明需加盖医院专用章，并在有效期内。若情况紧急来不及准备材料，请务必提前与各学院教学办老师联系，以便在教务处备案，缓考申请材料可后补。若为明显的踝扭伤等外伤情况，经校医院现场诊断后，医生可酌情在申请缓考时写明情况并签名；例假为生理现象，校医院无开具申请缓考的资格。2.考试时间冲突：需个人登录教务系统查询考试时间，并上传考试时间冲突的截屏照片至申请页面。3.家庭原因：需提供相应的情况说明，由父母其中一人签字，辅导员签署意见并签名，并加盖学办章或学院副书记签名。",
+      "bind_hint": {
+        "source_url_contains": "1051/7136.htm",
+        "title": "缓考申请注意事项",
+        "notice_type": "guide"
+      }
+    }
+  ],
+  "expression": {
+    "op": "all",
+    "children": [
+      {
+        "op": "eq",
+        "condition_key": "student_scope",
+        "label": "适用学生群体（全日制本科生）",
+        "field": "student_type",
+        "value": "本科生",
+        "source_keys": ["doc_311_art28"],
+        "sort_order": 10,
+        "explanations": {
+          "satisfied": "当前身份为本科生，适用《浙江财经大学本科生课程考核管理办法》。",
+          "unsatisfied": "《浙江财经大学本科生课程考核管理办法》仅适用于本科培养方案课程；研究生或其他学生请查询所属培养层次的专门考核规定。",
+          "missing": "请选择您的学生类别。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "course_type_eligible",
+        "label": "课程属于统一缓补考范围",
+        "field": "course_category",
+        "value": "normal_final",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "source_keys": ["doc_311_art30"],
+        "sort_order": 20,
+        "explanations": {
+          "satisfied": "普通课程期末考核纳入学校统一缓补考组织范围。",
+          "unsatisfied": "依据第三十条，尔雅及标注不参与缓补考等特殊课程不适用学校统一缓补考安排，请在问答或教务系统专题通知中核查该课程具体要求。",
+          "missing": "请选择课程是否属于普通课程期末考核或特殊课程。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "exam_timing_valid",
+        "label": "申请时限要求（原则上考前办理）",
+        "field": "exam_timing",
+        "value": ["before_exam", "started_pending_approval"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"}
+        ],
+        "source_keys": ["doc_311_art28", "notice_7136"],
+        "sort_order": 30,
+        "explanations": {
+          "satisfied": "申请时机符合“原则上在考试开始前提出”的要求。",
+          "unsatisfied": "依据第二十八条及办事指南：缓考须在考试开始前按规定流程申请并经批准后生效；未申请或未获批准而不参加考试者按旷考处理（记零分），存在旷考风险，不可推断为可直接补办，请立即联系所在学院教学办核实。",
+          "missing": "请选择当前申请与考试的时间状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "pending_approval_verify",
+        "label": "已开考申请的审批结果核实",
+        "field": "exam_timing",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "eq", "value": "started_pending_approval"}
+        ],
+        "source_keys": ["doc_311_art28"],
+        "sort_order": 35,
+        "explanations": {
+          "needs_review": "缓考申请需经审核批准后方为有效；考试已开始时，请务必立即登录教务系统核实审批状态并与学院教学办老师确认。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "defer_reason_valid",
+        "label": "缓考事由符合办法规定情形",
+        "field": "defer_reason",
+        "value": ["medical", "school_event", "family_emergency", "exam_conflict", "other_approved"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]}
+        ],
+        "source_keys": ["doc_311_art28", "notice_7136"],
+        "sort_order": 40,
+        "explanations": {
+          "satisfied": "所选事由属于可申请缓考或可提交审核的对应情形。",
+          "unsatisfied": "教务处指南明确“例假为生理现象，校医院无开具申请缓考的资格”，普通个人事务亦不属于第二十八条列明的缓考事由。",
+          "missing": "请选择申请缓考的原因。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "medical_proof_ready",
+        "label": "因病缓考医院诊断证明材料",
+        "field": "medical_proof_level",
+        "value": ["tertiary_hospital", "campus_hospital_trauma", "secondary_a_hospital"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "medical"}
+        ],
+        "source_keys": ["doc_311_art28", "notice_7136"],
+        "sort_order": 50,
+        "explanations": {
+          "satisfied": "已具备对应的医院诊断证明材料。",
+          "unsatisfied": "身体原因申请缓考须上传医院证明材料；若考前突发身体疾病来不及准备材料，请务必在考前提前联系所在学院教学办老师向教务处备案，获准后可按要求后补材料。",
+          "missing": "请选择您目前持有的医院证明材料等级。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "medical_hospital_tier_conflict",
+        "label": "二甲医院证明口径差异人工核实",
+        "field": "medical_proof_level",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "medical"},
+          {"field": "medical_proof_level", "op": "eq", "value": "secondary_a_hospital"}
+        ],
+        "source_keys": ["doc_311_art28", "notice_7136"],
+        "conflict_source_keys": ["doc_311_art28", "notice_7136"],
+        "sort_order": 55,
+        "explanations": {
+          "needs_review": "正式办法（浙财大〔2026〕311号第二十八条）载明需“校医院或二级甲等以上医院证明材料”，而教务处办事指南（2025-03-05）要求“三甲医院医学诊断证明书（明显外伤可由校医院现场诊断）”。两处公开材料口径存在差异，提交前请联系所在学院教学办或教务处确认二甲医院证明是否认可。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "school_event_proof",
+        "label": "代表学校参赛/会议/交流的组织单位证明",
+        "field": "has_org_proof",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "school_event"}
+        ],
+        "source_keys": ["doc_311_art28"],
+        "sort_order": 60,
+        "explanations": {
+          "satisfied": "已取得组织单位证明，满足第二十八条第（三）项材料要求。",
+          "unsatisfied": "代表学校参加重要竞赛、会议或交流活动须提供组织单位证明，暂未取得前无法通过形式核验。",
+          "missing": "请确认是否已取得组织单位证明材料。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "family_emergency_proof",
+        "label": "直系亲属重大变故情况说明及签章",
+        "field": "has_family_proof",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "family_emergency"}
+        ],
+        "source_keys": ["doc_311_art28", "notice_7136"],
+        "sort_order": 70,
+        "explanations": {
+          "satisfied": "已具备父母签字、辅导员意见签名及学办章/学院副书记签名的情况说明。",
+          "unsatisfied": "家庭原因缓考须提供情况说明，并由父母其中一人签字、辅导员签署意见签名、加盖学办章或学院副书记签名。",
+          "missing": "请确认是否已备齐签字盖章的情况说明。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "exam_conflict_manual",
+        "label": "考试时间冲突截图核验",
+        "field": "defer_reason",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "exam_conflict"}
+        ],
+        "source_keys": ["doc_311_art28", "notice_7136"],
+        "sort_order": 80,
+        "explanations": {
+          "needs_review": "考试时间冲突需登录教务系统查询并保存考试时间冲突截图上传申请，是否予以缓考以学院及教务处人工审核结果为准。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "other_approved_manual",
+        "label": "经认可的其他事项人工审定",
+        "field": "defer_reason",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "exam_timing", "op": "in", "value": ["before_exam", "started_pending_approval"]},
+          {"field": "defer_reason", "op": "eq", "value": "other_approved"}
+        ],
+        "source_keys": ["doc_311_art28", "notice_7136"],
+        "sort_order": 90,
+        "explanations": {
+          "needs_review": "“经认可的其他事项”须提供相应情况说明和证明材料，由学院与教务处审批认定，建议提交前先与学院教学办确认。"
+        }
+      }
+    ]
+  },
+  "actions": {
+    "default_process_name": "缓考申请",
+    "keywords": ["缓考", "缓考申请", "病假条", "考试时间冲突"],
+    "summary_templates": {
+      "satisfied": "所填公开条件符合本科普通课程缓考申请要求，请于考前在教务系统完成线上申请并关注审批结果。",
+      "unsatisfied": "当前条件未满足统一缓考申请条件或存在旷考风险，请优先对照条款说明联系学院教学办。",
+      "incomplete": "请继续补全必填条件以完成缓考条件核对。",
+      "needs_review": "当前情形涉及口径差异或需人工审核，请按核实事项联系学院教学办或教务处确认。"
+    },
+    "advisory_notes": [
+      {
+        "note_key": "admission_gpa_warning",
+        "title": "转专业/准入条件提示",
+        "content": "教务处指南提示：准入当学期初统计成绩时，所有缓考课程原则上按零分计并按零绩点计入学分绩点，有准入意向请慎重评估。",
+        "source_keys": ["notice_7136"]
+      },
+      {
+        "note_key": "integrity_warning",
+        "title": "材料真实性要求",
+        "content": "申请缓考提交的证明材料须真实有效，伪造印章或证明文件将按《浙江财经大学学生违纪处分规定》处理。",
+        "source_keys": ["doc_311_art28", "notice_7136"]
+      },
+      {
+        "note_key": "post_approval_schedule",
+        "title": "缓补考时间查询",
+        "content": "缓考课程名单、考试时间与地点于新学期开学前在教务系统公布，请主动查询并按时参加。",
+        "source_keys": ["doc_311_art30"]
+      }
+    ],
+    "branches": [
+      {
+        "branch_key": "before_exam_standard_apply",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "exam_timing", "op": "eq", "value": "before_exam"}
+        ],
+        "items": [
+          {
+            "item_key": "defer_step_portal_apply",
+            "item_type": "step",
+            "label": "考试开始前登录「教务系统 — 申请 — 教学项目报名申请」选择缓考并阅读报名说明",
+            "required": true,
+            "source_keys": ["doc_311_art28", "notice_7136"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "defer_step_track_approval",
+            "item_type": "verify",
+            "label": "确认学院及教务处审批通过后生效，并记录新学期缓补考查询提醒",
+            "required": true,
+            "source_keys": ["doc_311_art28", "doc_311_art30"],
+            "sort_order": 50
+          }
+        ]
+      },
+      {
+        "branch_key": "medical_tertiary_material",
+        "when_overall": ["satisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "exam_timing", "op": "eq", "value": "before_exam"},
+          {"field": "defer_reason", "op": "eq", "value": "medical"},
+          {"field": "medical_proof_level", "op": "eq", "value": "tertiary_hospital"}
+        ],
+        "items": [
+          {
+            "item_key": "defer_mat_tertiary_cert",
+            "item_type": "material",
+            "label": "三甲医院开具的医学诊断证明书（加盖医院专用章，在有效期内）拍照上传",
+            "required": true,
+            "source_keys": ["notice_7136"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "medical_campus_trauma_material",
+        "when_overall": ["satisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "exam_timing", "op": "eq", "value": "before_exam"},
+          {"field": "defer_reason", "op": "eq", "value": "medical"},
+          {"field": "medical_proof_level", "op": "eq", "value": "campus_hospital_trauma"}
+        ],
+        "items": [
+          {
+            "item_key": "defer_mat_campus_trauma",
+            "item_type": "material",
+            "label": "校医院现场诊断写明外伤情况并签名的门诊病历拍照上传",
+            "required": true,
+            "source_keys": ["doc_311_art28", "notice_7136"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "medical_secondary_conflict_verify",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "defer_reason", "op": "eq", "value": "medical"},
+          {"field": "medical_proof_level", "op": "eq", "value": "secondary_a_hospital"}
+        ],
+        "summary": "正式办法（校医院或二甲以上）与办事指南（三甲医院）存在口径差异，请先联系学院教学办或教务处确认后再提交。",
+        "items": [
+          {
+            "item_key": "defer_verify_hospital_tier",
+            "item_type": "verify",
+            "label": "联系学院教学办或教务处确认当前二级甲等医院证明是否予以认可（或是否需补开三甲证明）",
+            "required": true,
+            "source_keys": ["doc_311_art28", "notice_7136"],
+            "sort_order": 15
+          },
+          {
+            "item_key": "defer_mat_secondary_cert",
+            "item_type": "material",
+            "label": "准备住院/急诊留观诊断证明书及医院专用章原件拍照",
+            "required": true,
+            "source_keys": ["doc_311_art28"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "school_event_material",
+        "when_overall": ["satisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "exam_timing", "op": "eq", "value": "before_exam"},
+          {"field": "defer_reason", "op": "eq", "value": "school_event"},
+          {"field": "has_org_proof", "op": "eq", "value": true}
+        ],
+        "items": [
+          {
+            "item_key": "defer_mat_org_proof",
+            "item_type": "material",
+            "label": "代表学校参加竞赛/会议/交流活动的组织单位证明材料拍照上传",
+            "required": true,
+            "source_keys": ["doc_311_art28"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "family_emergency_material",
+        "when_overall": ["satisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "exam_timing", "op": "eq", "value": "before_exam"},
+          {"field": "defer_reason", "op": "eq", "value": "family_emergency"},
+          {"field": "has_family_proof", "op": "eq", "value": true}
+        ],
+        "items": [
+          {
+            "item_key": "defer_mat_family_proof",
+            "item_type": "material",
+            "label": "情况说明（父母其中一人签字 + 辅导员意见签名 + 学办章或学院副书记签名）拍照上传",
+            "required": true,
+            "source_keys": ["doc_311_art28", "notice_7136"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "exam_conflict_verify",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "defer_reason", "op": "eq", "value": "exam_conflict"}
+        ],
+        "summary": "考试时间冲突需上传教务系统冲突截图并由学院/教务处人工审核。",
+        "items": [
+          {
+            "item_key": "defer_mat_conflict_screenshot",
+            "item_type": "material",
+            "label": "登录教务系统查询考试时间并保存包含冲突信息的完整截屏照片",
+            "required": true,
+            "source_keys": ["notice_7136"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "defer_step_conflict_apply",
+            "item_type": "step",
+            "label": "考试开始前在「教务系统 — 申请 — 教学项目报名申请」选择“考试时间冲突”并上传截图",
+            "required": true,
+            "source_keys": ["doc_311_art28", "notice_7136"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "defer_verify_conflict_college",
+            "item_type": "verify",
+            "label": "联系所在学院教学办核实冲突课程安排及审批进度",
+            "required": true,
+            "source_keys": ["doc_311_art28"],
+            "sort_order": 40
+          }
+        ]
+      },
+      {
+        "branch_key": "other_approved_verify",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "defer_reason", "op": "eq", "value": "other_approved"}
+        ],
+        "items": [
+          {
+            "item_key": "defer_mat_other_proof",
+            "item_type": "material",
+            "label": "准备经认可事项的情况说明及相关证明材料",
+            "required": true,
+            "source_keys": ["doc_311_art28", "notice_7136"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "defer_verify_other_college",
+            "item_type": "verify",
+            "label": "考前向学院教学办确认该事由及材料是否符合认可标准",
+            "required": true,
+            "source_keys": ["doc_311_art28"],
+            "sort_order": 30
+          }
+        ]
+      },
+      {
+        "branch_key": "started_pending_verify",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "exam_timing", "op": "eq", "value": "started_pending_approval"}
+        ],
+        "summary": "考前已提交缓考申请但尚未确认审批结果，请立即在教务系统并向学院教学办核实审批结果。",
+        "items": [
+          {
+            "item_key": "defer_verify_pending_status",
+            "item_type": "verify",
+            "label": "立即登录教务系统查询缓考审批状态，并联系学院教学办确认是否已备案/批准",
+            "required": true,
+            "source_keys": ["doc_311_art28", "notice_7136"],
+            "sort_order": 10
+          }
+        ]
+      }
+    ]
+  }
+}

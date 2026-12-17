@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import admin, auth, feedback, health, notices, policies, qa
+from app.api.v1 import admin, assistance, auth, feedback, health, notices, policies, qa
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -11,4 +11,5 @@ api_router.include_router(qa.router)
 api_router.include_router(feedback.router)
 api_router.include_router(policies.router)
 api_router.include_router(notices.router)
+api_router.include_router(assistance.router)
 api_router.include_router(admin.router)

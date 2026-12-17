@@ -1,0 +1,415 @@
+"""个人办理事项与子项勾选持久化服务。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import AppError
+from app.models.assistance import PersonalTask, PersonalTaskItem, PolicyEvaluation
+from app.models.notice import ProcessChecklist
+from app.models.user import User
+from app.services.ingestion.process_defaults import MISSING_VALUE, normalize_checklist_fields
+from app.services.policy_assistance.schemas import (
+    SELF_MANAGED_LABEL,
+    TASK_STATUSES,
+)
+
+
+def _serialize_task_item(item: PersonalTaskItem) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "item_key": item.item_key,
+        "item_type": item.item_type,
+        "label": item.label,
+        "required": item.required,
+        "status": item.status,
+        "source_keys": list(item.source_keys_json or []),
+        "sort_order": item.sort_order,
+        "updated_at": item.updated_at,
+    }
+
+
+def _build_task_progress(items: list[PersonalTaskItem]) -> dict[str, int]:
+    total = len(items)
+    done = sum(1 for item in items if item.status == "done")
+    required_items = [item for item in items if item.required]
+    required_total = len(required_items)
+    required_done = sum(1 for item in required_items if item.status == "done")
+    return {
+        "total": total,
+        "done": done,
+        "required_total": required_total,
+        "required_done": required_done,
+    }
+
+
+def _serialize_task(
+    task: PersonalTask,
+    items: list[PersonalTaskItem],
+) -> dict[str, Any]:
+    return {
+        "id": task.id,
+        "process_name": task.process_name,
+        "scenario": task.scenario,
+        "status": task.status,
+        "due_at": task.due_at,
+        "source_evaluation_id": task.source_evaluation_id,
+        "source_process_id": task.source_process_id,
+        "snapshot": dict(task.snapshot_json or {}),
+        "management_mode": SELF_MANAGED_LABEL,
+        "progress": _build_task_progress(items),
+        "items": [_serialize_task_item(item) for item in items],
+        "created_at": task.created_at,
+        "updated_at": task.updated_at,
+    }
+
+
+async def _load_task_items(
+    db: AsyncSession,
+    task_ids: list[int],
+) -> dict[int, list[PersonalTaskItem]]:
+    if not task_ids:
+        return {}
+    rows = list(
+        await db.scalars(
+            select(PersonalTaskItem)
+            .where(PersonalTaskItem.task_id.in_(task_ids))
+            .order_by(PersonalTaskItem.sort_order, PersonalTaskItem.id)
+        )
+    )
+    grouped: dict[int, list[PersonalTaskItem]] = {}
+    for row in rows:
+        grouped.setdefault(row.task_id, []).append(row)
+    return grouped
+
+
+def _items_from_process(checklist: ProcessChecklist) -> list[dict[str, Any]]:
+    fields = normalize_checklist_fields(checklist.steps_json)
+    generated: list[dict[str, Any]] = []
+    order = 10
+
+    materials = str(fields.get("materials") or "").strip()
+    if materials and materials != MISSING_VALUE:
+        generated.append(
+            {
+                "item_key": "proc_materials",
+                "item_type": "material",
+                "label": f"准备申请材料：{materials}",
+                "required": True,
+                "source_keys": [],
+                "sort_order": order,
+            }
+        )
+        order += 10
+
+    for idx, step in enumerate(fields.get("steps") or [], start=1):
+        text_step = str(step).strip()
+        if not text_step or text_step == MISSING_VALUE:
+            continue
+        generated.append(
+            {
+                "item_key": f"proc_step_{idx}",
+                "item_type": "step",
+                "label": text_step,
+                "required": True,
+                "source_keys": [],
+                "sort_order": order,
+            }
+        )
+        order += 10
+
+    deadline = str(fields.get("deadline") or "").strip()
+    location = str(fields.get("location") or "").strip()
+    if (deadline and deadline != MISSING_VALUE) or (location and location != MISSING_VALUE):
+        parts = []
+        if location and location != MISSING_VALUE:
+            parts.append(f"地点：{location}")
+        if deadline and deadline != MISSING_VALUE:
+            parts.append(f"时限：{deadline}")
+        generated.append(
+            {
+                "item_key": "proc_verify_time_loc",
+                "item_type": "verify",
+                "label": "核对办理信息（" + "；".join(parts) + "）",
+                "required": False,
+                "source_keys": [],
+                "sort_order": order,
+            }
+        )
+
+    if not generated:
+        generated.append(
+            {
+                "item_key": "proc_verify_official",
+                "item_type": "verify",
+                "label": f"关注学校与学院关于「{checklist.process_name}」的最新正式通知并核实具体要求",
+                "required": True,
+                "source_keys": [],
+                "sort_order": 10,
+            }
+        )
+    return generated
+
+
+async def create_personal_task(
+    db: AsyncSession,
+    *,
+    user: User,
+    source_evaluation_id: int | None = None,
+    source_process_id: int | None = None,
+    process_name: str | None = None,
+    due_at: datetime | None = None,
+) -> dict[str, Any]:
+    if source_evaluation_id is None and source_process_id is None and not (
+        process_name and process_name.strip()
+    ):
+        raise AppError(
+            422,
+            "TASK_SOURCE_REQUIRED",
+            "请提供关联核对报告、办事流程或自定义事项名称",
+        )
+
+    if source_evaluation_id is not None:
+        existing = await db.scalar(
+            select(PersonalTask).where(
+                PersonalTask.user_id == user.id,
+                PersonalTask.source_evaluation_id == source_evaluation_id,
+            )
+        )
+        if existing is not None:
+            items_map = await _load_task_items(db, [existing.id])
+            return _serialize_task(existing, items_map.get(existing.id, []))
+
+        evaluation = await db.scalar(
+            select(PolicyEvaluation).where(
+                PolicyEvaluation.id == source_evaluation_id,
+                PolicyEvaluation.user_id == user.id,
+            )
+        )
+        if evaluation is None:
+            raise AppError(404, "EVALUATION_NOT_FOUND", "关联核对报告不存在")
+
+        snapshot = dict(evaluation.rule_snapshot_json or {})
+        resolved_name = (
+            (process_name or "").strip()
+            or str(snapshot.get("default_process_name") or "")
+            or str(snapshot.get("title") or "政策办理事项")
+        )
+        resolved_scenario = snapshot.get("scenario")
+        resolved_process_id = snapshot.get("process_id") or source_process_id
+        item_templates = list(snapshot.get("recommended_items") or [])
+        if not item_templates:
+            item_templates = [
+                {
+                    "item_key": "eval_followup_verify",
+                    "item_type": "verify",
+                    "label": "对照核对报告中的依据条款与提示联系学院教学办/学办确认后续安排",
+                    "required": True,
+                    "source_keys": [],
+                    "sort_order": 10,
+                }
+            ]
+        task_snapshot = {
+            "rule_key": snapshot.get("rule_key"),
+            "revision": snapshot.get("revision"),
+            "rule_title": snapshot.get("title"),
+            "overall_status": evaluation.overall_status,
+            "result_summary": evaluation.result_summary,
+            "sources": list(snapshot.get("sources") or []),
+            "advisory_notes": list(snapshot.get("advisory_notes") or []),
+        }
+    elif source_process_id is not None:
+        checklist = await db.get(ProcessChecklist, source_process_id)
+        if checklist is None:
+            raise AppError(404, "PROCESS_NOT_FOUND", "关联办事流程清单不存在")
+        resolved_name = (process_name or "").strip() or checklist.process_name
+        resolved_scenario = None
+        resolved_process_id = checklist.id
+        item_templates = _items_from_process(checklist)
+        task_snapshot = {
+            "process_name": checklist.process_name,
+            "category": checklist.category,
+            "steps": normalize_checklist_fields(checklist.steps_json),
+        }
+    else:
+        resolved_name = str(process_name).strip()
+        resolved_scenario = None
+        resolved_process_id = None
+        item_templates = [
+            {
+                "item_key": "custom_prepare",
+                "item_type": "step",
+                "label": f"完成「{resolved_name}」相关准备与办理",
+                "required": True,
+                "source_keys": [],
+                "sort_order": 10,
+            }
+        ]
+        task_snapshot = {"custom": True}
+
+    task = PersonalTask(
+        user_id=user.id,
+        process_name=resolved_name[:200],
+        scenario=resolved_scenario,
+        status="planned",
+        due_at=due_at,
+        source_evaluation_id=source_evaluation_id,
+        source_process_id=resolved_process_id,
+        snapshot_json=task_snapshot,
+    )
+    db.add(task)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        if source_evaluation_id is not None:
+            existing = await db.scalar(
+                select(PersonalTask).where(
+                    PersonalTask.user_id == user.id,
+                    PersonalTask.source_evaluation_id == source_evaluation_id,
+                )
+            )
+            if existing is not None:
+                items_map = await _load_task_items(db, [existing.id])
+                return _serialize_task(existing, items_map.get(existing.id, []))
+        raise
+
+    task_items = [
+        PersonalTaskItem(
+            task_id=task.id,
+            item_key=str(tpl["item_key"])[:100],
+            item_type=str(tpl["item_type"]),
+            label=str(tpl["label"])[:500],
+            required=bool(tpl.get("required", True)),
+            status="pending",
+            source_keys_json=list(tpl.get("source_keys") or []),
+            sort_order=int(tpl.get("sort_order", 0)),
+        )
+        for tpl in item_templates
+    ]
+    db.add_all(task_items)
+    await db.commit()
+    await db.refresh(task)
+    loaded_items = await _load_task_items(db, [task.id])
+    return _serialize_task(task, loaded_items.get(task.id, []))
+
+
+async def list_user_tasks(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    status_filter: str | None = None,
+) -> list[dict[str, Any]]:
+    stmt = select(PersonalTask).where(PersonalTask.user_id == user_id)
+    if status_filter:
+        stmt = stmt.where(PersonalTask.status == status_filter)
+    stmt = stmt.order_by(PersonalTask.updated_at.desc(), PersonalTask.id.desc())
+    tasks = list(await db.scalars(stmt))
+    items_map = await _load_task_items(db, [task.id for task in tasks])
+    return [_serialize_task(task, items_map.get(task.id, [])) for task in tasks]
+
+
+async def get_user_task(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    task_id: int,
+) -> dict[str, Any]:
+    task = await db.scalar(
+        select(PersonalTask).where(
+            PersonalTask.id == task_id,
+            PersonalTask.user_id == user_id,
+        )
+    )
+    if task is None:
+        raise AppError(404, "TASK_NOT_FOUND", "个人办理事项不存在")
+    items_map = await _load_task_items(db, [task.id])
+    return _serialize_task(task, items_map.get(task.id, []))
+
+
+async def update_user_task(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    task_id: int,
+    status: str | None = None,
+    due_at: datetime | None = None,
+    due_at_set: bool = False,
+) -> dict[str, Any]:
+    task = await db.scalar(
+        select(PersonalTask).where(
+            PersonalTask.id == task_id,
+            PersonalTask.user_id == user_id,
+        )
+    )
+    if task is None:
+        raise AppError(404, "TASK_NOT_FOUND", "个人办理事项不存在")
+
+    if status is not None:
+        if status not in TASK_STATUSES:
+            raise AppError(422, "INVALID_TASK_STATUS", "不支持的办理事项状态")
+        task.status = status
+    if due_at_set:
+        task.due_at = due_at
+
+    await db.commit()
+    await db.refresh(task)
+    items_map = await _load_task_items(db, [task.id])
+    return _serialize_task(task, items_map.get(task.id, []))
+
+
+async def update_user_task_item(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    task_id: int,
+    item_id: int,
+    status: str,
+) -> dict[str, Any]:
+    task = await db.scalar(
+        select(PersonalTask).where(
+            PersonalTask.id == task_id,
+            PersonalTask.user_id == user_id,
+        )
+    )
+    if task is None:
+        raise AppError(404, "TASK_NOT_FOUND", "个人办理事项不存在")
+
+    item = await db.scalar(
+        select(PersonalTaskItem).where(
+            PersonalTaskItem.id == item_id,
+            PersonalTaskItem.task_id == task.id,
+        )
+    )
+    if item is None:
+        raise AppError(404, "TASK_ITEM_NOT_FOUND", "办理事项子项不存在")
+
+    if status not in {"pending", "done"}:
+        raise AppError(422, "INVALID_TASK_ITEM_STATUS", "子项状态必须为 pending 或 done")
+    item.status = status
+    await db.commit()
+    items_map = await _load_task_items(db, [task.id])
+    return _serialize_task(task, items_map.get(task.id, []))
+
+
+async def delete_user_task(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    task_id: int,
+) -> None:
+    task = await db.scalar(
+        select(PersonalTask).where(
+            PersonalTask.id == task_id,
+            PersonalTask.user_id == user_id,
+        )
+    )
+    if task is None:
+        raise AppError(404, "TASK_NOT_FOUND", "个人办理事项不存在")
+    await db.delete(task)
+    await db.commit()

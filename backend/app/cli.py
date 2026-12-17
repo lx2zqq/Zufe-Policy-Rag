@@ -11,6 +11,7 @@
     python -m app.cli rollover-notices [--current-start 2026-09-01] [--archive-start 2026-02-20] [--apply]
     python -m app.cli reparse-policies --manifest data/manifests/reparse_manifest.json
     python -m app.cli refresh-student-types [--dry-run]
+    python -m app.cli seed-policy-rules [--dry-run] [--activate]
     zufe-seed-admin
 """
 
@@ -476,6 +477,25 @@ async def _run_refresh_student_types(dry_run: bool) -> int:
     return 1 if errors else 0
 
 
+async def _run_seed_policy_rules(dry_run: bool, activate: bool) -> int:
+    from app.services.policy_assistance.seed_loader import seed_policy_rules
+
+    async with AsyncSessionLocal() as db:
+        try:
+            result = await seed_policy_rules(
+                db,
+                dry_run=dry_run,
+                activate=activate,
+            )
+        except Exception as exc:
+            await db.rollback()
+            print(f"核对规则种子导入失败：{exc}", file=sys.stderr)
+            return 1
+
+    print(result.render_report())
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ZUFE Policy RAG 后端维护命令")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -625,6 +645,21 @@ def main() -> None:
         help="仅预览变更清单，不写库",
     )
 
+    seed_rules_parser = subparsers.add_parser(
+        "seed-policy-rules",
+        help="按文号/条款号/URL 幂等绑定并导入政策核对种子规则",
+    )
+    seed_rules_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="仅预览绑定与待绑定清单，不写库",
+    )
+    seed_rules_parser.add_argument(
+        "--activate",
+        action="store_true",
+        help="全部来源有效绑定时直接激活规则",
+    )
+
     args = parser.parse_args()
     if args.command == "seed-admin":
         if not args.password:
@@ -700,6 +735,11 @@ def main() -> None:
 
     if args.command == "refresh-student-types":
         raise SystemExit(asyncio.run(_run_refresh_student_types(args.dry_run)))
+
+    if args.command == "seed-policy-rules":
+        raise SystemExit(
+            asyncio.run(_run_seed_policy_rules(args.dry_run, args.activate))
+        )
 
 
 if __name__ == "__main__":

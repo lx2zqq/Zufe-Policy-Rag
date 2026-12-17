@@ -12,7 +12,7 @@
 ### 1.2 系统边界与非目标（Non-Goals）
 
 - 系统定位为**政策查询与辅助理解工具**，不替代学校有关部门的正式解释，也不对具体申请事项作出审批决定。
-- **不做个人资格判定**：对学分计算公式、综合测评排名、个人绩点等条件，仅展示原文条款与公式，不代入个人数据计算，不输出“你符合/不符合条件”的绝对结论。
+- **经学生确认的确定性辅助核对边界**：自由问答仍不得自行推定个人资格，仅展示原文条款与公式；经学生主动确认并填写条件后，独立的确定性规则模块可对公开可计算条件逐项辅助核对并绑定原文依据，结果仅作公开政策辅助核对，不代表学校最终审批，禁止输出绝对审批结论。
 - **不绕过登录或反爬限制**：公开栏目仅采集服务端渲染页面；教务处「校内通知」等认证栏目只允许人工完成统一身份认证后复用本地浏览器会话，不保存明文密码、不自动识别验证码；会话过期时跳过该栏目，不影响公开栏目。
 - **不做无依据补全**：办事流程清单中缺失的地点、时限或材料字段，统一标注“未在公开材料中找到”，严禁由大模型猜测补全。
 
@@ -120,6 +120,11 @@ zufe-policy-rag/
 | `qa_sessions` | `id`, `user_id` (FK, 可空), `title`, `created_at`, `updated_at` | `INDEX(user_id, updated_at)` |
 | `qa_records` | `id`, `session_id` (FK), `question`, `answer`, `mode` (`G0`/`G1`/`G2`/`G3`), `slots_json` (`JSONB`), `citations_json` (`JSONB`), `trace_json` (`JSONB`), `has_version_conflict` (`BOOLEAN`), `is_abstained` (`BOOLEAN`), `latency_ms`, `prompt_tokens`, `completion_tokens`, `created_at` | `INDEX(session_id, created_at)`, `INDEX(mode)` |
 | `feedbacks` | `id`, `qa_record_id` (FK), `user_id` (FK, 可空), `rating` (`helpful`/`unhelpful`), `issue_tag` (`wrong_version`/`missing_citation`/`outdated_notice`/`hallucination`/`other`), `comment`, `admin_status` (`pending`/`reviewed`/`resolved`), `admin_note`, `created_at` | `INDEX(admin_status)`, `INDEX(qa_record_id)` |
+| `policy_rules` | `id`, `rule_key`, `revision`, `title`, `scenario` (`defer_exam`/`makeup_exam`/`scholarship`), `subject_scope` (`JSONB`), `input_schema_json` (`JSONB`), `expression_json` (`JSONB`), `sources_json` (`JSONB`), `actions_json` (`JSONB`), `process_id` (FK, 可空), `status` (`draft`/`active`/`archived`/`needs_review`), `review_note`, `created_by` (FK, 可空), `updated_by` (FK, 可空), `created_at`, `updated_at` | `UNIQUE(rule_key, revision)`, `UNIQUE(rule_key) WHERE status = 'active'`, `INDEX(scenario, status)` |
+| `policy_evaluations` | `id`, `user_id` (FK), `rule_id` (FK), `qa_record_id` (FK, 可空), `input_json` (`JSONB`), `overall_status` (`satisfied`/`unsatisfied`/`incomplete`/`needs_review`), `result_summary`, `rule_snapshot_json` (`JSONB`), `created_at` | `INDEX(user_id, created_at)`, `INDEX(rule_id)` |
+| `policy_evaluation_items` | `id`, `evaluation_id` (FK), `condition_key`, `label`, `status` (`satisfied`/`unsatisfied`/`missing`/`needs_review`/`not_applicable`), `actual_value_json` (`JSONB`), `expected_value_json` (`JSONB`), `source_keys_json` (`JSONB`), `explanation`, `sort_order` | `UNIQUE(evaluation_id, condition_key)`, `INDEX(evaluation_id, sort_order)` |
+| `personal_tasks` | `id`, `user_id` (FK), `process_name`, `scenario`, `status` (`planned`/`preparing`/`submitted_by_student`/`waiting_result`/`completed`/`cancelled`), `due_at`, `source_evaluation_id` (FK, 可空), `source_process_id` (FK, 可空), `snapshot_json` (`JSONB`), `created_at`, `updated_at` | `INDEX(user_id, status)`, `UNIQUE(user_id, source_evaluation_id) WHERE source_evaluation_id IS NOT NULL` |
+| `personal_task_items` | `id`, `task_id` (FK), `item_key`, `item_type` (`material`/`step`/`verify`), `label`, `required` (`BOOLEAN`), `status` (`pending`/`done`), `source_keys_json` (`JSONB`), `sort_order`, `updated_at` | `UNIQUE(task_id, item_key)`, `INDEX(task_id, sort_order)` |
 
 ## 6. 版本感知混合检索与引用校验规格
 
@@ -197,6 +202,19 @@ zufe-policy-rag/
 | `GET` | `/policies/compare` | 对比两份政策版本（`old_doc_id`, `new_doc_id`），返回条款差异 |
 | `GET` | `/notices` | 查询时效通知、办事指南与校历快照列表；`exclude_calendar=true` 可排除右侧常驻校历；`semester_only=true`（默认）只保留本学期通知，指南/校历不受日期截断 |
 | `GET` | `/processes` | 查询办事流程结构化清单 |
+| `GET` | `/assistance/scenarios` | 查询已激活的公开核对场景目录（可匿名访问，不含个人数据） |
+| `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取指定核对场景的输入表单 Schema 与公开来源依据（需登录） |
+| `POST` | `/assistance/preview` | 实时确定性条件试算（不落库，禁止输出 `eligible`） |
+| `POST` | `/assistance/evaluations` | 保存核对报告与当时规则快照（可选关联本人 `qa_record_id`） |
+| `GET` | `/assistance/evaluations` | 获取当前用户的历史核对报告列表 |
+| `GET` | `/assistance/evaluations/{id}` | 获取单份历史核对报告详情与来源变更状态 |
+| `DELETE` | `/assistance/evaluations/{id}` | 删除当前用户的历史核对报告 |
+| `POST` | `/me/tasks` | 从核对报告（幂等）或办事流程生成个人办理事项 |
+| `GET` | `/me/tasks` | 获取当前用户的个人办理清单列表 |
+| `GET` | `/me/tasks/{id}` | 获取单个个人办理事项及任务项明细 |
+| `PATCH` | `/me/tasks/{id}` | 更新个人办理事项状态或截止日期 |
+| `PATCH` | `/me/tasks/{id}/items/{item_id}` | 勾选/取消勾选个人办理事项子项并持久化 |
+| `DELETE` | `/me/tasks/{id}` | 删除当前用户的个人办理事项 |
 
 ### 8.3 管理端业务接口（13 个，需 `role == 'admin'`）
 
@@ -217,6 +235,13 @@ zufe-policy-rag/
 | `GET` | `/admin/feedbacks` | 查看学生反馈列表 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈，标记核验/解决状态 |
 | `GET` | `/admin/health-report` | 知识库健康检查（待核验文档数、废止文档数、过期通知数、缺失向量片段数、BM25 同步状态与待处理反馈数） |
+| `GET` | `/admin/assistance/rules` | 查询全部核对规则与版本状态（Phase 2 启用） |
+| `POST` | `/admin/assistance/rules` | 新建规则或基于旧版复制草稿（Phase 2 启用） |
+| `PATCH` | `/admin/assistance/rules/{id}` | 编辑草稿或 `needs_review` 规则（Phase 2 启用） |
+| `POST` | `/admin/assistance/rules/{id}/validate` | 校验规则定义、来源与样例试算（Phase 2 启用） |
+| `POST` | `/admin/assistance/rules/{id}/publish` | 同事务归档旧 active 版本并发布新版规则（Phase 2 启用） |
+| `POST` | `/admin/assistance/rules/{id}/archive` | 归档指定核对规则（Phase 2 启用） |
+| `POST` | `/admin/assistance/recheck-sources` | 全量复查已激活规则的政策与通知来源一致性（Phase 2 启用） |
 
 ## 9. 前端交互规格（Vue 3 + TypeScript）
 

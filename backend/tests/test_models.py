@@ -3,6 +3,7 @@
 from pgvector.sqlalchemy import Vector
 
 from app.models import Base
+from app.models.assistance import PersonalTask, PolicyRule
 from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk
 from app.models.user import User
@@ -18,6 +19,11 @@ EXPECTED_TABLES = {
     "qa_sessions",
     "qa_records",
     "feedbacks",
+    "policy_rules",
+    "policy_evaluations",
+    "policy_evaluation_items",
+    "personal_tasks",
+    "personal_task_items",
 }
 
 
@@ -66,3 +72,18 @@ def test_users_unique_username_and_process_table() -> None:
 
     assert "uq_users_username" in usernames
     assert "uq_process_checklists_process_name" in process_unique
+
+
+def test_assistance_partial_unique_indexes_declared() -> None:
+    rule_indexes = {index.name: index for index in PolicyRule.__table__.indexes}
+    task_indexes = {index.name: index for index in PersonalTask.__table__.indexes}
+
+    active_rule_idx = rule_indexes["uq_policy_rules_active_key"]
+    user_eval_idx = task_indexes["uq_personal_tasks_user_evaluation"]
+
+    assert active_rule_idx.unique is True
+    assert "where" in active_rule_idx.dialect_options["postgresql"]
+    assert "where" in active_rule_idx.dialect_options["sqlite"]
+    assert user_eval_idx.unique is True
+    assert "where" in user_eval_idx.dialect_options["postgresql"]
+    assert "where" in user_eval_idx.dialect_options["sqlite"]

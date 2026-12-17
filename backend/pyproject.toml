@@ -52,6 +52,9 @@ zufe-seed-admin = "app.cli:main"
 where = ["."]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+"app.services.policy_assistance" = ["seeds/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
