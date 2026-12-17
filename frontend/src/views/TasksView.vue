@@ -469,10 +469,10 @@ function scrollBackToList(target: 'tasks' | 'evaluations'): void {
 
 async function handleDueAtChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
-  await saveTaskDueAt(input.value)
+  await saveTaskDueAt(input.value, input)
 }
 
-async function saveTaskDueAt(dateValue: string): Promise<void> {
+async function saveTaskDueAt(dateValue: string, input?: HTMLInputElement): Promise<void> {
   const task = activeTask.value
   if (!task || updatingTaskDue.value) {
     return
@@ -484,6 +484,10 @@ async function saveTaskDueAt(dateValue: string): Promise<void> {
     replaceTaskInList(updated)
     ElMessage.success(nextDueAt ? '截止时间已更新' : '已清除截止时间')
   } catch (error) {
+    // 原生 input 的 DOM value 不会随绑定值重渲染，需手动复位为已保存的截止日期
+    if (input) {
+      input.value = toDateInputValue(task.due_at)
+    }
     ElMessage.error(errorMessage(error, '更新截止时间失败'))
   } finally {
     updatingTaskDue.value = false

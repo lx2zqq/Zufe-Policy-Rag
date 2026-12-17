@@ -227,7 +227,7 @@ async function runPreviewNow(): Promise<void> {
     previewResult.value = result
     previewedRevision.value = targetRevision
   } catch (error) {
-    if (seq !== previewSeq) {
+    if (seq !== previewSeq || targetRevision !== currentInputRevision.value) {
       return
     }
     previewResult.value = null
