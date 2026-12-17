@@ -6,6 +6,7 @@ import type { ProfileUpdatePayload } from '@/api/auth'
 import { TOKEN_STORAGE_KEY, clearToken, readToken, saveToken } from '@/api/token'
 import type { AuthResponse, LoginPayload, RegisterPayload, User } from '@/api/types'
 import { useChatStore } from '@/stores/chat'
+import { useFreshnessStore } from '@/stores/freshness'
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(readToken())
@@ -28,6 +29,7 @@ export const useAuthStore = defineStore('auth', () => {
       applySession(session)
       // 切换账号后丢弃上一账号的会话与消息，避免串对话。
       useChatStore().reset()
+      useFreshnessStore().reset()
       return session.user
     } finally {
       loading.value = false
@@ -41,6 +43,7 @@ export const useAuthStore = defineStore('auth', () => {
       applySession(session)
       // 新注册账号同样清空游客/旧账号遗留的对话状态。
       useChatStore().reset()
+      useFreshnessStore().reset()
       return session.user
     } finally {
       loading.value = false
@@ -71,6 +74,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     clearToken()
     useChatStore().reset()
+    useFreshnessStore().reset()
   }
 
   /**
@@ -88,6 +92,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = nextToken
     user.value = null
     useChatStore().reset()
+    useFreshnessStore().reset()
     if (nextToken) {
       void fetchCurrentUser().catch(() => {
         // token 失效时由 HTTP/SSE 的 401 广播统一清理，避免多标签页重复登出。

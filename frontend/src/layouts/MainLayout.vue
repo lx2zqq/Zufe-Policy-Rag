@@ -24,11 +24,19 @@ const navItems: NavItem[] = [
   { path: '/chat', title: '问答' },
   { path: '/versions', title: '政策库' },
   { path: '/processes', title: '办事清单' },
+  { path: '/tasks', title: '我的事项' },
   { path: '/notices', title: '通知' },
   { path: '/admin', title: '管理', adminOnly: true },
 ]
 
-const cachedViews = ['ChatView', 'VersionCompareView', 'ProcessView', 'NoticeView', 'AdminView']
+const cachedViews = [
+  'ChatView',
+  'VersionCompareView',
+  'ProcessView',
+  'TasksView',
+  'NoticeView',
+  'AdminView',
+]
 // 退出登录或切换账号时 key 变化，KeepAlive 实例重建并清空全部页面缓存。
 const keepAliveKey = computed(() => auth.user?.id ?? 'guest')
 

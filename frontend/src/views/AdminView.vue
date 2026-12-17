@@ -19,6 +19,7 @@ import HealthDashboard from '@/components/admin/HealthDashboard.vue'
 import NoticeAdmin from '@/components/admin/NoticeAdmin.vue'
 import ProcessAdmin from '@/components/admin/ProcessAdmin.vue'
 import RelationAdmin from '@/components/admin/RelationAdmin.vue'
+import RuleAdmin from '@/components/admin/RuleAdmin.vue'
 import UserAdmin from '@/components/admin/UserAdmin.vue'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage } from '@/utils/display'
@@ -31,6 +32,7 @@ type TabKey =
   | 'notices'
   | 'feedbacks'
   | 'processes'
+  | 'rules'
   | 'users'
 
 interface TabItem {
@@ -44,6 +46,7 @@ const tabs: TabItem[] = [
   { key: 'notices', label: '通知' },
   { key: 'feedbacks', label: '反馈' },
   { key: 'processes', label: '办事清单' },
+  { key: 'rules', label: '核对规则' },
   { key: 'users', label: '用户' },
 ]
 
@@ -109,6 +112,10 @@ function handleNoticesChanged(payload?: { policies?: boolean }): void {
 function handleProcessesChanged(): void {
   freshness.bumpProcesses()
   void loadReport()
+}
+
+function handleRulesChanged(): void {
+  freshness.bumpAssistanceRules()
 }
 
 async function handleRebuild(): Promise<void> {
@@ -235,6 +242,10 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
         <ProcessAdmin
           v-else-if="activeTab === 'processes'"
           @changed="handleProcessesChanged"
+        />
+        <RuleAdmin
+          v-else-if="activeTab === 'rules'"
+          @changed="handleRulesChanged"
         />
         <UserAdmin v-else @changed="loadReport" />
       </KeepAlive>

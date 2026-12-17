@@ -120,6 +120,11 @@ const viewModeOptions = [
 ]
 
 const categoryOptions = computed(() => policyCategories.value)
+const highlightClause = computed(() => {
+  const raw = route.query.clause
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+})
 
 const oldSelectOptions = computed(() =>
   withSelectedPolicy(compareOldOptions.value, compareOldId.value),
@@ -626,6 +631,7 @@ function askAboutPolicy(): void {
             :detail="detail"
             :loading="detailLoading"
             :error="detailError"
+            :highlight-clause="highlightClause"
             @ask="askAboutPolicy"
             @open-document="openDetail"
             @compare-relation="compareFromRelation"

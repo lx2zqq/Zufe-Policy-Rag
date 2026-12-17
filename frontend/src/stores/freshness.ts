@@ -9,6 +9,8 @@ export const useFreshnessStore = defineStore('freshness', () => {
   const policiesVersion = ref(0)
   const noticesVersion = ref(0)
   const processesVersion = ref(0)
+  const assistanceRulesVersion = ref(0)
+  const tasksVersion = ref(0)
 
   function bumpPolicies(): void {
     policiesVersion.value += 1
@@ -22,12 +24,33 @@ export const useFreshnessStore = defineStore('freshness', () => {
     processesVersion.value += 1
   }
 
+  function bumpAssistanceRules(): void {
+    assistanceRulesVersion.value += 1
+  }
+
+  function bumpTasks(): void {
+    tasksVersion.value += 1
+  }
+
+  function reset(): void {
+    policiesVersion.value = 0
+    noticesVersion.value = 0
+    processesVersion.value = 0
+    assistanceRulesVersion.value = 0
+    tasksVersion.value = 0
+  }
+
   return {
     policiesVersion,
     noticesVersion,
     processesVersion,
+    assistanceRulesVersion,
+    tasksVersion,
     bumpPolicies,
     bumpNotices,
     bumpProcesses,
+    bumpAssistanceRules,
+    bumpTasks,
+    reset,
   }
 })

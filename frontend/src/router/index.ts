@@ -57,6 +57,12 @@ const router = createRouter({
           meta: { title: '办事清单', requiresAuth: true },
         },
         {
+          path: 'tasks',
+          name: 'tasks',
+          component: () => import('@/views/TasksView.vue'),
+          meta: { title: '我的事项', requiresAuth: true },
+        },
+        {
           path: 'notices',
           name: 'notices',
           component: () => import('@/views/NoticeView.vue'),

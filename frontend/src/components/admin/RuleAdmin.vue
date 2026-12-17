@@ -1,0 +1,856 @@
+<script setup lang="ts">
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+
+import {
+  ADMIN_RULE_STATUS_LABELS,
+  archiveAdminRule,
+  createOrCloneAdminRule,
+  listAdminRules,
+  publishAdminRule,
+  recheckAdminSources,
+  SCENARIO_LABELS,
+  updateAdminRule,
+  validateAdminRule,
+} from '@/api/assistance'
+import type {
+  AdminRuleItem,
+  AdminRuleScenario,
+  AdminRuleStatus,
+  AdminRuleValidateResponse,
+} from '@/api/assistance'
+import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
+import { errorMessage, formatDateTime } from '@/utils/display'
+
+const emit = defineEmits<{
+  changed: []
+}>()
+
+const rules = ref<AdminRuleItem[]>([])
+const loading = ref(false)
+const loadError = ref('')
+const rechecking = ref(false)
+const busyRuleId = ref<number | null>(null)
+
+const filterScenario = ref<AdminRuleScenario | ''>('')
+const filterStatus = ref<AdminRuleStatus | ''>('')
+
+const editVisible = ref(false)
+const editMode = ref<'create' | 'edit'>('create')
+const editingRuleId = ref<number | null>(null)
+const savingRule = ref(false)
+const editError = ref('')
+
+const form = reactive({
+  rule_key: '',
+  title: '',
+  scenario: 'defer_exam' as AdminRuleScenario,
+  review_note: '',
+  subject_scope_text: '{}',
+  input_schema_text: '{"fields": []}',
+  expression_text: '{}',
+  sources_text: '[]',
+  actions_text: '{}',
+})
+
+const validateVisible = ref(false)
+const validatingRule = ref<AdminRuleItem | null>(null)
+const sampleInputsText = ref('{}')
+const validating = ref(false)
+const validateError = ref('')
+const validateResult = ref<AdminRuleValidateResponse | null>(null)
+
+const scenarioOptions: Array<{ value: AdminRuleScenario; label: string }> = [
+  { value: 'defer_exam', label: SCENARIO_LABELS.defer_exam },
+  { value: 'makeup_exam', label: SCENARIO_LABELS.makeup_exam },
+  { value: 'scholarship', label: SCENARIO_LABELS.scholarship },
+]
+
+const statusOptions: Array<{ value: AdminRuleStatus; label: string }> = [
+  { value: 'active', label: ADMIN_RULE_STATUS_LABELS.active },
+  { value: 'draft', label: ADMIN_RULE_STATUS_LABELS.draft },
+  { value: 'needs_review', label: ADMIN_RULE_STATUS_LABELS.needs_review },
+  { value: 'archived', label: ADMIN_RULE_STATUS_LABELS.archived },
+]
+
+const filteredRules = computed(() =>
+  rules.value.filter((rule) => {
+    if (filterScenario.value && rule.scenario !== filterScenario.value) {
+      return false
+    }
+    if (filterStatus.value && rule.status !== filterStatus.value) {
+      return false
+    }
+    return true
+  }),
+)
+
+const needsReviewCount = computed(
+  () => rules.value.filter((item) => item.status === 'needs_review').length,
+)
+
+onMounted(() => {
+  void loadRules()
+})
+
+async function loadRules(): Promise<void> {
+  loading.value = true
+  loadError.value = ''
+  try {
+    rules.value = await listAdminRules()
+  } catch (error) {
+    loadError.value = errorMessage(error, '核对规则列表加载失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function handleRecheckAll(): Promise<void> {
+  if (rechecking.value) {
+    return
+  }
+  rechecking.value = true
+  try {
+    const res = await recheckAdminSources()
+    await loadRules()
+    emit('changed')
+    if (res.flagged_count > 0) {
+      ElMessage.warning(
+        `已复查 ${res.checked_count} 条生效规则，发现 ${res.flagged_count} 条来源变更已标为待复核`,
+      )
+    } else {
+      ElMessage.success(`已复查 ${res.checked_count} 条生效规则，来源均一致`)
+    }
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '来源复查失败'))
+  } finally {
+    rechecking.value = false
+  }
+}
+
+function openCreateDialog(): void {
+  editMode.value = 'create'
+  editingRuleId.value = null
+  form.rule_key = ''
+  form.title = ''
+  form.scenario = 'defer_exam'
+  form.review_note = ''
+  form.subject_scope_text = '{}'
+  form.input_schema_text = '{\n  "fields": []\n}'
+  form.expression_text = '{}'
+  form.sources_text = '[]'
+  form.actions_text = '{}'
+  editError.value = ''
+  editVisible.value = true
+}
+
+function openEditDialog(rule: AdminRuleItem): void {
+  editMode.value = 'edit'
+  editingRuleId.value = rule.id
+  form.rule_key = rule.rule_key
+  form.title = rule.title
+  form.scenario = rule.scenario
+  form.review_note = rule.review_note ?? ''
+  form.subject_scope_text = JSON.stringify(rule.subject_scope, null, 2)
+  form.input_schema_text = JSON.stringify(rule.input_schema_json, null, 2)
+  form.expression_text = JSON.stringify(rule.expression_json, null, 2)
+  form.sources_text = JSON.stringify(rule.sources_json, null, 2)
+  form.actions_text = JSON.stringify(rule.actions_json, null, 2)
+  editError.value = ''
+  editVisible.value = true
+}
+
+function parseJsonField(raw: string, label: string, expectArray = false): unknown {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error(`${label} 不是合法的 JSON`)
+  }
+  if (expectArray && !Array.isArray(parsed)) {
+    throw new Error(`${label} 必须为 JSON 数组`)
+  }
+  if (!expectArray && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+    throw new Error(`${label} 必须为 JSON 对象`)
+  }
+  return parsed
+}
+
+async function handleSaveRule(): Promise<void> {
+  if (savingRule.value) {
+    return
+  }
+  editError.value = ''
+  let subjectScope: Record<string, unknown>
+  let inputSchema: Record<string, unknown>
+  let expression: Record<string, unknown>
+  let sources: Array<Record<string, unknown>>
+  let actions: Record<string, unknown>
+
+  try {
+    if (!form.title.trim()) {
+      throw new Error('规则标题不能为空')
+    }
+    if (editMode.value === 'create' && !form.rule_key.trim()) {
+      throw new Error('rule_key 不能为空')
+    }
+    subjectScope = parseJsonField(form.subject_scope_text, 'subject_scope') as Record<
+      string,
+      unknown
+    >
+    inputSchema = parseJsonField(form.input_schema_text, 'input_schema_json') as Record<
+      string,
+      unknown
+    >
+    expression = parseJsonField(form.expression_text, 'expression_json') as Record<
+      string,
+      unknown
+    >
+    sources = parseJsonField(form.sources_text, 'sources_json', true) as Array<
+      Record<string, unknown>
+    >
+    actions = parseJsonField(form.actions_text, 'actions_json') as Record<string, unknown>
+  } catch (err) {
+    editError.value = err instanceof Error ? err.message : '表单校验失败'
+    return
+  }
+
+  savingRule.value = true
+  try {
+    if (editMode.value === 'create') {
+      await createOrCloneAdminRule({
+        rule_key: form.rule_key.trim(),
+        title: form.title.trim(),
+        scenario: form.scenario,
+        subject_scope: subjectScope,
+        input_schema_json: inputSchema,
+        expression_json: expression,
+        sources_json: sources,
+        actions_json: actions,
+      })
+      ElMessage.success('已创建规则草稿')
+    } else if (editingRuleId.value !== null) {
+      await updateAdminRule(editingRuleId.value, {
+        title: form.title.trim(),
+        scenario: form.scenario,
+        review_note: form.review_note.trim() || null,
+        subject_scope: subjectScope,
+        input_schema_json: inputSchema,
+        expression_json: expression,
+        sources_json: sources,
+        actions_json: actions,
+      })
+      ElMessage.success('规则已更新')
+    }
+    editVisible.value = false
+    await loadRules()
+    emit('changed')
+  } catch (error) {
+    editError.value = errorMessage(error, '保存规则失败')
+  } finally {
+    savingRule.value = false
+  }
+}
+
+async function handleClone(rule: AdminRuleItem): Promise<void> {
+  if (busyRuleId.value !== null) {
+    return
+  }
+  busyRuleId.value = rule.id
+  try {
+    const cloned = await createOrCloneAdminRule({ base_rule_id: rule.id })
+    ElMessage.success(`已基于 v${rule.revision} 复制草稿 v${cloned.revision}`)
+    await loadRules()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '复制草稿失败'))
+  } finally {
+    busyRuleId.value = null
+  }
+}
+
+function openValidateDialog(rule: AdminRuleItem): void {
+  validatingRule.value = rule
+  sampleInputsText.value = '{}'
+  validateError.value = ''
+  validateResult.value = null
+  validateVisible.value = true
+  void runValidate()
+}
+
+async function runValidate(): Promise<void> {
+  if (!validatingRule.value || validating.value) {
+    return
+  }
+  validateError.value = ''
+  let sampleInputs: Record<string, unknown> | null = null
+  const trimmed = sampleInputsText.value.trim()
+  if (trimmed) {
+    try {
+      sampleInputs = parseJsonField(trimmed, '样例输入') as Record<string, unknown>
+    } catch (err) {
+      validateError.value = err instanceof Error ? err.message : '样例输入 JSON 无效'
+      return
+    }
+  }
+  validating.value = true
+  try {
+    validateResult.value = await validateAdminRule(
+      validatingRule.value.id,
+      sampleInputs,
+    )
+  } catch (error) {
+    validateError.value = errorMessage(error, '校验试算失败')
+  } finally {
+    validating.value = false
+  }
+}
+
+async function handlePublish(rule: AdminRuleItem): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认发布「${rule.title}」(v${rule.revision})？发布后将同事务归档同 rule_key 下的旧生效版本。`,
+      '发布核对规则',
+      {
+        confirmButtonText: '确认发布',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  busyRuleId.value = rule.id
+  try {
+    await publishAdminRule(rule.id)
+    ElMessage.success('规则已发布生效')
+    await loadRules()
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '发布规则失败'))
+  } finally {
+    busyRuleId.value = null
+  }
+}
+
+async function handleArchive(rule: AdminRuleItem): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认归档「${rule.title}」(v${rule.revision})？归档后不再对学生开放核对。`,
+      '归档规则',
+      {
+        confirmButtonText: '归档',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  busyRuleId.value = rule.id
+  try {
+    await archiveAdminRule(rule.id)
+    ElMessage.success('规则已归档')
+    await loadRules()
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '归档规则失败'))
+  } finally {
+    busyRuleId.value = null
+  }
+}
+</script>
+
+<template>
+  <div class="rule-admin surface">
+    <header class="admin-toolbar">
+      <div class="toolbar-left">
+        <h3>核对规则管理</h3>
+        <span v-if="needsReviewCount" class="alert-pill">
+          {{ needsReviewCount }} 条待复核
+        </span>
+      </div>
+
+      <div class="toolbar-controls">
+        <el-select
+          v-model="filterScenario"
+          clearable
+          size="small"
+          placeholder="全部场景"
+          style="width: 148px"
+        >
+          <el-option
+            v-for="opt in scenarioOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+        <el-select
+          v-model="filterStatus"
+          clearable
+          size="small"
+          placeholder="全部状态"
+          style="width: 120px"
+        >
+          <el-option
+            v-for="opt in statusOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+        <el-button size="small" :loading="rechecking" @click="handleRecheckAll">
+          一键复查来源
+        </el-button>
+        <el-button size="small" type="primary" @click="openCreateDialog">
+          新建规则
+        </el-button>
+      </div>
+    </header>
+
+    <div v-if="loading" class="panel-pad">
+      <span v-for="idx in 4" :key="idx" class="skeleton-line"></span>
+    </div>
+
+    <p v-else-if="loadError" class="error-line">{{ loadError }}</p>
+
+    <p v-else-if="!filteredRules.length" class="empty-line">暂无符合条件的核对规则</p>
+
+    <div v-else class="rule-list">
+      <article v-for="rule in filteredRules" :key="rule.id" class="rule-card">
+        <div class="rule-card-main">
+          <div class="rule-title-row">
+            <span class="rev-tag">{{ rule.rule_key }} · v{{ rule.revision }}</span>
+            <span class="status-pill" :class="`is-${rule.status}`">
+              {{ ADMIN_RULE_STATUS_LABELS[rule.status] }}
+            </span>
+            <span class="scenario-pill">{{ SCENARIO_LABELS[rule.scenario] }}</span>
+            <span
+              class="source-pill"
+              :class="rule.source_check_ok ? 'is-ok' : 'is-bad'"
+            >
+              {{ rule.source_check_ok ? '来源一致' : '来源待核实' }}
+            </span>
+          </div>
+
+          <h4>{{ rule.title }}</h4>
+
+          <p v-if="rule.review_note" class="review-note">
+            复核提示：{{ rule.review_note }}
+          </p>
+          <p v-else-if="!rule.source_check_ok && rule.source_check_reasons.length" class="review-note">
+            来源检测：{{ rule.source_check_reasons.join('；') }}
+          </p>
+
+          <span class="rule-time">更新于 {{ formatDateTime(rule.updated_at) }}</span>
+        </div>
+
+        <div class="rule-actions">
+          <el-button
+            size="small"
+            plain
+            :loading="busyRuleId === rule.id"
+            @click="handleClone(rule)"
+          >
+            复制草稿
+          </el-button>
+          <el-button
+            v-if="rule.status === 'draft' || rule.status === 'needs_review'"
+            size="small"
+            plain
+            @click="openEditDialog(rule)"
+          >
+            编辑
+          </el-button>
+          <el-button
+            size="small"
+            plain
+            @click="openValidateDialog(rule)"
+          >
+            校验试算
+          </el-button>
+          <el-button
+            v-if="rule.status === 'draft' || rule.status === 'needs_review'"
+            size="small"
+            type="primary"
+            :loading="busyRuleId === rule.id"
+            @click="handlePublish(rule)"
+          >
+            发布
+          </el-button>
+          <el-button
+            v-if="rule.status !== 'archived'"
+            size="small"
+            type="danger"
+            plain
+            :loading="busyRuleId === rule.id"
+            @click="handleArchive(rule)"
+          >
+            归档
+          </el-button>
+        </div>
+      </article>
+    </div>
+
+    <el-dialog
+      v-model="editVisible"
+      :title="editMode === 'create' ? '新建核对规则草稿' : '编辑核对规则'"
+      width="min(780px, 94vw)"
+    >
+      <div class="dialog-form">
+        <p v-if="editError" class="dialog-error">{{ editError }}</p>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label>rule_key</label>
+            <el-input
+              v-model="form.rule_key"
+              :disabled="editMode === 'edit'"
+              placeholder="例如 defer_exam"
+            />
+          </div>
+          <div class="form-field">
+            <label>业务场景</label>
+            <el-select v-model="form.scenario" style="width: 100%">
+              <el-option
+                v-for="opt in scenarioOptions"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </el-select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label>规则标题</label>
+          <el-input v-model="form.title" placeholder="请输入规则标题" />
+        </div>
+
+        <div v-if="editMode === 'edit'" class="form-field">
+          <label>复核备注（review_note）</label>
+          <el-input v-model="form.review_note" placeholder="可选复核说明" />
+        </div>
+
+        <div class="form-field">
+          <label>输入表单定义（input_schema_json）</label>
+          <el-input v-model="form.input_schema_text" type="textarea" :rows="5" />
+        </div>
+
+        <div class="form-field">
+          <label>受限条件树（expression_json）</label>
+          <el-input v-model="form.expression_text" type="textarea" :rows="6" />
+        </div>
+
+        <div class="form-field">
+          <label>依据来源绑定（sources_json）</label>
+          <el-input v-model="form.sources_text" type="textarea" :rows="5" />
+        </div>
+
+        <div class="form-field">
+          <label>分支动作与提示模板（actions_json）</label>
+          <el-input v-model="form.actions_text" type="textarea" :rows="4" />
+        </div>
+
+        <div class="form-field">
+          <label>适用对象元数据（subject_scope）</label>
+          <el-input v-model="form.subject_scope_text" type="textarea" :rows="2" />
+        </div>
+      </div>
+
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingRule" @click="handleSaveRule">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="validateVisible"
+      :title="`校验与样例试算 · ${validatingRule?.title ?? ''}`"
+      width="min(760px, 94vw)"
+    >
+      <div class="dialog-form">
+        <div class="form-field">
+          <label>样例输入 JSON（可选）</label>
+          <el-input v-model="sampleInputsText" type="textarea" :rows="4" />
+        </div>
+        <div class="validate-actions">
+          <el-button size="small" type="primary" :loading="validating" @click="runValidate">
+            执行校验与试算
+          </el-button>
+        </div>
+
+        <p v-if="validateError" class="dialog-error">{{ validateError }}</p>
+
+        <div v-if="validateResult" class="validate-summary">
+          <div class="val-badges">
+            <span class="val-pill" :class="validateResult.definition_ok ? 'is-ok' : 'is-bad'">
+              规则结构：{{ validateResult.definition_ok ? '通过' : '异常' }}
+            </span>
+            <span class="val-pill" :class="validateResult.sources_ok ? 'is-ok' : 'is-bad'">
+              来源校验：{{ validateResult.sources_ok ? '通过' : '异常' }}
+            </span>
+          </div>
+          <p v-if="validateResult.definition_errors.length" class="dialog-error">
+            {{ validateResult.definition_errors.join('；') }}
+          </p>
+          <p v-if="validateResult.source_reasons.length" class="dialog-error">
+            {{ validateResult.source_reasons.join('；') }}
+          </p>
+
+          <ConditionResultList
+            v-if="validateResult.sample_preview"
+            :overall-status="validateResult.sample_preview.overall_status"
+            :result-summary="validateResult.sample_preview.result_summary"
+            :items="validateResult.sample_preview.items"
+            :sources="validateResult.sample_preview.sources"
+            :conflicts="validateResult.sample_preview.conflicts"
+            :advisory-notes="validateResult.sample_preview.advisory_notes"
+            :missing-fields="validateResult.sample_preview.missing_fields"
+            :disclaimer="validateResult.sample_preview.disclaimer"
+          />
+        </div>
+      </div>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.rule-admin {
+  padding: 18px 20px 22px;
+}
+
+.admin-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.toolbar-left {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.toolbar-left h3 {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.alert-pill {
+  padding: 2px 9px;
+  color: var(--amber);
+  background: var(--amber-faint);
+  border: 1px solid rgba(180, 83, 9, 0.2);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.panel-pad {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 0;
+}
+
+.error-line {
+  padding: 18px 0;
+  margin: 0;
+  color: var(--cinnabar);
+  font-size: 13.5px;
+}
+
+.empty-line {
+  padding: 28px 0;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 13.5px;
+  text-align: center;
+}
+
+.rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.rule-card {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.rule-card-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 220px;
+}
+
+.rule-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.rev-tag {
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.status-pill,
+.scenario-pill,
+.source-pill,
+.val-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.status-pill.is-active {
+  color: var(--moss);
+  background: var(--success-faint);
+}
+
+.status-pill.is-draft {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+}
+
+.status-pill.is-needs_review {
+  color: var(--amber);
+  background: var(--amber-faint);
+}
+
+.status-pill.is-archived {
+  color: var(--ink-muted);
+  background: var(--surface-muted);
+}
+
+.scenario-pill {
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.source-pill.is-ok,
+.val-pill.is-ok {
+  color: var(--moss);
+  background: var(--success-faint);
+}
+
+.source-pill.is-bad,
+.val-pill.is-bad {
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
+}
+
+.rule-card-main h4 {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  font-weight: 600;
+}
+
+.review-note {
+  margin: 0;
+  color: var(--cinnabar);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.rule-time {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.rule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.form-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.form-field label {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dialog-error {
+  padding: 8px 10px;
+  margin: 0;
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.validate-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.val-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .rule-admin {
+    padding: 14px;
+  }
+
+  .form-row-2 {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

@@ -12,11 +12,14 @@ import {
 } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
+import { listAssistanceScenarios } from '@/api/assistance'
+import type { ScenarioCatalogItem } from '@/api/assistance'
 import { listNotices } from '@/api/notices'
 import { listPolicies } from '@/api/policies'
 import { listProcesses } from '@/api/processes'
 import type { QaSessionSummary, RequestQaMode } from '@/api/qa'
 import AgentTracePanel from '@/components/AgentTracePanel.vue'
+import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import ChatComposer from '@/components/ChatComposer.vue'
 import FeedbackDialog from '@/components/FeedbackDialog.vue'
 import RichAnswer from '@/components/RichAnswer.vue'
@@ -46,6 +49,7 @@ const seenOverviewVersions = reactive({
   policies: freshness.policiesVersion,
   notices: freshness.noticesVersion,
   processes: freshness.processesVersion,
+  assistance: freshness.assistanceRulesVersion,
 })
 
 const gradeOptions = computed(() => {
@@ -100,6 +104,10 @@ const activeCitationIndex = ref<number | null>(null)
 const citationPulse = ref(0)
 const feedbackVisible = ref(false)
 const feedbackTarget = ref<ChatMessage | null>(null)
+const scenarios = ref<ScenarioCatalogItem[]>([])
+const assistDrawerVisible = ref(false)
+const assistRuleKey = ref<string | null>(null)
+const assistQaRecordId = ref<number | null>(null)
 const helpfulSubmittingId = ref<string | null>(null)
 const clarifyInputs = reactive<Record<string, string>>({})
 const stickToBottom = ref(true)
@@ -211,6 +219,7 @@ onMounted(() => {
   )
   void chat.loadSessions()
   void loadOverview()
+  void loadScenarios()
   void consumeRouteDraft()
 })
 
@@ -228,12 +237,15 @@ onActivated(() => {
   if (
     seenOverviewVersions.policies !== freshness.policiesVersion ||
     seenOverviewVersions.notices !== freshness.noticesVersion ||
-    seenOverviewVersions.processes !== freshness.processesVersion
+    seenOverviewVersions.processes !== freshness.processesVersion ||
+    seenOverviewVersions.assistance !== freshness.assistanceRulesVersion
   ) {
     seenOverviewVersions.policies = freshness.policiesVersion
     seenOverviewVersions.notices = freshness.noticesVersion
     seenOverviewVersions.processes = freshness.processesVersion
+    seenOverviewVersions.assistance = freshness.assistanceRulesVersion
     void loadOverview()
+    void loadScenarios()
   }
 })
 
@@ -266,6 +278,57 @@ async function loadOverview(): Promise<void> {
     overview.notices = notices.value.total
     overviewReady.notices = true
   }
+}
+
+async function loadScenarios(): Promise<void> {
+  try {
+    scenarios.value = await listAssistanceScenarios()
+  } catch {
+    // 辅助核对入口加载失败不影响主问答流程。
+  }
+}
+
+function matchedScenarioForMessage(message: ChatMessage): ScenarioCatalogItem | null {
+  if (
+    message.status !== 'complete' ||
+    !message.recordId ||
+    message.isAbstained ||
+    !scenarios.value.length
+  ) {
+    return null
+  }
+  const index = chat.messages.findIndex((item) => item.localId === message.localId)
+  let userQuestion = ''
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (chat.messages[i].role === 'user') {
+      userQuestion = chat.messages[i].content
+      break
+    }
+  }
+  const citationCorpus = message.citations
+    .map((c) => `${c.doc_title ?? ''} ${c.doc_number ?? ''} ${c.clause_number ?? ''}`)
+    .join(' ')
+  const corpus = `${userQuestion} ${citationCorpus}`
+  return (
+    scenarios.value.find(
+      (item) =>
+        item.keywords.some((kw) => corpus.includes(kw)) ||
+        (item.process_name && corpus.includes(item.process_name)),
+    ) ?? null
+  )
+}
+
+async function openMessageAssistance(message: ChatMessage): Promise<void> {
+  const scenario = matchedScenarioForMessage(message)
+  if (!scenario || !message.recordId) {
+    return
+  }
+  if (!(await requireLogin('登录后可按个人情况核对政策条件并保存核对报告。'))) {
+    return
+  }
+  assistRuleKey.value = scenario.rule_key
+  assistQaRecordId.value = message.recordId
+  assistDrawerVisible.value = true
 }
 
 async function consumeRouteDraft(): Promise<void> {
@@ -863,6 +926,14 @@ function tokenTitle(message: ChatMessage): string {
 
                       <div class="answer-actions">
                         <button
+                          v-if="matchedScenarioForMessage(message)"
+                          type="button"
+                          class="text-action is-assist"
+                          @click.stop="openMessageAssistance(message)"
+                        >
+                          按我的情况核对
+                        </button>
+                        <button
                           v-if="message.citations.length"
                           type="button"
                           class="text-action"
@@ -1008,6 +1079,12 @@ function tokenTitle(message: ChatMessage): string {
       v-model="feedbackVisible"
       :record-id="feedbackTarget?.recordId ?? null"
       @submitted="handleFeedbackSubmitted"
+    />
+
+    <AssistanceDrawer
+      v-model="assistDrawerVisible"
+      :rule-key="assistRuleKey"
+      :qa-record-id="assistQaRecordId"
     />
   </section>
 </template>
@@ -1622,6 +1699,17 @@ function tokenTitle(message: ChatMessage): string {
 .text-action:disabled {
   cursor: wait;
   opacity: 0.5;
+}
+
+.text-action.is-assist {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  font-weight: 500;
+}
+
+.text-action.is-assist:hover:not(:disabled) {
+  color: #fff;
+  background: var(--indigo);
 }
 
 .feedback-done {

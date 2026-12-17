@@ -1,21 +1,31 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onMounted, ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
+import { listAssistanceScenarios } from '@/api/assistance'
+import type { ScenarioCatalogItem } from '@/api/assistance'
 import { listProcesses } from '@/api/processes'
 import type { ProcessChecklistItem } from '@/api/processes'
+import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage, formatDateTime, isMissingField } from '@/utils/display'
 
 defineOptions({ name: 'ProcessView' })
 
+const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 const freshness = useFreshnessStore()
 // 记录最近一次同步办事清单的版本，激活时据此判断是否需要静默刷新。
 const seenProcessesVersion = ref(freshness.processesVersion)
+const seenAssistanceVersion = ref(freshness.assistanceRulesVersion)
 
 const processes = ref<ProcessChecklistItem[]>([])
+const scenarios = ref<ScenarioCatalogItem[]>([])
+const drawerVisible = ref(false)
+const activeRuleKey = ref<string | null>(null)
 const loading = ref(true)
 const loadError = ref('')
 const activeCategory = ref('全部')
@@ -92,6 +102,7 @@ const stepsMissing = computed(() => {
 
 onMounted(() => {
   void loadProcesses()
+  void loadScenarios()
 })
 
 onActivated(() => {
@@ -100,7 +111,19 @@ onActivated(() => {
     seenProcessesVersion.value = freshness.processesVersion
     void loadProcesses({ silent: true, preserveSelection: true })
   }
+  if (seenAssistanceVersion.value !== freshness.assistanceRulesVersion) {
+    seenAssistanceVersion.value = freshness.assistanceRulesVersion
+    void loadScenarios()
+  }
 })
+
+async function loadScenarios(): Promise<void> {
+  try {
+    scenarios.value = await listAssistanceScenarios()
+  } catch {
+    // 场景目录辅助入口加载失败时静默降级，不干扰办事清单浏览。
+  }
+}
 
 async function loadProcesses(
   options: { silent?: boolean; preserveSelection?: boolean } = {},
@@ -182,6 +205,37 @@ function askAboutProcess(): void {
       draft: `关于「${process.process_name}」怎么办理、需要准备哪些材料、办理地点和时限是什么？`,
     },
   })
+}
+
+const matchedScenario = computed<ScenarioCatalogItem | null>(() => {
+  const process = activeProcess.value
+  if (!process || !scenarios.value.length) {
+    return null
+  }
+  return (
+    scenarios.value.find((item) => item.process_id === process.id) ??
+    scenarios.value.find(
+      (item) =>
+        item.process_name === process.process_name ||
+        item.keywords.some((kw) => process.process_name.includes(kw)),
+    ) ??
+    null
+  )
+})
+
+function openAssistanceCheck(): void {
+  if (!matchedScenario.value) {
+    return
+  }
+  if (!auth.isAuthenticated) {
+    void router.push({
+      name: 'login',
+      query: { redirect: route.fullPath },
+    })
+    return
+  }
+  activeRuleKey.value = matchedScenario.value.rule_key
+  drawerVisible.value = true
 }
 
 const missingDocSourceIds = computed(() => {
@@ -283,6 +337,14 @@ const missingNoticeSourceIds = computed(() => {
             <h2>{{ activeProcess.process_name }}</h2>
           </div>
           <div class="detail-head-actions">
+            <button
+              v-if="matchedScenario"
+              type="button"
+              class="check-button"
+              @click="openAssistanceCheck"
+            >
+              按我的情况核对
+            </button>
             <button type="button" class="ask-button" @click="askAboutProcess">
               在问答中咨询
             </button>
@@ -419,6 +481,11 @@ const missingNoticeSourceIds = computed(() => {
         </div>
       </section>
     </div>
+
+    <AssistanceDrawer
+      v-model="drawerVisible"
+      :rule-key="activeRuleKey"
+    />
   </section>
 </template>
 
@@ -648,6 +715,26 @@ const missingNoticeSourceIds = computed(() => {
   color: #fff;
   background: var(--indigo);
   border-color: var(--indigo);
+}
+
+.check-button {
+  height: 31px;
+  padding: 0 13px;
+  color: #fff;
+  background: var(--indigo);
+  border: 1px solid var(--indigo);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.check-button:hover {
+  background: var(--indigo-deep);
+  border-color: var(--indigo-deep);
 }
 
 .detail-body {

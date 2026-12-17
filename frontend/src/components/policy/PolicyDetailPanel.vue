@@ -4,7 +4,7 @@ import type {
   PolicyDetailResponse,
   PolicyRelationLink,
 } from '@/api/policies'
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 import ClauseContent from '@/components/policy/ClauseContent.vue'
 import {
@@ -21,6 +21,7 @@ const props = defineProps<{
   detail: PolicyDetailResponse | null
   loading: boolean
   error: string
+  highlightClause?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -94,10 +95,39 @@ function clauseLabel(value: string | null): string {
   const attachment = value.match(/^附件\s*\d*/)
   return attachment?.[0] ?? value
 }
+
+const panelRootRef = ref<HTMLElement | null>(null)
+
+function normalizeClauseText(value?: string | null): string {
+  return (value ?? '').replace(/\s+/g, '')
+}
+
+function isHighlightedClause(clauseNumber: string | null): boolean {
+  const target = normalizeClauseText(props.highlightClause)
+  const current = normalizeClauseText(clauseNumber)
+  if (!target || !current) {
+    return false
+  }
+  return current === target || current.includes(target) || target.includes(current)
+}
+
+watch(
+  () => [props.detail?.document.id, props.highlightClause] as const,
+  () => {
+    if (!props.detail || !props.highlightClause) {
+      return
+    }
+    void nextTick(() => {
+      const targetEl = panelRootRef.value?.querySelector<HTMLElement>('.clause-row.is-highlighted')
+      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
-  <div class="detail-panel">
+  <div ref="panelRootRef" class="detail-panel">
     <div v-if="loading" class="reader-loading">
       <span class="skeleton-line"></span>
       <span class="skeleton-line medium"></span>
@@ -203,7 +233,12 @@ function clauseLabel(value: string | null): string {
           <h4 v-if="group.sectionTitle" class="clause-group-title">
             {{ group.sectionTitle }}
           </h4>
-          <article v-for="chunk in group.items" :key="chunk.id" class="clause-row">
+          <article
+            v-for="chunk in group.items"
+            :key="chunk.id"
+            class="clause-row"
+            :class="{ 'is-highlighted': isHighlightedClause(chunk.clause_number) }"
+          >
             <span :title="chunk.clause_number ?? undefined">
               {{ clauseLabel(chunk.clause_number) }}
             </span>
@@ -482,6 +517,15 @@ function clauseLabel(value: string | null): string {
   gap: 14px;
   padding: 13px 0;
   border-bottom: 1px solid var(--line);
+  transition: background-color var(--dur) var(--ease);
+}
+
+.clause-row.is-highlighted {
+  padding: 13px 10px;
+  margin: 0 -10px;
+  background: var(--indigo-faint);
+  border-left: 3px solid var(--indigo);
+  border-radius: 8px;
 }
 
 .clause-row > span {
