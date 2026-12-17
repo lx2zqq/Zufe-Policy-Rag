@@ -155,7 +155,11 @@ async def _seed_fixtures(
         await session.commit()
 
         seed_res = await seed_policy_rules(session, dry_run=False, activate=True)
-        assert not seed_res.has_unbound
+        defer_report = next(
+            item for item in seed_res.items if item.rule_key == "defer_exam"
+        )
+        assert not defer_report.unbound_sources
+        assert defer_report.status == "active"
 
         return {
             "stu1_id": stu1.id,

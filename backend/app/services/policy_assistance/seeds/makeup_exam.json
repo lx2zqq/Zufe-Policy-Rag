@@ -1,0 +1,338 @@
+{
+  "rule_key": "makeup_exam",
+  "revision": 1,
+  "title": "本科普通课程补考资格辅助核对",
+  "scenario": "makeup_exam",
+  "process_name_hint": "补考与重修办理",
+  "subject_scope": {
+    "student_types": ["本科生"],
+    "course_scope": "普通本科课程期末考核不及格（不含尔雅、标注不参与缓补考等特殊课程）"
+  },
+  "input_schema": {
+    "fields": [
+      {
+        "key": "student_type",
+        "label": "学生类别",
+        "type": "select",
+        "required": true,
+        "default_from_user": "student_type",
+        "options": [
+          {"value": "本科生", "label": "全日制普通本科生"},
+          {"value": "研究生", "label": "研究生（硕士/博士）"},
+          {"value": "其他", "label": "其他类别学生"}
+        ],
+        "help_text": "《本科生课程考核管理办法》仅适用于本科人才培养方案课程。"
+      },
+      {
+        "key": "course_category",
+        "label": "课程类型",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "options": [
+          {"value": "normal_final", "label": "普通课程期末考核"},
+          {"value": "special_course", "label": "尔雅或标注不参与缓补考等特殊课程"}
+        ],
+        "help_text": "除尔雅、标注不参与缓补考等特殊课程外，所有课程由学校统一组织缓补考。"
+      },
+      {
+        "key": "is_final_failed",
+        "label": "该课程期末考核是否不及格",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"}
+        ],
+        "help_text": "依据第二十九条，修读课程期末考核不及格者方可考虑补考机会。"
+      },
+      {
+        "key": "is_absent_without_leave",
+        "label": "是否属于「旷考」",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ],
+        "help_text": "未按时参加考试且未申请缓考或缓考未获批准者按旷考处理。"
+      },
+      {
+        "key": "is_exam_violation",
+        "label": "是否属于「考试违纪」",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ]
+      },
+      {
+        "key": "is_disqualified",
+        "label": "是否属于「被取消考试资格」",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ],
+        "help_text": "例如累计旷课 5 课时以上、请假/旷课累计超总学时三分之一或未完成规定作业/实验被取消考核资格。"
+      },
+      {
+        "key": "is_retake_course",
+        "label": "是否属于「重修」课程",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ]
+      },
+      {
+        "key": "is_deferred_exam",
+        "label": "是否属于已获批「缓考」课程",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ],
+        "help_text": "缓考者参加缓考，不按普通补考计算。"
+      }
+    ]
+  },
+  "sources": [
+    {
+      "source_key": "doc_311_art29",
+      "kind": "policy",
+      "title": "浙江财经大学本科生课程考核管理办法",
+      "doc_number": "浙财大〔2026〕311号",
+      "clause_number": "第二十九条",
+      "source_label": "正式政策 · 浙财大〔2026〕311号 第二十九条",
+      "excerpt": "第二十九条 学生修读课程，期末考核不及格者，可有一次补考机会。有以下情形之一者，不得参加补考：（一）旷考者。（二）考试违纪者。（三）被取消考试资格者。（四）重修、缓考者。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕311号",
+        "title": "浙江财经大学本科生课程考核管理办法",
+        "clause_number": "第二十九条"
+      }
+    },
+    {
+      "source_key": "doc_311_art30",
+      "kind": "policy",
+      "title": "浙江财经大学本科生课程考核管理办法",
+      "doc_number": "浙财大〔2026〕311号",
+      "clause_number": "第三十条",
+      "source_label": "正式政策 · 浙财大〔2026〕311号 第三十条",
+      "excerpt": "第三十条 除尔雅、标注不参与缓补考等特殊课程外，所有课程由学校统一组织缓补考。缓补考课程名单、时间、地点于新学期开学前在教务系统公布。学生应主动查询并按时参加，学生因故自愿放弃补考资格，可在缓补考名单公布期间申请放弃参加考试。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕311号",
+        "title": "浙江财经大学本科生课程考核管理办法",
+        "clause_number": "第三十条"
+      }
+    }
+  ],
+  "expression": {
+    "op": "all",
+    "children": [
+      {
+        "op": "eq",
+        "condition_key": "student_scope",
+        "label": "适用学生群体（全日制本科生）",
+        "field": "student_type",
+        "value": "本科生",
+        "source_keys": ["doc_311_art29"],
+        "sort_order": 10,
+        "explanations": {
+          "satisfied": "当前身份为本科生，适用《浙江财经大学本科生课程考核管理办法》。",
+          "unsatisfied": "《浙江财经大学本科生课程考核管理办法》仅适用于本科培养方案课程；研究生或其他学生请查询所属培养层次的考核管理办法。",
+          "missing": "请选择您的学生类别。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "course_type_eligible",
+        "label": "课程属于统一缓补考范围",
+        "field": "course_category",
+        "value": "normal_final",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "source_keys": ["doc_311_art30"],
+        "sort_order": 20,
+        "explanations": {
+          "satisfied": "普通课程期末考核纳入学校统一缓补考组织范围。",
+          "unsatisfied": "依据第三十条，尔雅及标注不参与缓补考等特殊课程不参加学校统一补考安排，请按开课单位规定或直接咨询重修。",
+          "missing": "请选择课程是否属于普通课程期末考核或特殊课程。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "final_failed_check",
+        "label": "期末考核结果属于不及格情形",
+        "field": "is_final_failed",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"}
+        ],
+        "source_keys": ["doc_311_art29"],
+        "sort_order": 30,
+        "explanations": {
+          "satisfied": "已确认期末考核不及格，进入补考排除项逐项核对。",
+          "unsatisfied": "依据第二十九条，补考针对“期末考核不及格者”；若课程成绩已及格则无需也不安排补考。",
+          "missing": "请明确确认该课程期末考核是否不及格。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "exclude_absent",
+        "label": "排除项（一）：非旷考",
+        "field": "is_absent_without_leave",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ],
+        "source_keys": ["doc_311_art29"],
+        "sort_order": 40,
+        "explanations": {
+          "satisfied": "已确认无旷考情形。",
+          "unsatisfied": "依据第二十九条第（一）项，旷考者不得参加补考（成绩记为“旷考”并按零分计，通常需按后续重修规定处理）。",
+          "missing": "请明确确认是否属于旷考（不得留空）。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "exclude_violation",
+        "label": "排除项（二）：非考试违纪",
+        "field": "is_exam_violation",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ],
+        "source_keys": ["doc_311_art29"],
+        "sort_order": 50,
+        "explanations": {
+          "satisfied": "已确认无考试违纪情形。",
+          "unsatisfied": "依据第二十九条第（二）项，考试违纪者不得参加补考。",
+          "missing": "请明确确认是否存在考试违纪（不得留空）。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "exclude_disqualified",
+        "label": "排除项（三）：未被取消考试资格",
+        "field": "is_disqualified",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ],
+        "source_keys": ["doc_311_art29"],
+        "sort_order": 60,
+        "explanations": {
+          "satisfied": "已确认未被取消考试资格。",
+          "unsatisfied": "依据第二十九条第（三）项，被取消考试资格者不得参加补考。",
+          "missing": "请明确确认是否被取消考试资格（不得留空）。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "exclude_retake",
+        "label": "排除项（四）：非重修课程",
+        "field": "is_retake_course",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ],
+        "source_keys": ["doc_311_art29"],
+        "sort_order": 70,
+        "explanations": {
+          "satisfied": "已确认不属于重修课程。",
+          "unsatisfied": "依据第二十九条第（四）项，重修课程不及格不得参加补考，请按学院重修安排再次修读。",
+          "missing": "请明确确认该课程是否属于重修（不得留空）。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "exclude_deferred",
+        "label": "排除项（四）：非缓考课程",
+        "field": "is_deferred_exam",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "course_category", "op": "eq", "value": "normal_final"},
+          {"field": "is_final_failed", "op": "eq", "value": true}
+        ],
+        "source_keys": ["doc_311_art29"],
+        "sort_order": 80,
+        "explanations": {
+          "satisfied": "已确认不属于缓考课程。",
+          "unsatisfied": "依据第二十九条第（四）项，缓考者参加缓考而不列入普通补考；请按照缓考日程在教务系统核对缓考安排。",
+          "missing": "请明确确认该课程是否属于缓考（不得留空）。"
+        }
+      }
+    ]
+  },
+  "actions": {
+    "default_process_name": "补考与重修办理",
+    "keywords": ["补考", "补考资格", "缓补考", "补考与重修办理"],
+    "summary_templates": {
+      "satisfied": "已确认期末不及格且逐项排除五类不得补考情形，依据办法可获得一次免费补考机会，请于新学期开学前主动在教务系统核对缓补考名单、时间与地点。",
+      "unsatisfied": "存在前置条件不符或命中《管理办法》第二十九条/第三十条规定的不得补考情形，未生成补考参加步骤，请对照条款核实后续重修或缓考路径。",
+      "incomplete": "请逐项明确确认是否命中五类不得补考情形（不得留空）以完成核对。",
+      "needs_review": "存在需人工确认的情形，请结合条款联系学院教学办核实。"
+    },
+    "advisory_notes": [
+      {
+        "note_key": "makeup_score_record",
+        "title": "补考成绩记载与机会次数",
+        "content": "依据第二十九条，每门普通课程期末不及格仅有一次补考机会；学生因故自愿放弃补考资格，可在缓补考名单公布期间按规定申请放弃。",
+        "source_keys": ["doc_311_art29", "doc_311_art30"]
+      },
+      {
+        "note_key": "makeup_schedule_timing",
+        "title": "缓补考时间与名单发布",
+        "content": "学校统一组织的缓补考一般安排在新学期教学第一周内集中进行，具体名单、时间、地点于新学期开学前在教务系统公布。",
+        "source_keys": ["doc_311_art30"]
+      }
+    ],
+    "branches": [
+      {
+        "branch_key": "makeup_eligible_actions",
+        "when_overall": ["satisfied"],
+        "items": [
+          {
+            "item_key": "makeup_verify_roster",
+            "item_type": "verify",
+            "label": "新学期开学前主动登录教务系统核对缓补考课程名单、考试时间与考场地点（学校统一组织一次免费补考）",
+            "required": true,
+            "source_keys": ["doc_311_art29", "doc_311_art30"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "makeup_step_attend",
+            "item_type": "step",
+            "label": "按教务系统公布的缓补考时间与地点准时参加新学期教学第一周集中补考（如确需自愿放弃，应在名单公布期间提交放弃申请）",
+            "required": true,
+            "source_keys": ["doc_311_art30"],
+            "sort_order": 20
+          }
+        ]
+      }
+    ]
+  }
+}

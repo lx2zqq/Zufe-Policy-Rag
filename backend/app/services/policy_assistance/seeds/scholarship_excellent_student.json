@@ -1,0 +1,700 @@
+{
+  "rule_key": "scholarship_excellent_student",
+  "revision": 1,
+  "title": "优秀学生奖学金（一/二/三等）条件辅助核对",
+  "scenario": "scholarship",
+  "process_name_hint": "奖助学金申请",
+  "subject_scope": {
+    "student_types": ["本科生"],
+    "tiers": ["一等奖学金", "二等奖学金", "三等奖学金"],
+    "note": "仅核对公开可计算量化条件；第五条思想品德等定性要求及最终名额以学院、学校评审公示为准。"
+  },
+  "input_schema": {
+    "fields": [
+      {
+        "key": "student_type",
+        "label": "学生类别",
+        "type": "select",
+        "required": true,
+        "default_from_user": "student_type",
+        "options": [
+          {"value": "本科生", "label": "全日制普通本科学生"},
+          {"value": "研究生", "label": "研究生（硕士/博士）"},
+          {"value": "其他", "label": "其他类别学生"}
+        ],
+        "help_text": "《浙江财经大学本科学生奖学金评审办法》第二条规定本办法适用于学校全日制普通本科学生。"
+      },
+      {
+        "key": "is_graduating_year",
+        "label": "参评学年是否为毕业学年",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "help_text": "第二十二条：优秀学生奖学金每学年评审前一学年，从入学后第二学年开始申请，毕业学年表现不列入评奖范围。"
+      },
+      {
+        "key": "has_disciplinary_penalty",
+        "label": "参评学年内是否受处分（警告及以上）或仍在处分影响期内",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "help_text": "第六条第1、2项：受党、团纪律处分或行政处分（警告及以上）或仍在处分影响期内取消申请资格。"
+      },
+      {
+        "key": "has_unpaid_tuition",
+        "label": "参评学年内是否存在无故欠缴学费",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ]
+      },
+      {
+        "key": "has_academic_warning",
+        "label": "参评学年内是否受到学业警告或退学警告",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ]
+      },
+      {
+        "key": "has_failed_course",
+        "label": "参评学年内所学课程是否有不及格",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ]
+      },
+      {
+        "key": "program_length_years",
+        "label": "基本学制学年数（L）",
+        "type": "integer",
+        "required": true,
+        "min_value": 1,
+        "max_value": 6,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "help_text": "普通四年制本科填 4；专升本填 2。"
+      },
+      {
+        "key": "study_year_k",
+        "label": "参评学年序号（K）",
+        "type": "integer",
+        "required": true,
+        "min_value": 1,
+        "max_value": 5,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "help_text": "参评第 K 学年（常规本科 K=1、2、3；专升本 K=1）。"
+      },
+      {
+        "key": "program_total_credits",
+        "label": "培养计划规定大学应修课程学分数（T）",
+        "type": "number",
+        "required": true,
+        "min_value": 1,
+        "step": 0.5,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ]
+      },
+      {
+        "key": "prior_completed_credits",
+        "label": "前 (K-1) 学年已修课程学分数（P）",
+        "type": "number",
+        "required": true,
+        "min_value": 0,
+        "step": 0.5,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "help_text": "大一（K=1）时前 0 学年已修学分通常为 0。"
+      },
+      {
+        "key": "current_year_credits",
+        "label": "第 K 学年修读学分数（C）",
+        "type": "number",
+        "required": true,
+        "min_value": 0,
+        "step": 0.5,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "help_text": "校验公式：N = (T - P) ÷ (L - K + 1)，要求 C ≥ N。"
+      },
+      {
+        "key": "pe_test_level",
+        "label": "《国家学生体质健康标准》测试等级",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "options": [
+          {"value": "excellent", "label": "优秀"},
+          {"value": "good", "label": "良好"},
+          {"value": "exempt", "label": "因病或残疾等已获免予执行"},
+          {"value": "pass_or_below", "label": "及格或不及格"}
+        ]
+      },
+      {
+        "key": "dorm_grade",
+        "label": "所在寝室等级",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "options": [
+          {"value": "A", "label": "A 级寝室"},
+          {"value": "B", "label": "B 级寝室"},
+          {"value": "below_B", "label": "B 级以下寝室"}
+        ]
+      },
+      {
+        "key": "target_tier",
+        "label": "拟核对奖学金档次",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "options": [
+          {"value": "first", "label": "优秀学生一等奖学金（前 10%，最低分 ≥ 75）"},
+          {"value": "second", "label": "优秀学生二等奖学金（前 20%，最低分 ≥ 70）"},
+          {"value": "third", "label": "优秀学生三等奖学金（前 40%，最低分 ≥ 65）"}
+        ]
+      },
+      {
+        "key": "ranking_percent",
+        "label": "综合测评成绩专业/班级排名百分比（%）",
+        "type": "number",
+        "required": true,
+        "min_value": 0,
+        "max_value": 100,
+        "step": 0.1,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "help_text": "填写 0–100 的百分数，例如排名第 10% 填 10。"
+      },
+      {
+        "key": "min_course_score",
+        "label": "当学年所学课程最低分",
+        "type": "number",
+        "required": true,
+        "min_value": 0,
+        "max_value": 100,
+        "step": 0.5,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ]
+      }
+    ]
+  },
+  "sources": [
+    {
+      "source_key": "doc_302_art2",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生奖学金评审办法",
+      "doc_number": "浙财大〔2025〕302号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2025〕302号 第二条",
+      "excerpt": "第二条 本办法适用于学校全日制普通本科学生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕302号",
+        "title": "浙江财经大学本科学生奖学金评审办法",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "doc_302_art5",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生奖学金评审办法",
+      "doc_number": "浙财大〔2025〕302号",
+      "clause_number": "第五条",
+      "source_label": "正式政策 · 浙财大〔2025〕302号 第五条",
+      "excerpt": "第五条 各类奖学金的申请者必须同时具备以下基本条件：1.热爱祖国，拥护中国共产党的领导；2.遵纪守法，积极上进，无任何违法违规违纪行为；3.学习勤奋，成绩优良；4.尊敬师长，团结同学，关心集体，诚实守信；5.积极参加体育锻炼，身心健康；6.有良好的卫生习惯。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕302号",
+        "title": "浙江财经大学本科学生奖学金评审办法",
+        "clause_number": "第五条"
+      }
+    },
+    {
+      "source_key": "doc_302_art6",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生奖学金评审办法",
+      "doc_number": "浙财大〔2025〕302号",
+      "clause_number": "第六条",
+      "source_label": "正式政策 · 浙财大〔2025〕302号 第六条",
+      "excerpt": "第六条 凡在参评学年内有下列情况之一者，取消其奖学金的申请资格：1.受党、团纪律处分或行政处分（警告及以上）；2.仍在处分影响期内；3.无故欠缴学费；4.受到学业警告或退学警告。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕302号",
+        "title": "浙江财经大学本科学生奖学金评审办法",
+        "clause_number": "第六条"
+      }
+    },
+    {
+      "source_key": "doc_302_art10",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生奖学金评审办法",
+      "doc_number": "浙财大〔2025〕302号",
+      "clause_number": "第十条",
+      "source_label": "正式政策 · 浙财大〔2025〕302号 第十条",
+      "excerpt": "第十条 优秀学生一等奖学金评选比例为4%（0.25万元/人），二等10%（0.15万元/人），三等20%（0.1万元/人）。申请学生除满足基本条件外，还须符合：1.所学课程无不及格，第K学年修读学分数不低于N，N={培养计划规定大学应修课程学分数-前(K-1)学年已修课程学分数}÷(基本学制-K+1)，K=1,2,3（专升本=1）；2.《国家学生体质健康标准》测试成绩良好及以上（免测除外）；3.所在寝室为B级及以上寝室；4.一等综合测评前10%且最低分达75分；5.二等前20%且最低分达70分；6.三等前40%且最低分达65分。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕302号",
+        "title": "浙江财经大学本科学生奖学金评审办法",
+        "clause_number": "第十条"
+      }
+    },
+    {
+      "source_key": "doc_302_art22",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生奖学金评审办法",
+      "doc_number": "浙财大〔2025〕302号",
+      "clause_number": "第二十二条",
+      "source_label": "正式政策 · 浙财大〔2025〕302号 第二十二条",
+      "excerpt": "第二十二条 文华奖学金、优秀学生奖学金、单项奖学金每学年评审一次，一般在每学年第一学期评定前一学年的奖学金，从入学后第二学年开始申请，毕业学年表现不列入评奖范围。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕302号",
+        "title": "浙江财经大学本科学生奖学金评审办法",
+        "clause_number": "第二十二条"
+      }
+    },
+    {
+      "source_key": "doc_302_art24",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生奖学金评审办法",
+      "doc_number": "浙财大〔2025〕302号",
+      "clause_number": "第二十四条",
+      "source_label": "正式政策 · 浙财大〔2025〕302号 第二十四条",
+      "excerpt": "第二十四条 奖学金在学生个人申请的基础上，经各学院奖学金评审小组评审、学院党政联席会议审议通过后，报校本科学生奖学金评审领导小组办公室审核……学院初评结果须经学院不少于3个工作日的公示。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕302号",
+        "title": "浙江财经大学本科学生奖学金评审办法",
+        "clause_number": "第二十四条"
+      }
+    },
+    {
+      "source_key": "doc_302_art25",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生奖学金评审办法",
+      "doc_number": "浙财大〔2025〕302号",
+      "clause_number": "第二十五条",
+      "source_label": "正式政策 · 浙财大〔2025〕302号 第二十五条",
+      "excerpt": "第二十五条 本科学生奖学金评审领导小组办公室对申报材料进行资格审查，对授予对象进行不少于5个工作日的公示，经公示无异议后，公布表彰决定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕302号",
+        "title": "浙江财经大学本科学生奖学金评审办法",
+        "clause_number": "第二十五条"
+      }
+    },
+    {
+      "source_key": "doc_302_art27",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生奖学金评审办法",
+      "doc_number": "浙财大〔2025〕302号",
+      "clause_number": "第二十七条",
+      "source_label": "正式政策 · 浙财大〔2025〕302号 第二十七条",
+      "excerpt": "第二十七条 学生在同一学年获得政府奖学金和学校奖学金（文华奖学金和专项奖学金除外），其荣誉可以兼得，奖金就高发放。学生在同一学年内获得文华奖学金和优秀学生奖学金，其荣誉可以兼得，奖金就高发放；优秀学生奖学金和单项奖学金不可同时申请。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕302号",
+        "title": "浙江财经大学本科学生奖学金评审办法",
+        "clause_number": "第二十七条"
+      }
+    }
+  ],
+  "expression": {
+    "op": "all",
+    "children": [
+      {
+        "op": "eq",
+        "condition_key": "student_scope",
+        "label": "适用对象：全日制普通本科学生",
+        "field": "student_type",
+        "value": "本科生",
+        "source_keys": ["doc_302_art2"],
+        "sort_order": 10,
+        "explanations": {
+          "satisfied": "符合第二条“全日制普通本科学生”适用范围。",
+          "unsatisfied": "《浙江财经大学本科学生奖学金评审办法》仅适用于全日制普通本科学生，研究生或其他类别学生不适用本规则。",
+          "missing": "请选择您的学生类别。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "non_graduating_year",
+        "label": "参评学年非毕业学年",
+        "field": "is_graduating_year",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "source_keys": ["doc_302_art22"],
+        "sort_order": 20,
+        "explanations": {
+          "satisfied": "参评学年属于非毕业学年，符合第二十二条评奖时间范围。",
+          "unsatisfied": "依据第二十二条，毕业学年表现不列入优秀学生奖学金评奖范围。",
+          "missing": "请确认参评学年是否为毕业学年。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "no_disciplinary_penalty",
+        "label": "无参评学年内处分且不在处分影响期内",
+        "field": "has_disciplinary_penalty",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "source_keys": ["doc_302_art6"],
+        "sort_order": 30,
+        "explanations": {
+          "satisfied": "未受党、团纪律处分或行政处分（警告及以上）且不在处分影响期内。",
+          "unsatisfied": "依据第六条第1、2项，受警告及以上处分或仍在处分影响期内取消奖学金申请资格。",
+          "missing": "请确认参评学年内是否受处分或处于影响期。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "no_unpaid_tuition",
+        "label": "无参评学年内无故欠缴学费",
+        "field": "has_unpaid_tuition",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "source_keys": ["doc_302_art6"],
+        "sort_order": 40,
+        "explanations": {
+          "satisfied": "无无故欠缴学费情形。",
+          "unsatisfied": "依据第六条第3项，无故欠缴学费取消奖学金申请资格。",
+          "missing": "请确认是否存在无故欠缴学费。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "no_academic_warning",
+        "label": "无学业警告或退学警告",
+        "field": "has_academic_warning",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "source_keys": ["doc_302_art6"],
+        "sort_order": 50,
+        "explanations": {
+          "satisfied": "参评学年内未受到学业警告或退学警告。",
+          "unsatisfied": "依据第六条第4项，受到学业警告或退学警告取消奖学金申请资格。",
+          "missing": "请确认是否受到学业警告或退学警告。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "no_failed_course",
+        "label": "参评学年所学课程无不及格",
+        "field": "has_failed_course",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 60,
+        "explanations": {
+          "satisfied": "参评学年所学课程全部及格。",
+          "unsatisfied": "依据第十条第1项，优秀学生奖学金要求参评学年所学课程无不及格。",
+          "missing": "请确认参评学年所学课程是否有不及格。"
+        }
+      },
+      {
+        "op": "credit_floor_met",
+        "condition_key": "credit_floor",
+        "label": "第 K 学年修读学分不低于培养计划下限 N",
+        "params": {
+          "C": "current_year_credits",
+          "T": "program_total_credits",
+          "P": "prior_completed_credits",
+          "L": "program_length_years",
+          "K": "study_year_k"
+        },
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 70,
+        "explanations": {
+          "satisfied": "满足第十条第1项学分下限公式。",
+          "unsatisfied": "未达到第十条第1项规定的第 K 学年最低修读学分要求。",
+          "missing": "请完整填写学制 L、参评学年 K、培养计划总学分 T、前 (K-1) 学年已修学分 P 与第 K 学年修读学分 C。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "pe_test_met",
+        "label": "《国家学生体质健康标准》测试良好及以上（或已获免测）",
+        "field": "pe_test_level",
+        "value": ["excellent", "good", "exempt"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 80,
+        "explanations": {
+          "satisfied": "体质健康测试等级达到良好及以上或属于因病/残疾等免予执行情形。",
+          "unsatisfied": "依据第十条第2项，优秀学生奖学金须达到体质健康标准测试良好及以上（获批免测除外）。",
+          "missing": "请选择体测成绩等级。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "dorm_grade_met",
+        "label": "所在寝室为 B 级及以上寝室",
+        "field": "dorm_grade",
+        "value": ["A", "B"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 90,
+        "explanations": {
+          "satisfied": "所在寝室等级符合 B 级及以上要求。",
+          "unsatisfied": "依据第十条第3项，所在寝室须为 B 级及以上寝室。",
+          "missing": "请选择所在寝室等级。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "target_tier_selected",
+        "label": "已选择拟核对的优秀学生奖学金档次",
+        "field": "target_tier",
+        "value": ["first", "second", "third"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 100,
+        "explanations": {
+          "satisfied": "已选定对应分档门槛。",
+          "unsatisfied": "请选择一等、二等或三等优秀学生奖学金。",
+          "missing": "请选择拟核对的奖学金档次。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "tier1_ranking",
+        "label": "一等奖学金排名门槛：综合测评前 10%（含）",
+        "field": "ranking_percent",
+        "value": 10,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false},
+          {"field": "target_tier", "op": "eq", "value": "first"}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 110,
+        "explanations": {
+          "satisfied": "综合测评排名百分比 ≤ 10%，达到一等奖学金排名要求。",
+          "unsatisfied": "依据第十条第4项，一等奖学金要求综合测评成绩列班级（或同专业年级）前 10%（≤10%）。",
+          "missing": "请填写综合测评排名百分比。"
+        }
+      },
+      {
+        "op": "gte",
+        "condition_key": "tier1_min_score",
+        "label": "一等奖学金单科最低分门槛：≥ 75 分",
+        "field": "min_course_score",
+        "value": 75,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false},
+          {"field": "target_tier", "op": "eq", "value": "first"}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 115,
+        "explanations": {
+          "satisfied": "当学年课程最低分 ≥ 75 分，达到一等奖学金最低分要求。",
+          "unsatisfied": "依据第十条第4项，一等奖学金要求当学年所学课程最低分达 75 分。",
+          "missing": "请填写当学年所学课程最低分。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "tier2_ranking",
+        "label": "二等奖学金排名门槛：综合测评前 20%（含）",
+        "field": "ranking_percent",
+        "value": 20,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false},
+          {"field": "target_tier", "op": "eq", "value": "second"}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 120,
+        "explanations": {
+          "satisfied": "综合测评排名百分比 ≤ 20%，达到二等奖学金排名要求。",
+          "unsatisfied": "依据第十条第5项，二等奖学金要求综合测评成绩列班级（或同专业年级）前 20%（≤20%）。",
+          "missing": "请填写综合测评排名百分比。"
+        }
+      },
+      {
+        "op": "gte",
+        "condition_key": "tier2_min_score",
+        "label": "二等奖学金单科最低分门槛：≥ 70 分",
+        "field": "min_course_score",
+        "value": 70,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false},
+          {"field": "target_tier", "op": "eq", "value": "second"}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 125,
+        "explanations": {
+          "satisfied": "当学年课程最低分 ≥ 70 分，达到二等奖学金最低分要求。",
+          "unsatisfied": "依据第十条第5项，二等奖学金要求当学年所学课程最低分达 70 分。",
+          "missing": "请填写当学年所学课程最低分。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "tier3_ranking",
+        "label": "三等奖学金排名门槛：综合测评前 40%（含）",
+        "field": "ranking_percent",
+        "value": 40,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false},
+          {"field": "target_tier", "op": "eq", "value": "third"}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 130,
+        "explanations": {
+          "satisfied": "综合测评排名百分比 ≤ 40%，达到三等奖学金排名要求。",
+          "unsatisfied": "依据第十条第6项，三等奖学金要求综合测评成绩列班级（或同专业年级）前 40%（≤40%）。",
+          "missing": "请填写综合测评排名百分比。"
+        }
+      },
+      {
+        "op": "gte",
+        "condition_key": "tier3_min_score",
+        "label": "三等奖学金单科最低分门槛：≥ 65 分",
+        "field": "min_course_score",
+        "value": 65,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "本科生"},
+          {"field": "is_graduating_year", "op": "eq", "value": false},
+          {"field": "target_tier", "op": "eq", "value": "third"}
+        ],
+        "source_keys": ["doc_302_art10"],
+        "sort_order": 135,
+        "explanations": {
+          "satisfied": "当学年课程最低分 ≥ 65 分，达到三等奖学金最低分要求。",
+          "unsatisfied": "依据第十条第6项，三等奖学金要求当学年所学课程最低分达 65 分。",
+          "missing": "请填写当学年所学课程最低分。"
+        }
+      }
+    ]
+  },
+  "actions": {
+    "default_process_name": "奖助学金申请",
+    "keywords": ["奖学金", "优秀学生奖学金", "一等奖学金", "二等奖学金", "三等奖学金", "奖助学金申请"],
+    "summary_templates": {
+      "satisfied": "公开可计算条件（基本排除项、学分公式、体测、寝室等级及所选档次排名/最低分门槛）均已满足；定性条件、兼得规则及最终名额以学院评审和学校公示结果为准。",
+      "unsatisfied": "存在未满足的公开量化条件或取消申请资格情形，请对照依据条款核对。",
+      "incomplete": "请补全所有必填量化条件后查看完整核对结果。",
+      "needs_review": "存在需人工确认的情形，请结合学院评审要求核实。"
+    },
+    "advisory_notes": [
+      {
+        "note_key": "qualitative_review_art5",
+        "title": "第五条定性基本条件须人工评议",
+        "content": "办法第五条规定的热爱祖国、遵纪守法、诚实守信、团结同学等定性要求需由学院评审小组与班级评议确认，本核对仅覆盖公开可计算条件。",
+        "source_keys": ["doc_302_art5"]
+      },
+      {
+        "note_key": "non_concurrent_art27",
+        "title": "第二十七条兼得与互斥规则",
+        "content": "优秀学生奖学金与单项奖学金不可同时申请；同学年获政府奖学金或文华奖学金与优秀学生奖学金时，荣誉可以兼得、奖金就高发放。最终获评还受评选比例（一等4%、二等10%、三等20%）限制。",
+        "source_keys": ["doc_302_art10", "doc_302_art27"]
+      },
+      {
+        "note_key": "publicity_and_approval_art24_25",
+        "title": "评审公示与最终审批口径",
+        "content": "学院初评须公示不少于 3 个工作日，校奖学金评审领导小组办公室审查后须公示不少于 5 个工作日，最终结果以学校正式表彰决定为准。",
+        "source_keys": ["doc_302_art24", "doc_302_art25"]
+      }
+    ],
+    "branches": [
+      {
+        "branch_key": "scholarship_apply_checklist",
+        "when_overall": ["satisfied"],
+        "items": [
+          {
+            "item_key": "sch_verify_transcript_rank",
+            "item_type": "material",
+            "label": "核对参评学年综合测评成绩排名、全部课程成绩单、修读学分数及体测/寝室等级证明材料",
+            "required": true,
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "sch_verify_non_concurrent",
+            "item_type": "verify",
+            "label": "确认同学年未同时申请单项奖学金（第二十七条明确不可同时申请）",
+            "required": true,
+            "source_keys": ["doc_302_art27"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "sch_step_submit_college",
+            "item_type": "step",
+            "label": "在每学年第一学期学院发布评奖通知后，按要求向所在学院提交优秀学生奖学金个人申请",
+            "required": true,
+            "source_keys": ["doc_302_art22", "doc_302_art24"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "sch_verify_publicity",
+            "item_type": "verify",
+            "label": "关注学院初评公示（不少于 3 个工作日）与学校审查公示（不少于 5 个工作日），有异议在公示期内书面反馈",
+            "required": true,
+            "source_keys": ["doc_302_art24", "doc_302_art25"],
+            "sort_order": 40
+          }
+        ]
+      }
+    ]
+  }
+}

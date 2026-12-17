@@ -181,3 +181,45 @@ async def check_snapshot_source_changed(
         return False, []
     result = await check_sources_payload(db, sources)
     return (not result.ok), result.reasons
+
+
+async def recheck_all_active_rules(db: AsyncSession) -> dict[str, Any]:
+    """全量复查所有 active 规则的政策与通知来源；漂移规则自动转为 needs_review。"""
+
+    active_rules = list(
+        await db.scalars(
+            select(PolicyRule)
+            .where(PolicyRule.status == "active")
+            .order_by(PolicyRule.rule_key, PolicyRule.revision)
+        )
+    )
+    flagged_rules: list[dict[str, Any]] = []
+    ok_count = 0
+
+    for rule in active_rules:
+        result = await check_sources_payload(db, list(rule.sources_json or []))
+        if result.ok:
+            ok_count += 1
+            continue
+        note = "；".join(result.reasons)
+        rule.status = "needs_review"
+        rule.review_note = note
+        flagged_rules.append(
+            {
+                "rule_id": rule.id,
+                "rule_key": rule.rule_key,
+                "revision": rule.revision,
+                "title": rule.title,
+                "reasons": list(result.reasons),
+            }
+        )
+
+    if flagged_rules:
+        await db.commit()
+
+    return {
+        "checked_count": len(active_rules),
+        "ok_count": ok_count,
+        "flagged_count": len(flagged_rules),
+        "flagged_rules": flagged_rules,
+    }
