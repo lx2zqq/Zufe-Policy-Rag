@@ -551,6 +551,10 @@ const missingNoticeSourceIds = computed(() => {
   overflow: hidden;
 }
 
+.process-detail {
+  scroll-margin-top: 72px;
+}
+
 .list-head {
   display: flex;
   align-items: center;
@@ -929,16 +933,17 @@ const missingNoticeSourceIds = computed(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .source-list span,
 .source-chip {
-  max-width: 240px;
+  max-width: 100%;
   padding: 2px 7px;
-  overflow: hidden;
   color: var(--ink-faint);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  white-space: normal;
+  word-break: break-word;
   background: var(--surface-muted);
   border: 1px solid rgba(16, 24, 40, 0.04);
   border-radius: 5px;

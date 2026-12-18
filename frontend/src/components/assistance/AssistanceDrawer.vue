@@ -181,7 +181,7 @@ function buildEffectiveInputs(): Record<string, unknown> {
       continue
     }
     const raw = formValues[field.key]
-    if (raw === undefined || raw === '') {
+    if (raw === undefined || raw === null || raw === '') {
       payload[field.key] = null
       continue
     }
@@ -496,6 +496,8 @@ function goTasks(): void {
               :model-value="(formValues[field.key] as string | number | boolean | undefined) ?? undefined"
               clearable
               placeholder="未填写（请选择）"
+              popper-class="assistance-select-popper"
+              fit-input-width
               style="width: 100%"
               @update:model-value="handleSelectChange(field.key, $event)"
             >
@@ -918,5 +920,20 @@ function goTasks(): void {
     flex: 1;
     margin-left: 0;
   }
+}
+</style>
+
+<style>
+.assistance-select-popper {
+  max-width: calc(100vw - 32px);
+}
+
+.assistance-select-popper .el-select-dropdown__item {
+  height: auto;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  line-height: 1.45;
+  white-space: normal;
+  word-break: break-word;
 }
 </style>
