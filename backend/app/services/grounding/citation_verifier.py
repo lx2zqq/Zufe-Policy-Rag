@@ -244,24 +244,39 @@ def _analyze_missing_citations(answer: str) -> tuple[list[str], int]:
     total_factual = 0
     inherited_citation = False
     inherited_heading_level: int | None = None
+    inherited_from_heading = False
 
     for kind, level, payload in _iter_answer_blocks(answer):
         if kind == "heading":
             if CITATION_RE.search(payload):
                 inherited_citation = True
                 inherited_heading_level = level
-            elif inherited_citation and (
-                inherited_heading_level is None or inherited_heading_level == level
+                inherited_from_heading = True
+            elif (
+                inherited_citation
+                and not inherited_from_heading
+                and (inherited_heading_level is None or inherited_heading_level == level)
             ):
+                # 列表引导段的继承引用可延续到同级子标题；带引用标题之间的同级新标题不继承。
+                inherited_heading_level = level
+            elif (
+                inherited_citation
+                and inherited_from_heading
+                and inherited_heading_level is not None
+                and level > inherited_heading_level
+            ):
+                # 更深层的子标题继续沿用上级标题的引用。
                 inherited_heading_level = level
             else:
                 inherited_citation = False
                 inherited_heading_level = None
+                inherited_from_heading = False
             continue
 
         if kind == "table":
             inherited_citation = False
             inherited_heading_level = None
+            inherited_from_heading = False
             continue
 
         if kind == "paragraph":
@@ -291,9 +306,11 @@ def _analyze_missing_citations(answer: str) -> tuple[list[str], int]:
             ):
                 inherited_citation = True
                 inherited_heading_level = None
+                inherited_from_heading = False
             else:
                 inherited_citation = False
                 inherited_heading_level = None
+                inherited_from_heading = False
             continue
 
         if kind == "list_item":
@@ -325,6 +342,7 @@ def _analyze_missing_citations(answer: str) -> tuple[list[str], int]:
             ):
                 inherited_citation = True
                 inherited_heading_level = None
+                inherited_from_heading = False
 
     return missing, total_factual
 

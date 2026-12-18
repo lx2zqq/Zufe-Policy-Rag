@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from app.models.notice import ProcessChecklist
+from app.services.retrieval.slot_extractor import normalize_student_type
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,25 @@ _GRADUATE_MARKERS = ("研究生", "硕士", "博士")
 _UNDERGRADUATE_MARKERS = ("本科",)
 
 
+def _student_group(student_type: str | None) -> str | None:
+    """把学生类别归为流程清单可识别的群体；继续教育/专科/留学生单独隔离。"""
+
+    value = normalize_student_type(student_type)
+    if not value:
+        return None
+    if value in {"研究生", "硕士研究生", "博士研究生", "硕士", "博士"}:
+        return "graduate"
+    if value == "本科生":
+        return "undergraduate"
+    if value == "继续教育本科生":
+        return "continuing"
+    if value == "专科生":
+        return "college"
+    if value == "留学生":
+        return "international"
+    return "other"
+
+
 def _checklist_matches_student_type(
     checklist: ProcessChecklist,
     student_type: str | None,
@@ -42,7 +62,8 @@ def _checklist_matches_student_type(
     if scope == "graduate":
         return _is_graduate_student(student_type)
     if scope == "undergraduate":
-        return not _is_graduate_student(student_type)
+        # 非研究生且非普通本科（继续教育、专科、留学生等）不能套用本科流程清单。
+        return _student_group(student_type) == "undergraduate"
     return True
 
 
@@ -93,22 +114,30 @@ def match_process_checklists(
     policy_topic: str | None,
     student_type: str | None = None,
 ) -> list[ProcessChecklist]:
-    """先按学生身份过滤，再按流程名称、关键词与主题依次匹配。"""
+    """先按学生身份过滤，再按问题提及位置优先排序匹配结果。"""
 
-    matched: list[ProcessChecklist] = []
+    scored: list[tuple[int, int, ProcessChecklist]] = []
     for checklist in checklists:
         if not _checklist_matches_student_type(checklist, student_type):
             continue
+        position: int | None = None
         if checklist.process_name in question:
-            matched.append(checklist)
-            continue
-        keywords = _process_keywords(checklist.process_name)
-        if any(keyword in question for keyword in keywords):
-            matched.append(checklist)
-            continue
-        if policy_topic and policy_topic in checklist.process_name:
-            matched.append(checklist)
-    return matched
+            position = question.find(checklist.process_name)
+        else:
+            keywords = _process_keywords(checklist.process_name)
+            keyword_positions = [
+                question.find(keyword)
+                for keyword in keywords
+                if keyword and keyword in question
+            ]
+            if keyword_positions:
+                position = min(keyword_positions)
+            elif policy_topic and policy_topic in checklist.process_name:
+                position = question.find(policy_topic)
+        if position is not None:
+            scored.append((position, checklist.id, checklist))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [checklist for _, _, checklist in scored]
 
 
 def build_process_context(

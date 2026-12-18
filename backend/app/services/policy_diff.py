@@ -19,6 +19,7 @@ from app.services.ingestion.metadata_extractor import (
     normalize_doc_number,
 )
 from app.services.retrieval.bm25_index import tokenize
+from app.services.retrieval.version_resolver import normalize_policy_title
 
 WHITESPACE_RE = re.compile(r"\s+")
 CLAUSE_NUMBER_RE = re.compile(r"第([零〇一二两三四五六七八九十百千]+)([条款章节项])")
@@ -41,10 +42,38 @@ GENERIC_NAME_TOKENS = {
     "管理办法",
     "办法",
     "规定",
+    "细则",
     "实施方案",
     "浙江财经大学",
     "本科生",
     "学生",
+    "浙江",
+    "财经",
+    "大学",
+    "管理",
+    "本科",
+    "研究",
+    "有效",
+    "现行",
+    "失效",
+    "作废",
+    "废止",
+    "替代",
+    "版本",
+    "修订",
+    "新旧",
+    "对比",
+    "比较",
+    "区别",
+    "差异",
+    "不同",
+    "变化",
+    "什么",
+    "怎么",
+    "如何",
+    "哪些",
+    "是否",
+    "请问",
 }
 
 
@@ -175,18 +204,7 @@ async def resolve_version_pair(
         and document.doc_number
         and _normalize_number(document.doc_number) == normalized_number
     ]
-    tokens = {
-        token
-        for token in tokenize(topic)
-        if len(token) >= 2 and token not in GENERIC_NAME_TOKENS
-    }
-    title_matches = [
-        document
-        for document in documents
-        if topic in document.title
-        or any(token in document.title for token in tokens)
-    ]
-    matches = number_matches or title_matches
+    matches = number_matches or _match_policy_group(topic, documents)
     if not matches and normalized_number:
         relation_by_evidence = await _relation_from_evidence(session, normalized_number)
         if relation_by_evidence is not None:
@@ -195,30 +213,142 @@ async def resolve_version_pair(
     if not matches:
         raise PolicyDiffError(f"未找到与“{topic}”匹配的政策文档")
 
-    match_ids = {document.id for document in matches}
-    relations = list(
-        await session.scalars(
-            select(PolicyRelation)
-            .where(
-                or_(
-                    PolicyRelation.new_doc_id.in_(match_ids),
-                    PolicyRelation.old_doc_id.in_(match_ids),
-                )
-            )
-            .order_by(PolicyRelation.new_doc_id.desc(), PolicyRelation.id.desc())
-        )
+    # 以归一标题组定位同事项版本，避免把不同事项的政策硬凑成一对。
+    normalized_titles = {normalize_policy_title(document.title) for document in matches}
+    group_documents = [
+        document
+        for document in documents
+        if normalize_policy_title(document.title) in normalized_titles
+    ]
+    group_ids = {document.id for document in group_documents}
+    all_relations = list(
+        await session.scalars(select(PolicyRelation).order_by(PolicyRelation.id))
     )
-    if relations:
-        relation = relations[0]
+    group_relations = [
+        relation
+        for relation in all_relations
+        if relation.new_doc_id in group_ids and relation.old_doc_id in group_ids
+    ]
+    candidate_relations = group_relations or [
+        relation
+        for relation in all_relations
+        if relation.new_doc_id in group_ids or relation.old_doc_id in group_ids
+    ]
+    if candidate_relations:
+        documents_by_id = {document.id: document for document in documents}
+        relation = max(
+            candidate_relations,
+            key=lambda item: _relation_rank(item, documents_by_id),
+        )
         old_document = await load_document(session, relation.old_doc_id)
         new_document = await load_document(session, relation.new_doc_id)
-        return old_document, new_document, relations
+        return old_document, new_document, candidate_relations
 
-    if len(matches) >= 2:
-        ordered = sorted(matches, key=_version_sort_key)
-        return ordered[0], ordered[-1], []
+    if len(group_documents) >= 2:
+        old_document, new_document = _pair_without_relation(group_documents)
+        return old_document, new_document, []
 
     raise PolicyDiffError("找到单个文档但没有可用的版本关系，请显式传入新旧文档 ID")
+
+
+def _match_policy_group(
+    topic: str,
+    documents: list[PolicyDocument],
+) -> list[PolicyDocument]:
+    """按归一标题与主题词重合度挑选同事项政策组。"""
+
+    normalized_topic = normalize_policy_title(topic)
+    if not normalized_topic:
+        return []
+    exact = [
+        document
+        for document in documents
+        if normalize_policy_title(document.title) == normalized_topic
+    ]
+    if exact:
+        return exact
+    contained = [
+        document
+        for document in documents
+        if normalized_topic in normalize_policy_title(document.title)
+    ]
+    if contained:
+        groups: dict[str, list[PolicyDocument]] = {}
+        for document in contained:
+            groups.setdefault(normalize_policy_title(document.title), []).append(document)
+        return _pick_title_group(groups, normalized_topic)
+    tokens = {
+        token
+        for token in tokenize(topic)
+        if len(token) >= 2
+        and not token.isdigit()
+        and token not in GENERIC_NAME_TOKENS
+    }
+    if not tokens:
+        return []
+    scored: list[tuple[int, PolicyDocument]] = []
+    for document in documents:
+        title_tokens = {token for token in tokenize(document.title) if len(token) >= 2}
+        overlap = tokens & title_tokens
+        if not overlap or len(overlap) * 2 <= len(tokens):
+            continue
+        scored.append((sum(len(token) for token in overlap), document))
+    if not scored:
+        return []
+    best_score = max(score for score, _ in scored)
+    threshold = max(2, best_score * 0.75)
+    best = [document for score, document in scored if score >= threshold]
+    # 仅保留得分最高的单一归一标题组，避免多个不同事项混在一起配对。
+    groups = {}
+    for document in best:
+        groups.setdefault(normalize_policy_title(document.title), []).append(document)
+    return _pick_title_group(groups, normalized_topic)
+
+
+def _pick_title_group(
+    groups: dict[str, list[PolicyDocument]],
+    normalized_topic: str,
+) -> list[PolicyDocument]:
+    """多个标题组同时包含主题词时，优先标题更贴近主题词且更新的版本组。"""
+
+    def score(item: tuple[str, list[PolicyDocument]]) -> tuple[int, float, int, date, int]:
+        title, documents = item
+        ratio = len(normalized_topic) / max(len(title), 1)
+        # 版本对比场景优先选择存在多版本/修订记录的标题组。
+        has_versions = 1 if len(documents) > 1 else 0
+        effective = any(document.status == "effective" for document in documents)
+        latest_date, latest_id = max(_version_sort_key(document) for document in documents)
+        return (has_versions, ratio, 1 if effective else 0, latest_date, latest_id)
+
+    _, chosen = max(groups.items(), key=score)
+    return chosen
+
+
+def _relation_rank(
+    relation: PolicyRelation,
+    documents_by_id: dict[int, PolicyDocument],
+) -> tuple[int, date, int, int]:
+    new_document = documents_by_id.get(relation.new_doc_id)
+    if new_document is None:
+        return (0, date.min, 0, relation.id)
+    effective_priority = 1 if new_document.status == "effective" else 0
+    sorted_date, document_id = _version_sort_key(new_document)
+    return (effective_priority, sorted_date, document_id, relation.id)
+
+
+def _pair_without_relation(
+    documents: list[PolicyDocument],
+) -> tuple[PolicyDocument, PolicyDocument]:
+    """无显式关系时按有效性优先、日期次之确定新旧配对。"""
+
+    ordered = sorted(documents, key=_version_sort_key)
+    effective = [document for document in ordered if document.status == "effective"]
+    if effective:
+        new_document = max(effective, key=_version_sort_key)
+        others = [document for document in ordered if document.id != new_document.id]
+        old_document = min(others, key=_version_sort_key)
+        return old_document, new_document
+    return ordered[0], ordered[-1]
 
 
 def diff_clause_chunks(
@@ -286,18 +416,87 @@ def document_summary(document: PolicyDocument) -> dict[str, Any]:
     }
 
 
+_ATTACHMENT_MARKER_RE = re.compile(r"^(附件|附录|附表)[：:]?\s*(\d+)?")
+
+
+def _attachment_label(clause: str) -> str | None:
+    """识别附件/附录标题并返回稳定标签；不使用 section_title 参与分组。"""
+
+    text = WHITESPACE_RE.sub("", unicodedata.normalize("NFKC", clause or ""))
+    if not text:
+        return None
+    match = _ATTACHMENT_MARKER_RE.match(text)
+    if match is None:
+        return None
+    if match.group(2):
+        return f"{match.group(1)}{match.group(2)}"
+    return text[:40]
+
+
 def _group_chunks(chunks: list[PolicyChunk]) -> dict[str, ClauseEntry]:
+    """按正文条款聚合；区分附件/附则与正文，并对同文重号条款追加序号。
+
+    - 连续分片（长条款拆片）合并到同一条款；
+    - 交叉重复出现的同号条款（如正文与附则/附件中的“第一条”）用 #2、#3 区分；
+    - 不把 section_title 直接拼进 key，避免目录噪声或章节改名导致条款错位。
+    """
+
     grouped: dict[str, ClauseEntry] = {}
     content_parts: dict[str, list[str]] = {}
+    seen_clause_counts: dict[str, int] = {}
+    seen_attachment_counts: dict[str, int] = {}
+    last_normalized = ""
+    last_chunk_index: int | None = None
+    last_key: str | None = None
+    last_was_attachment = False
+    last_attachment_label: str | None = None
+
     for chunk in chunks:
         clause = (chunk.clause_number or "").strip()
-        normalized_clause = _normalize_clause_number(clause)
-        key = (
-            f"clause:{normalized_clause}"
-            if normalized_clause
-            else f"chunk:{chunk.chunk_index}"
-        )
         content = chunk.content.strip()
+        normalized_clause = _normalize_clause_number(clause)
+        attachment_label = _attachment_label(clause)
+        key: str | None = None
+
+        if attachment_label is not None:
+            # 非连续出现的同名附件视为另一个附件块，追加序号避免合并。
+            repeat_attachment = (
+                attachment_label == last_attachment_label
+                and last_was_attachment
+            )
+            if repeat_attachment and last_key is not None:
+                key = last_key
+            else:
+                count = seen_attachment_counts.get(attachment_label, 0) + 1
+                seen_attachment_counts[attachment_label] = count
+                suffix = f"#{count}" if count > 1 else ""
+                key = f"attachment:{attachment_label}{suffix}"
+        else:
+            is_continuation = (
+                bool(normalized_clause)
+                and last_key is not None
+                and not last_was_attachment
+                and normalized_clause == last_normalized
+                and last_chunk_index is not None
+                and chunk.chunk_index == last_chunk_index + 1
+                and not content.startswith(clause)
+            )
+            if is_continuation:
+                key = last_key
+            else:
+                base = (
+                    f"clause:{normalized_clause}"
+                    if normalized_clause
+                    else f"chunk:{chunk.chunk_index}"
+                )
+                if normalized_clause:
+                    count = seen_clause_counts.get(base, 0) + 1
+                    seen_clause_counts[base] = count
+                    key = base if count == 1 else f"{base}#{count}"
+                else:
+                    key = base
+
+        assert key is not None
         if key not in grouped:
             grouped[key] = ClauseEntry(
                 key=key,
@@ -309,6 +508,13 @@ def _group_chunks(chunks: list[PolicyChunk]) -> dict[str, ClauseEntry]:
             content_parts[key] = [content]
         elif content not in content_parts[key]:
             content_parts[key].append(content)
+
+        last_normalized = normalized_clause
+        last_chunk_index = chunk.chunk_index
+        last_key = key
+        last_was_attachment = attachment_label is not None
+        last_attachment_label = attachment_label
+
     for key, parts in content_parts.items():
         grouped[key].content = "\n".join(parts)
     return grouped

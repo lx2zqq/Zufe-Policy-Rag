@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -49,6 +51,8 @@ from app.services.retrieval.slot_extractor import extract_slots
 from app.services.retrieval.types import QuerySlots
 from app.services.retrieval.version_resolver import VersionResolver
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "EvalQAResult",
     "PROCESS_KEYWORDS",
@@ -73,6 +77,7 @@ class QAService:
         version_resolver: VersionResolver | None = None,
         registry_factory: Callable[[], Any] = build_default_registry,
         agent_max_steps: int = 4,
+        session_factory: Any = None,
     ) -> None:
         self.deepseek = deepseek
         self.embedding = embedding
@@ -82,6 +87,9 @@ class QAService:
         self.version_resolver = version_resolver or VersionResolver()
         self.registry_factory = registry_factory
         self.agent_max_steps = agent_max_steps
+        # 独立会话工厂供后台标题精炼使用，避免阻塞 SSE done 与主请求事务。
+        self.session_factory = session_factory
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
     async def ask(
         self,
@@ -92,6 +100,7 @@ class QAService:
         session_id: int | None = None,
         grade: str | None = None,
         student_type: str | None = None,
+        student_type_explicit: bool = False,
         user_id: int | None = None,
         clarification_asked: bool = False,
         ablation: str | AblationConfig | None = None,
@@ -103,6 +112,7 @@ class QAService:
             question,
             grade_hint=grade,
             student_type_hint=student_type,
+            student_type_explicit=student_type_explicit,
         )
         qa_session: QaSession | None = None
         if persist:
@@ -112,10 +122,8 @@ class QAService:
                 user_id=user_id,
                 question=question,
             )
-            effective_clarification = clarification_asked or await check_prior_clarification(
-                db,
-                qa_session.id,
-            )
+            # 仅当本次请求显式标记为回答追问时才视为已追问，避免新问题/重试被误抑制。
+            effective_clarification = clarification_asked
             prior_context = await read_prior_context(db, qa_session.id)
         else:
             effective_clarification = clarification_asked
@@ -197,6 +205,7 @@ class QAService:
         session_id: int | None = None,
         grade: str | None = None,
         student_type: str | None = None,
+        student_type_explicit: bool = False,
         user_id: int | None = None,
         clarification_asked: bool = False,
         ablation: str | AblationConfig | None = None,
@@ -211,6 +220,7 @@ class QAService:
                 normalized_question,
                 grade_hint=grade,
                 student_type_hint=student_type,
+                student_type_explicit=student_type_explicit,
             )
             qa_session: QaSession | None = None
             if persist:
@@ -220,10 +230,8 @@ class QAService:
                     user_id=user_id,
                     question=normalized_question,
                 )
-                effective_clarification = (
-                    clarification_asked
-                    or await check_prior_clarification(db, qa_session.id)
-                )
+                # 仅认本次请求显式标记，避免“上一条是反问”被误当成用户已回答。
+                effective_clarification = clarification_asked
                 prior_context = await read_prior_context(db, qa_session.id)
             else:
                 effective_clarification = clarification_asked
@@ -343,10 +351,14 @@ class QAService:
                 stream_tokens=stream_tokens,
                 ablation=resolved.ablation,
             )
+            # 显式 G3 发生回退时实际由 G2 完成回答，与 AUTO 路径保持一致。
+            if outcome.fallback_to_g2:
+                execution_mode = "G2"
         outcome.trace["requested_mode"] = resolved.requested_mode
         outcome.trace["execution_mode"] = execution_mode
         outcome.trace["ablation"] = resolved.ablation.to_trace()
         outcome.trace["fallback_to_g2"] = outcome.fallback_to_g2
+        outcome.trace["clarification_asked"] = clarification_asked
         return outcome
 
     async def _execute_g0(
@@ -558,11 +570,9 @@ class QAService:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )
-        # 首轮落库后轻量精炼标题；异常/超时静默保留规则标题，不影响回答结果。
-        await maybe_refine_session_title(
-            db,
-            deepseek=self.deepseek,
-            qa_session=qa_session,
+        # 首轮落库后在独立 AsyncSession 后台精炼标题，不阻塞 done 事件与取消流程。
+        self._schedule_title_refinement(
+            session_id=qa_session.id,
             question=question,
         )
         return build_qaresult(
@@ -572,3 +582,31 @@ class QAService:
             session_id=qa_session.id,
             record_id=record.id,
         )
+
+    def _schedule_title_refinement(self, *, session_id: int, question: str) -> None:
+        if self.session_factory is None:
+            return
+        if self.deepseek is None or not getattr(self.deepseek, "is_configured", False):
+            return
+
+        async def runner() -> None:
+            try:
+                async with self.session_factory() as background_db:
+                    qa_session = await background_db.get(QaSession, session_id)
+                    if qa_session is None:
+                        return
+                    await maybe_refine_session_title(
+                        background_db,
+                        deepseek=self.deepseek,
+                        qa_session=qa_session,
+                        question=question,
+                    )
+            except Exception:
+                logger.warning("会话标题后台精炼失败，不影响回答结果", exc_info=True)
+
+        task = asyncio.create_task(
+            runner(),
+            name=f"session-title-refine-{session_id}",
+        )
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)

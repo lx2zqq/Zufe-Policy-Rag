@@ -335,3 +335,42 @@ export function errorMessage(error: unknown, fallback: string): string {
   }
   return error instanceof Error && error.message ? error.message : fallback
 }
+
+/**
+ * 学生端提示文案清洗：屏蔽历史记录或底层服务暴露的内部术语。
+ * 仅处理明确面向用户的 warning，不修改正文与引用内容。
+ */
+export function sanitizeWarningText(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return ''
+  }
+  return trimmed
+    .replace(/关键槽位缺失，?已触发单次追问。?/g, '需要你补充一项信息后继续。')
+    .replace(
+      /DeepSeek\s*生成服务不可用，已降级返回原文条款、版本关系与流程清单。?/g,
+      '生成服务暂不可用，已改为返回检索到的原文条款、版本关系与流程清单。',
+    )
+    .replace(
+      /DeepSeek\s*生成服务不可用，已降级返回\s*Agent\s*检索原文与流程清单。?/g,
+      '生成服务暂不可用，已改为返回检索到的原文条款与流程清单。',
+    )
+    .replace(
+      /DeepSeek\s*生成服务不可用，已降级返回原文条款。?/g,
+      '生成服务暂不可用，已改为返回检索到的原文条款。',
+    )
+    .replace(
+      /DeepSeek\s*生成服务不可用，G0\s*无法生成回答。?/g,
+      '生成服务暂不可用，当前模式无法生成回答。',
+    )
+    .replace(/Agent\s*未收集到可用证据。?/g, '未检索到可用于回答的依据。')
+    .replace(/G1\s*纯向量检索未返回证据。?/g, '未检索到可用于回答的政策依据。')
+    .replace(/回答达到\s*max_tokens\s*上限被截断，?可能不完整。?/g, '回答内容较长，可能未完整呈现，请缩小问题范围或重试。')
+    .replace(/\bPlanner\b/gi, '规划')
+    .replace(/\bAgent\b/gi, '深度检索')
+    .replace(/\bDeepSeek\b/gi, '生成服务')
+    .replace(/\bJSON\b/gi, '结构化结果')
+    .replace(/\bSchema\b/gi, '结构格式')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}

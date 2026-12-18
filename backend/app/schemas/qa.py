@@ -19,6 +19,8 @@ class AskRequest(BaseModel):
     mode: RequestQaMode = "AUTO"
     grade: str | None = Field(default=None, pattern=r"^\d{4}$")
     student_type: str | None = Field(default=None, max_length=20)
+    # 区分提问框主动选择的学生类别与账号默认资料；仅显式选择覆盖问题中的群体词。
+    student_type_explicit: bool = False
     clarification_asked: bool = False
     ablation: AblationMode | None = Field(
         default=None,
@@ -44,6 +46,7 @@ class AskRequest(BaseModel):
 
 class Citation(BaseModel):
     index: int = Field(ge=1)
+    original_index: int | None = None
     source_type: SourceType
     doc_title: str
     doc_number: str | None = None
@@ -52,6 +55,11 @@ class Citation(BaseModel):
     source_url: str | None = None
     fetched_at: str | None = None
     excerpt: str
+    # 供前端在引用重编号后按证据身份重映射选中的高亮引用。
+    doc_id: int | None = None
+    chunk_id: int | None = None
+    notice_id: int | None = None
+    notice_chunk_id: int | None = None
 
 
 class Clarification(BaseModel):

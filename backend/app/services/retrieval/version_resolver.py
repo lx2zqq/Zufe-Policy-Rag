@@ -36,7 +36,58 @@ GENERIC_TITLE_TOKENS = {
     "浙江财经大学",
     "本科生",
     "学生",
+    # 校名/通用公文词与版本意图词不作为标题匹配依据，避免 OR 命中大量无关文档。
+    "浙江",
+    "财经",
+    "大学",
+    "管理",
+    "本科",
+    "专业",
+    "研究",
+    "有效",
+    "现行",
+    "失效",
+    "作废",
+    "废止",
+    "替代",
+    "取代",
+    "新旧",
+    "版本",
+    "年版",
+    "修订",
+    "修订版",
+    "对比",
+    "比较",
+    "区别",
+    "差异",
+    "不同",
+    "变化",
+    "哪个",
+    "哪一版",
+    "什么",
+    "怎么",
+    "如何",
+    "哪些",
+    "是否",
+    "可以",
+    "能否",
+    "请问",
+    "一下",
+    "具体",
+    "标准",
+    "要求",
+    "条件",
+    "流程",
+    "材料",
+    "时间",
+    "地点",
+    "内容",
+    "情况",
+    "问题",
+    "第二",
+    "第三",
 }
+_ARTICLE_TOKEN_RE = re.compile(r"^第?[零〇一二两三四五六七八九十百千0-9]+(?:条|章|节|款|项)?$")
 DOC_NUMBER_YEAR_RE = re.compile(r"[〔\[（(]\s*((?:19|20)\d{2})\s*[〕\]）)]")
 TITLE_VERSION_RE = re.compile(
     r"(?<!\d)((?:19|20)\d{2})\s*(?:年)?\s*(?:修订版|修订|修正|版本|版)"
@@ -115,8 +166,27 @@ class VersionResolver:
         context_doc_ids: set[int] = set()
 
         if historical:
-            matched_ids = _matching_document_ids(question, slots, documents)
-            closure_ids = _expand_relation_closure(matched_ids, relations)
+            # 历史分支仍需按学生类别隔离，仅在同一身份兼容的文档/关系内做版本闭包。
+            student_ok_ids = {
+                document.id
+                for document in documents
+                if _student_type_matches(
+                    document.applicable_student_types,
+                    slots.student_type,
+                )
+            }
+            scoped_documents = [
+                document for document in documents if document.id in student_ok_ids
+            ]
+            scoped_relations = [
+                relation
+                for relation in relations
+                if relation.new_doc_id in student_ok_ids
+                and relation.old_doc_id in student_ok_ids
+            ]
+            matched_ids = _matching_document_ids(question, slots, scoped_documents)
+            closure_ids = _expand_relation_closure(matched_ids, scoped_relations)
+            specific_reference = _has_specific_policy_reference(question, slots)
             scoped_targets = (
                 {
                     doc_id
@@ -128,24 +198,39 @@ class VersionResolver:
             )
             if scoped_targets:
                 # 明确指定年份并命中版本：只放行目标版本及其替代版本。
-                included_ids = _scoped_version_ids(scoped_targets, infos, relations)
+                included_ids = _scoped_version_ids(
+                    scoped_targets,
+                    infos,
+                    scoped_relations,
+                )
                 warnings_note = None
             elif year_scoped:
-                # 指定年份在版本链中没有精确匹配：默认仅保留现行有效文档，
-                # 避免把 repealed 旧文当作证据泄漏进检索池。
-                included_ids = _effective_doc_ids(infos, closure_ids or None)
-                warnings_note = (
-                    None
-                    if matched_ids
-                    else "未定位到具体政策标题，仅保留现行有效版本。"
-                )
-            else:
-                included_ids = closure_ids
-                if not included_ids:
-                    included_ids = {document.id for document in documents}
-                    warnings_note = "未定位到具体政策标题，已放开历史库并结合检索结果判断版本。"
+                if matched_ids:
+                    # 指定年份在版本链中没有精确匹配：仅保留候选版本组内的现行有效文档。
+                    included_ids = _effective_doc_ids(infos, closure_ids)
+                    warnings_note = (
+                        None
+                        if included_ids
+                        else "候选政策版本中没有现行有效版本，无法直接作为现行依据。"
+                    )
+                elif specific_reference:
+                    # 明确指向某类/某部政策但未命中时，不放开全库避免无关文档进入证据池。
+                    included_ids = set()
+                    warnings_note = "未定位到具体政策标题，未放开全库检索。"
                 else:
+                    # 泛化年份问题无主题线索：仅保留当前身份下现行有效文档。
+                    included_ids = _effective_doc_ids(infos, student_ok_ids)
+                    warnings_note = "未定位到具体政策标题，仅保留现行有效版本。"
+            else:
+                if matched_ids:
+                    included_ids = closure_ids
                     warnings_note = None
+                elif specific_reference:
+                    included_ids = set()
+                    warnings_note = "未定位到具体政策标题，未放开无依据的历史检索。"
+                else:
+                    included_ids = set(student_ok_ids)
+                    warnings_note = "未定位到具体政策标题，已放开历史库并结合检索结果判断版本。"
             # 版本状态/对比问题只判断历史沿革，不以当前年级截断旧版记录。
             valid_doc_ids = sorted(included_ids)
             context_doc_ids = set(closure_ids) or set(valid_doc_ids)
@@ -212,7 +297,7 @@ class VersionResolver:
                 relation
                 for relation in relations
                 if relation.new_doc_id in context_doc_ids
-                or relation.old_doc_id in context_doc_ids
+                and relation.old_doc_id in context_doc_ids
             ]
         else:
             visible_relations = [
@@ -390,7 +475,7 @@ def _matching_document_ids(
         matched = {
             document.id
             for document in documents
-            if any(title_hint in document.title for title_hint in quoted_titles)
+            if _title_matches_any(document.title, quoted_titles)
         }
         if matched:
             return matched
@@ -416,18 +501,48 @@ def _matching_document_ids(
         if topic_matches:
             return topic_matches
 
-    question_tokens = {
-        token
-        for token in tokenize(question)
-        if len(token) >= 2 and token not in GENERIC_TITLE_TOKENS
-    }
+    question_tokens = _title_match_tokens(question)
     if not question_tokens:
         return set()
-    return {
-        document.id
-        for document in documents
-        if any(token in document.title for token in question_tokens)
-    }
+    scored: list[tuple[int, int]] = []
+    for document in documents:
+        title_tokens = {token for token in tokenize(document.title) if len(token) >= 2}
+        overlap = question_tokens & title_tokens
+        if not overlap:
+            continue
+        # 至少覆盖问题一半以上主题词，避免“本科生可以…”单靠“学生”命中无关文件。
+        if len(overlap) * 2 <= len(question_tokens):
+            continue
+        score = sum(len(token) for token in overlap)
+        if score < 2:
+            continue
+        scored.append((score, document.id))
+    if not scored:
+        return set()
+    best_score = max(score for score, _ in scored)
+    threshold = max(2, best_score * 0.75)
+    return {doc_id for score, doc_id in scored if score >= threshold}
+
+
+def _title_match_tokens(question: str) -> set[str]:
+    tokens: set[str] = set()
+    for token in tokenize(question):
+        if len(token) < 2 or token.isdigit():
+            continue
+        if token in GENERIC_TITLE_TOKENS:
+            continue
+        if _ARTICLE_TOKEN_RE.fullmatch(token):
+            continue
+        tokens.add(token)
+    return tokens
+
+
+def _has_specific_policy_reference(question: str, slots: QuerySlots) -> bool:
+    if slots.policy_topic:
+        return True
+    if QUOTED_TITLE_RE.search(question) or DOC_NUMBER_IN_QUESTION_RE.search(question):
+        return True
+    return bool(_title_match_tokens(question))
 
 
 def _expand_relation_closure(
@@ -502,20 +617,13 @@ def _effective_doc_ids(
     infos: dict[int, _DocInfo],
     pool_ids: set[int] | None = None,
 ) -> set[int]:
-    """仅在候选池内保留现行有效文档；候选池为空时退回全库有效文档。"""
+    """仅在候选池内保留现行有效文档；候选池为空或全为废止时返回空集合。"""
 
-    scope = pool_ids if pool_ids else set(infos)
-    effective = {
+    scope = set(infos) if pool_ids is None else set(pool_ids)
+    return {
         doc_id
         for doc_id in scope
         if infos[doc_id].document.status == "effective"
-    }
-    if effective:
-        return effective
-    return {
-        doc_id
-        for doc_id, info in infos.items()
-        if info.document.status == "effective"
     }
 
 

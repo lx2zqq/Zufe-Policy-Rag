@@ -107,6 +107,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         embedding=llm_clients.embedding,
         reranker=llm_clients.reranker,
         bm25=bm25_index,
+        session_factory=AsyncSessionLocal,
     )
     app.state.notice_sync_service = NoticeSyncService()
     sync_task: asyncio.Task[None] | None = None

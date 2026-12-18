@@ -10,6 +10,7 @@ export type ClarificationSlot = 'grade' | 'student_type' | 'topic'
 
 export interface Citation {
   index: number
+  original_index?: number
   source_type: CitationSourceType
   doc_title: string
   doc_number: string | null
@@ -18,6 +19,10 @@ export interface Citation {
   source_url: string | null
   fetched_at: string | null
   excerpt: string
+  doc_id?: number | null
+  chunk_id?: number | null
+  notice_id?: number | null
+  notice_chunk_id?: number | null
 }
 
 export interface Clarification {
@@ -32,6 +37,7 @@ export interface AskRequest {
   mode?: RequestQaMode
   grade?: string | null
   student_type?: string | null
+  student_type_explicit?: boolean
   clarification_asked?: boolean
   ablation?: AblationMode | null
 }

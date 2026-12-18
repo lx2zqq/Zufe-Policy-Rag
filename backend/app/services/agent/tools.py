@@ -30,7 +30,10 @@ from app.services.policy_diff import (
     document_summary,
     resolve_version_pair,
 )
-from app.services.qa.process_matcher import _checklist_matches_student_type
+from app.services.qa.process_matcher import (
+    _checklist_matches_student_type,
+    match_process_checklists,
+)
 from app.services.retrieval.slot_extractor import extract_slots
 from app.services.retrieval.types import Evidence, VersionContext
 
@@ -472,6 +475,13 @@ async def _get_process_checklist(
     ]
     query = args.process_name.strip()
     exact = next((item for item in compatible if item.process_name == query), None)
+    # 复用 G2 的流程关键词同义词表，兼容“奖学金申请”“成绩单”等口语名称。
+    matched = match_process_checklists(
+        checklists,
+        question=query,
+        policy_topic=state.slots.policy_topic,
+        student_type=student_type,
+    )
     fuzzy = next(
         (
             item
@@ -480,10 +490,16 @@ async def _get_process_checklist(
         ),
         None,
     )
-    checklist = exact or fuzzy
+    checklist = exact or (matched[0] if matched else None) or fuzzy
     if checklist is None:
-        # 同名清单存在但被身份过滤排除时，明确告知不适用于当前学生类别。
-        name_matched = any(
+        # 同名/同义词清单存在但被身份过滤排除时，明确告知不适用于当前学生类别。
+        any_identity_matches = match_process_checklists(
+            checklists,
+            question=query,
+            policy_topic=state.slots.policy_topic,
+            student_type=None,
+        )
+        name_matched = bool(any_identity_matches) or any(
             item.process_name == query
             or query in item.process_name
             or item.process_name in query

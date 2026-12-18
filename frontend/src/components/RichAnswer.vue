@@ -163,8 +163,10 @@ function parseBlocks(content: string): AnswerBlock[] {
       continue
     }
 
-    const unordered = trimmed.match(/^[-*•]\s+(.*)$/)
-    const ordered = trimmed.match(/^\d+[.、)]\s+(.*)$/)
+    const unordered = trimmed.match(/^[-*•·]\s+(.*)$/)
+    const ordered = trimmed.match(
+      /^(?:\d{1,2}[.、)）](?!\d)|[（(]\d{1,2}[）)]|[①-⑳])\s*(.*)$/,
+    )
     if (unordered || ordered) {
       flushParagraph()
       const nextOrdered = Boolean(ordered)

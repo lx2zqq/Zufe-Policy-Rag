@@ -90,6 +90,8 @@ async def ask(
         session_id=payload.session_id,
         grade=payload.grade or current_user.grade,
         student_type=payload.student_type or current_user.student_type,
+        student_type_explicit=bool(payload.student_type)
+        and payload.student_type_explicit,
         user_id=current_user.id,
         clarification_asked=payload.clarification_asked,
         ablation=ablation,
@@ -135,6 +137,8 @@ async def stream(
                 session_id=session_id,
                 grade=payload.grade or current_user.grade,
                 student_type=payload.student_type or current_user.student_type,
+                student_type_explicit=bool(payload.student_type)
+                and payload.student_type_explicit,
                 user_id=current_user.id,
                 clarification_asked=payload.clarification_asked,
                 ablation=ablation,

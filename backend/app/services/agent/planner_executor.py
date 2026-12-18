@@ -113,7 +113,7 @@ class PlannerExecutor:
                     summary="分析规划服务调用失败",
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
-                state.mark_fallback("规划服务暂不可用")
+                await _finish_or_fallback(state, "规划服务暂不可用", trace_emitter)
                 break
 
             elapsed_ms = int((time.perf_counter() - started) * 1000)
@@ -142,8 +142,7 @@ class PlannerExecutor:
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                 if consecutive_invalid_json >= 2:
-                    state.mark_fallback("规划输出格式异常")
-                    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                    await _finish_or_fallback(state, "规划输出格式异常", trace_emitter)
                     break
                 continue
 
@@ -197,8 +196,7 @@ class PlannerExecutor:
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                 if consecutive_tool_errors >= 2:
-                    state.mark_fallback("检索参数异常")
-                    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                    await _finish_or_fallback(state, "检索参数异常", trace_emitter)
                     break
                 continue
             except Exception as exc:
@@ -224,8 +222,7 @@ class PlannerExecutor:
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                 if consecutive_tool_errors >= 2:
-                    state.mark_fallback("检索调用异常")
-                    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                    await _finish_or_fallback(state, "检索调用异常", trace_emitter)
                     break
                 continue
 
@@ -287,6 +284,29 @@ def _build_result(
         fallback_reason=state.fallback_reason,
         model_calls=model_calls,
     )
+
+
+async def _finish_or_fallback(
+    state: AgentState,
+    reason: str,
+    trace_emitter: TraceEmitter | None,
+) -> None:
+    """异常退出时若已有实质证据则直接作答，避免丢弃已收集的精准检索结果。"""
+
+    if state.evidence_pool or state.process_context:
+        state.fallback_to_g2 = False
+        state.fallback_reason = None
+        state.final_ready = True
+        state.add_trace(
+            phase="planner",
+            status="ok",
+            elapsed_ms=0,
+            summary="已完成多轮检索，基于已收集依据准备生成回答",
+        )
+        await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+        return
+    state.mark_fallback(reason)
+    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
 
 
 async def _emit_agent_trace(

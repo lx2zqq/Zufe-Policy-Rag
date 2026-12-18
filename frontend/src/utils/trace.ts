@@ -64,6 +64,14 @@ export function traceStepsFromHistory(trace: Record<string, unknown>): TraceStep
       })
     })
     if (mapped.length > 0) {
+      // 历史记录若存在被抑制的回退步骤，与实时展示一致地过滤掉内部 phase=fallback 节点。
+      if (trace.fallback_suppressed === true) {
+        return mapped.filter(
+          (step) =>
+            step.phase !== 'fallback' &&
+            !(step.stage === 'agent_step' && step.title === '检索回退'),
+        )
+      }
       return mapped
     }
   }
@@ -142,7 +150,7 @@ function synthesizeStageSteps(trace: Record<string, unknown>): TraceStepView[] {
   if (retrieval && retrieval.enabled !== false) {
     const policyCount = numberValue(retrieval.policy_evidence_count)
     const noticeCount = numberValue(retrieval.notice_evidence_count)
-    const error = typeof retrieval.error === 'string' ? retrieval.error : ''
+    const error = retrievalErrorDetail(retrieval)
     let retrievalSummary = '未命中相关政策或通知依据'
     if (error) {
       retrievalSummary = `检索异常：${error}`
@@ -244,6 +252,50 @@ function normalizeStatus(status: unknown): TraceStatus {
 
 function numberValue(value: unknown): number {
   return typeof value === 'number' ? value : 0
+}
+
+function channelFailed(channel: Record<string, unknown>): boolean {
+  return channel.bm25_status === 'error' && channel.vector_status !== 'ok'
+}
+
+function retrievalErrorDetail(retrieval: Record<string, unknown>): string {
+  if (typeof retrieval.error === 'string' && retrieval.error.trim()) {
+    return retrieval.error.trim()
+  }
+  if (retrieval.status === 'error') {
+    return '检索服务暂时不可用'
+  }
+  const channels: Array<[string, Record<string, unknown>]> = []
+  const policy = asRecord(retrieval.policy)
+  if (policy) {
+    channels.push(['policy', policy])
+  } else if ('bm25_status' in retrieval || 'vector_status' in retrieval) {
+    channels.push(['policy', retrieval])
+  }
+  const notices = asRecord(retrieval.notices)
+  if (
+    notices &&
+    notices.status !== 'disabled_by_ablation' &&
+    ('bm25_status' in notices || 'vector_status' in notices)
+  ) {
+    channels.push(['notices', notices])
+  }
+  if (!channels.length || !channels.every(([, channel]) => channelFailed(channel))) {
+    return ''
+  }
+  const details: string[] = []
+  const queryEmbedding = asRecord(retrieval.query_embedding)
+  if (queryEmbedding?.status === 'error' && typeof queryEmbedding.error === 'string') {
+    details.push(queryEmbedding.error)
+  }
+  for (const [, channel] of channels) {
+    for (const field of ['bm25_error', 'vector_error']) {
+      if (typeof channel[field] === 'string' && channel[field]) {
+        details.push(channel[field] as string)
+      }
+    }
+  }
+  return details[0] || '检索服务暂时不可用'
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

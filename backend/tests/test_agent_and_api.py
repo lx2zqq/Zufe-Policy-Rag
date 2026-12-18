@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
@@ -972,7 +974,9 @@ async def test_invalid_planner_json_falls_back_to_g2(
             student_type="本科生",
             user_id=1,
         )
-    assert result.mode == "G3"
+    assert result.mode == "G2"
+    assert result.trace["requested_mode"] == "G3"
+    assert result.trace["execution_mode"] == "G2"
     assert result.trace["fallback_to_g2"] is True
     assert result.trace["agent"]["fallback_to_g2"] is True
     assert result.answer.startswith("2020版已废止")
@@ -1021,7 +1025,7 @@ async def test_sse_event_order_and_persistence(
 
 
 @pytest.mark.asyncio
-async def test_sse_reemits_verified_citations_and_done_answer(
+async def test_sse_defers_verified_citations_to_done(
     api_db: async_sessionmaker[AsyncSession],
 ) -> None:
     ids = await _seed_corpus(api_db)
@@ -1050,10 +1054,13 @@ async def test_sse_reemits_verified_citations_and_done_answer(
     citation_payloads = [
         data["citations"] for name, data in events if name == "citations"
     ]
-    assert len(citation_payloads) >= 2
+    # 流式阶段只发原始编号的完整证据；重编号后的权威引用随 done 一次性下发。
+    assert len(citation_payloads) == 1
     assert len(citation_payloads[0]) == 2
-    assert [item["index"] for item in citation_payloads[-1]] == [1]
     done = events[-1][1]
+    assert [item["index"] for item in done["citations"]] == [1]
+    assert done["citations"][0]["original_index"] == 1
+    assert done["citations"][0]["chunk_id"] == 3
     assert "2020版已废止[1]，另见。" in done["answer"]
     assert "引用校验提示" not in done["answer"]
     assert any("无效引用编号" in warning for warning in done["warnings"])
@@ -1064,6 +1071,142 @@ async def test_sse_reemits_verified_citations_and_done_answer(
         assert record is not None
         assert record.answer == done["answer"]
         assert [item["index"] for item in record.citations_json] == [1]
+
+
+@pytest.mark.asyncio
+async def test_g3_planner_failure_with_evidence_skips_fallback(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    responses = [
+        _g3_planner_responses()[0],
+        "not json",
+        "still not json",
+        "2020版已废止[1]。",
+    ]
+    service = QAService(
+        deepseek=ScriptedDeepSeek(responses),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(
+            [_policy_evidence(ids["old"], chunk_id=3)],
+            [],
+            [],
+        ),
+    )
+    async with api_db() as session:
+        result = await service.ask(
+            session,
+            question="勤工助学 2020 版还能用吗？",
+            mode="G3",
+            student_type="本科生",
+            user_id=1,
+        )
+
+    assert result.mode == "G3"
+    assert result.trace["fallback_to_g2"] is False
+    assert result.trace["agent"]["fallback_to_g2"] is False
+    assert result.answer.startswith("2020版已废止")
+    assert not any(step.get("phase") == "fallback" for step in result.trace["steps"])
+
+
+@pytest.mark.asyncio
+async def test_prior_clarification_record_does_not_auto_suppress_question(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    async with api_db() as session:
+        record = await session.get(QaRecord, ids["record"])
+        assert record is not None
+        record.trace_json = {
+            "clarification": {
+                "missing_slot": "grade",
+                "question": "请选择你的年级",
+                "options": ["2024级", "2025级"],
+            }
+        }
+        await session.commit()
+    service = QAService(
+        deepseek=ScriptedDeepSeek(["2020版已废止[1]。", "2020版已废止[1]。"]),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(
+            [_policy_evidence(ids["old"], chunk_id=3)],
+            [],
+            [],
+        ),
+    )
+    async with api_db() as session:
+        result = await service.ask(
+            session,
+            question="勤工助学 2020 版还能用吗？",
+            mode="G2",
+            session_id=ids["session"],
+            student_type="本科生",
+            user_id=1,
+            clarification_asked=False,
+        )
+        follow_up = await service.ask(
+            session,
+            question="2024级：勤工助学 2020 版还能用吗？",
+            mode="G2",
+            session_id=ids["session"],
+            student_type="本科生",
+            user_id=1,
+            clarification_asked=True,
+        )
+
+    assert result.trace["clarification_asked"] is False
+    assert follow_up.trace["clarification_asked"] is True
+
+
+@pytest.mark.asyncio
+async def test_stream_done_not_blocked_by_title_refinement(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = await _seed_corpus(api_db)
+
+    async def slow_refine(*_: Any, **__: Any) -> None:
+        await asyncio.sleep(0.4)
+        return None
+
+    monkeypatch.setattr(
+        "app.services.qa.service.maybe_refine_session_title",
+        slow_refine,
+    )
+    service = QAService(
+        deepseek=StreamingDeepSeek(),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(
+            [_policy_evidence(ids["old"], chunk_id=3)],
+            [],
+            [],
+        ),
+        session_factory=api_db,
+    )
+    state = {"user": _user(1, "admin")}
+    started = time.perf_counter()
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "请问勤工助学 2020 版管理办法现在还能用吗？",
+                "mode": "G2",
+                "student_type": "本科生",
+            },
+        )
+    elapsed = time.perf_counter() - started
+    events = _parse_sse(response.text)
+
+    assert response.status_code == 200
+    assert elapsed < 0.35
+    assert events[-1][0] == "done"
+    assert events[-1][1]["qa_record_id"]
+    tasks = list(service._background_tasks)
+    if tasks:
+        await asyncio.gather(*tasks)
 
 
 @pytest.mark.asyncio

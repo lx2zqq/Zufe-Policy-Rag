@@ -17,7 +17,7 @@ import type { ScenarioCatalogItem } from '@/api/assistance'
 import { listNotices } from '@/api/notices'
 import { listPolicies } from '@/api/policies'
 import { listProcesses } from '@/api/processes'
-import type { QaSessionSummary, RequestQaMode } from '@/api/qa'
+import type { Citation, QaSessionSummary, RequestQaMode } from '@/api/qa'
 import AgentTracePanel from '@/components/AgentTracePanel.vue'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import ChatComposer from '@/components/ChatComposer.vue'
@@ -84,6 +84,8 @@ const sourcePanelOpen = ref(false)
 const sourcePanelDismissed = ref(false)
 const selectedAssistantId = ref<string | null>(null)
 const activeCitationIndex = ref<number | null>(null)
+// 记录用户点击引用对应的证据身份，done 重编号后据此重映射高亮项。
+const activeCitationIdentity = ref<string | null>(null)
 const citationPulse = ref(0)
 const feedbackVisible = ref(false)
 const feedbackTarget = ref<ChatMessage | null>(null)
@@ -148,11 +150,38 @@ const activeSessionTitle = computed(() => {
   )
 })
 
+function citationIdentity(citation: Citation): string | null {
+  if (citation.chunk_id !== null && citation.chunk_id !== undefined) {
+    return `chunk:${citation.chunk_id}`
+  }
+  if (citation.notice_chunk_id !== null && citation.notice_chunk_id !== undefined) {
+    return `notice_chunk:${citation.notice_chunk_id}`
+  }
+  if (citation.doc_id !== null && citation.doc_id !== undefined) {
+    return `doc:${citation.doc_id}:${citation.clause_number ?? ''}`
+  }
+  if (citation.notice_id !== null && citation.notice_id !== undefined) {
+    return `notice:${citation.notice_id}:${citation.clause_number ?? ''}`
+  }
+  return null
+}
+
+function clearActiveCitation(): void {
+  activeCitationIndex.value = null
+  activeCitationIdentity.value = null
+}
+
+function activateCitation(citations: Citation[], index: number): void {
+  activeCitationIndex.value = index
+  const target = citations.find((item) => item.index === index)
+  activeCitationIdentity.value = target ? citationIdentity(target) : null
+}
+
 watch(
   () => lastAssistantId.value,
   (id) => {
     selectedAssistantId.value = id
-    activeCitationIndex.value = null
+    clearActiveCitation()
   },
   { immediate: true },
 )
@@ -162,7 +191,7 @@ watch(
   (count) => {
     if (!count) {
       sourcePanelOpen.value = false
-      activeCitationIndex.value = null
+      clearActiveCitation()
       return
     }
     // 用户手动收起后，切换同会话内的消息不再强制弹开面板。
@@ -172,6 +201,38 @@ watch(
     // 窄屏不自动覆盖阅读区，用户点击 [n] 或“原文依据”时再展开。
     if (window.matchMedia('(min-width: 1101px)').matches) {
       sourcePanelOpen.value = true
+    }
+  },
+)
+
+watch(
+  () =>
+    sourceCitations.value
+      .map((item) => `${item.index}:${citationIdentity(item) ?? ''}`)
+      .join('|'),
+  () => {
+    if (activeCitationIndex.value === null) {
+      return
+    }
+    const identity = activeCitationIdentity.value
+    const current = sourceCitations.value.find(
+      (item) => item.index === activeCitationIndex.value,
+    )
+    if (identity) {
+      if (current && citationIdentity(current) === identity) {
+        return
+      }
+      const mapped = sourceCitations.value.find(
+        (item) => citationIdentity(item) === identity,
+      )
+      activeCitationIndex.value = mapped ? mapped.index : null
+      if (!mapped) {
+        activeCitationIdentity.value = null
+      }
+      return
+    }
+    if (!current) {
+      activeCitationIndex.value = null
     }
   },
 )
@@ -349,7 +410,7 @@ async function consumeRouteDraft(): Promise<void> {
   try {
     chat.newSession()
     selectedAssistantId.value = null
-    activeCitationIndex.value = null
+    clearActiveCitation()
     sourcePanelOpen.value = false
     sourcePanelDismissed.value = false
     stickToBottom.value = true
@@ -403,7 +464,7 @@ function updateGrade(value: string): void {
 }
 
 function updateStudentType(value: string): void {
-  chat.studentType = value
+  chat.setStudentType(value, true)
 }
 
 function updateMode(value: RequestQaMode): void {
@@ -411,7 +472,7 @@ function updateMode(value: RequestQaMode): void {
 }
 
 async function sendQuestion(): Promise<void> {
-  if (chat.streaming) {
+  if (chat.streaming || chat.sessionLoading) {
     return
   }
   const question = draft.value.trim()
@@ -426,20 +487,20 @@ async function sendQuestion(): Promise<void> {
 function selectMessage(message: ChatMessage): void {
   if (selectedAssistantId.value !== message.localId) {
     selectedAssistantId.value = message.localId
-    activeCitationIndex.value = null
+    clearActiveCitation()
   }
 }
 
 function handleCite(message: ChatMessage, index: number): void {
   selectMessage(message)
-  activeCitationIndex.value = index
+  activateCitation(message.citations, index)
   citationPulse.value += 1
   sourcePanelDismissed.value = false
   sourcePanelOpen.value = true
 }
 
 function selectCitationFromPanel(index: number): void {
-  activeCitationIndex.value = index
+  activateCitation(sourceCitations.value, index)
 }
 
 function openSourcePanel(message: ChatMessage): void {
@@ -528,7 +589,17 @@ function clarificationResolved(message: ChatMessage): boolean {
   if (index < 0) {
     return false
   }
-  return chat.messages.slice(index + 1).some((item) => item.role === 'user')
+  const tail = chat.messages.slice(index + 1)
+  const userIndex = tail.findIndex((item) => item.role === 'user')
+  if (userIndex < 0) {
+    return false
+  }
+  const followUp = tail.slice(userIndex + 1).find((item) => item.role === 'assistant')
+  // 追问续答失败/中止时保留原澄清选项，允许用户重新选择。
+  if (followUp && (followUp.status === 'error' || followUp.status === 'aborted')) {
+    return false
+  }
+  return true
 }
 
 function clarificationLabel(message: ChatMessage): string {
@@ -557,7 +628,7 @@ async function createSession(): Promise<void> {
   chat.newSession()
   sessionDrawer.value = false
   selectedAssistantId.value = null
-  activeCitationIndex.value = null
+  clearActiveCitation()
   sourcePanelOpen.value = false
   sourcePanelDismissed.value = false
   await nextTick()
@@ -584,12 +655,13 @@ async function removeSession(session: QaSessionSummary): Promise<void> {
   } catch {
     return
   }
+  const wasCurrent = chat.currentSessionId === session.id
   try {
     await chat.removeSession(session.id)
     ElMessage.success('会话已删除')
-    if (chat.currentSessionId === null) {
+    if (wasCurrent) {
       selectedAssistantId.value = null
-      activeCitationIndex.value = null
+      clearActiveCitation()
     }
   } catch (error) {
     ElMessage.error(errorMessage(error, '会话删除失败'))
@@ -851,8 +923,15 @@ function tokenTitle(message: ChatMessage): string {
                       </ul>
                     </div>
 
-                    <footer v-if="message.status === 'complete'" class="answer-foot">
-                      <div v-if="auth.isAdmin" class="answer-meta">
+                    <footer
+                      v-if="
+                        message.status === 'complete' ||
+                        message.status === 'error' ||
+                        message.status === 'aborted'
+                      "
+                      class="answer-foot"
+                    >
+                      <div v-if="auth.isAdmin && message.status === 'complete'" class="answer-meta">
                         <span :title="tokenTitle(message)">
                           {{ formatLatency(message.latencyMs) }}
                         </span>
@@ -862,7 +941,7 @@ function tokenTitle(message: ChatMessage): string {
 
                       <div class="answer-actions">
                         <button
-                          v-if="matchedScenarioForMessage(message)"
+                          v-if="message.status === 'complete' && matchedScenarioForMessage(message)"
                           type="button"
                           class="text-action is-assist"
                           @click.stop="openMessageAssistance(message)"
@@ -870,7 +949,7 @@ function tokenTitle(message: ChatMessage): string {
                           按我的情况核对
                         </button>
                         <button
-                          v-if="message.citations.length"
+                          v-if="message.status === 'complete' && message.citations.length"
                           type="button"
                           class="text-action"
                           @click.stop="openSourcePanel(message)"
@@ -878,6 +957,7 @@ function tokenTitle(message: ChatMessage): string {
                           原文依据 {{ message.citations.length }}
                         </button>
                         <button
+                          v-if="message.content"
                           type="button"
                           class="text-action"
                           @click.stop="copyAnswer(message)"
@@ -888,15 +968,23 @@ function tokenTitle(message: ChatMessage): string {
                           v-if="message.localId === lastAssistantId"
                           type="button"
                           class="text-action"
-                          :disabled="chat.streaming"
+                          :disabled="chat.streaming || chat.sessionLoading"
                           @click.stop="regenerate(message)"
                         >
                           重新生成
                         </button>
-                        <span v-if="message.feedback" class="feedback-done">
+                        <span
+                          v-if="message.status === 'complete' && message.feedback"
+                          class="feedback-done"
+                        >
                           {{ RATING_LABELS[message.feedback] ?? message.feedback }}
                         </span>
-                        <template v-else-if="message.recordId || !auth.isAuthenticated">
+                        <template
+                          v-else-if="
+                            message.status === 'complete' &&
+                            (message.recordId || !auth.isAuthenticated)
+                          "
+                        >
                           <button
                             type="button"
                             class="text-action"

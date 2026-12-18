@@ -577,7 +577,8 @@ async def test_finish_reason_length_marks_trace_and_appends_warning() -> None:
     assert deepseek.max_tokens_seen == [settings.deepseek_chat_max_tokens]
     assert generated.truncated_by_max_tokens is True
     assert generated.citation_trace["truncated_by_max_tokens"] is True
-    assert any("max_tokens" in warning for warning in generated.warnings)
+    assert any("未完整呈现" in warning for warning in generated.warnings)
+    assert not any("max_tokens" in warning for warning in generated.warnings)
     assert generated.answer.endswith(TRUNCATED_ANSWER_NOTE.strip())
 
 

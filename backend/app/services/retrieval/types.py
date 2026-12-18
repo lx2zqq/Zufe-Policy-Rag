@@ -138,6 +138,10 @@ class Evidence:
             "source_url": self.source_url,
             "fetched_at": self.fetched_at,
             "excerpt": excerpt,
+            "doc_id": self.doc_id,
+            "chunk_id": self.chunk_id,
+            "notice_id": self.notice_id,
+            "notice_chunk_id": self.notice_chunk_id,
         }
 
     def to_prompt_block(self) -> str:

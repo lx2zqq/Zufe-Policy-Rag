@@ -59,7 +59,7 @@ NO_EVIDENCE_ANSWER = (
 TRUNCATED_ANSWER_NOTE = (
     "\n\n[提示：回答达到生成长度上限，可能未完整呈现，请缩小问题范围或重试]"
 )
-TRUNCATED_WARNING = "回答达到 max_tokens 上限被截断，可能不完整。"
+TRUNCATED_WARNING = "回答内容较长，可能未完整呈现，请缩小问题范围或重试。"
 
 _STAGE_TITLES: dict[str, str] = {
     "routing": "智能路由",
@@ -189,10 +189,66 @@ def _format_fallback_display_reason(reason: str | None) -> str:
     return "检索未收敛"
 
 
+def _channel_failed(channel: dict[str, Any]) -> bool:
+    """BM25 失败且向量通道未成功时，该检索通道视为整体失败。"""
+
+    return channel.get("bm25_status") == "error" and channel.get("vector_status") != "ok"
+
+
+def _retrieval_channel_statuses(retrieval: dict[str, Any]) -> list[tuple[str, bool]]:
+    channels: list[tuple[str, bool]] = []
+    policy = retrieval.get("policy")
+    if isinstance(policy, dict):
+        channels.append(("policy", _channel_failed(policy)))
+    elif "bm25_status" in retrieval or "vector_status" in retrieval:
+        channels.append(("policy", _channel_failed(retrieval)))
+    notices = retrieval.get("notices")
+    if (
+        isinstance(notices, dict)
+        and notices.get("status") != "disabled_by_ablation"
+        and ("bm25_status" in notices or "vector_status" in notices)
+    ):
+        channels.append(("notices", _channel_failed(notices)))
+    return channels
+
+
+def _retrieval_trace_failed(retrieval: Any) -> bool:
+    """仅当全部可用通道都失败时判定检索故障，避免单路降级被误报为异常。"""
+
+    if not isinstance(retrieval, dict):
+        return False
+    if retrieval.get("error") or retrieval.get("status") == "error":
+        return True
+    channels = _retrieval_channel_statuses(retrieval)
+    if not channels:
+        return False
+    return all(failed for _, failed in channels)
+
+
+def _retrieval_failure_detail(retrieval: dict[str, Any]) -> str:
+    top_error = retrieval.get("error")
+    if isinstance(top_error, str) and top_error.strip():
+        return top_error.strip()
+    details: list[str] = []
+    query_embedding = retrieval.get("query_embedding")
+    if isinstance(query_embedding, dict) and query_embedding.get("status") == "error":
+        error = query_embedding.get("error")
+        if isinstance(error, str) and error.strip():
+            details.append(error.strip())
+    for key in ("policy", "notices"):
+        channel = retrieval.get(key)
+        if not isinstance(channel, dict) or not _channel_failed(channel):
+            continue
+        for error_key in ("bm25_error", "vector_error"):
+            error = channel.get(error_key)
+            if isinstance(error, str) and error.strip():
+                details.append(error.strip())
+    return "；".join(dict.fromkeys(details)) or "检索服务暂时不可用"
+
+
 def _format_retrieval_display_summary(bundle: RetrievalBundle) -> str:
-    error = bundle.trace.get("error")
-    if error:
-        return f"检索异常：{error}"
+    if _retrieval_trace_failed(bundle.trace):
+        return f"检索异常：{_retrieval_failure_detail(bundle.trace)}"
     policy_count = len(bundle.policy_evidence)
     notice_count = len(bundle.notice_evidence)
     if policy_count > 0 and notice_count > 0:
@@ -495,9 +551,7 @@ async def finalize_generated_answer(
             if warning
         )
     )
-    if stream_tokens:
-        # 流式阶段先发过全量证据；这里用校验后的权威引用覆盖前端展示。
-        await emit_citations_list(hooks, verification.citations)
+    # 重编号后的权威引用随 done 事件同步下发；流式阶段保留原始编号证据，避免正文与面板错位。
     return (
         verification.answer,
         verification.citations,
@@ -684,7 +738,7 @@ async def execute_g0(
             trace=trace,
             is_abstained=True,
             degraded=True,
-            warnings=["DeepSeek 生成服务不可用，G0 无法生成回答。"],
+            warnings=["生成服务暂不可用，当前模式无法生成回答。"],
         )
 
 
@@ -734,14 +788,14 @@ async def execute_g1(
         if stream_tokens:
             await emit_text_chunks(hooks, NO_EVIDENCE_ANSWER)
         trace["citation_check"] = {"mode": "no_evidence", "has_valid_citation": False}
-        trace["warnings"] = ["G1 纯向量检索未返回证据。"]
+        trace["warnings"] = ["未检索到可用于回答的政策依据。"]
         trace["steps"] = list(collector)
         return PipelineOutcome(
             answer=NO_EVIDENCE_ANSWER,
             evidence=[],
             trace=trace,
             is_abstained=True,
-            warnings=["G1 纯向量检索未返回证据。"],
+            warnings=["未检索到可用于回答的政策依据。"],
         )
 
     generated = await generate_and_finalize(
@@ -752,7 +806,7 @@ async def execute_g1(
         hooks=hooks,
         stream_tokens=stream_tokens,
         verify_citations_enabled=True,
-        degraded_warning="DeepSeek 生成服务不可用，已降级返回原文条款。",
+        degraded_warning="生成服务暂不可用，已改为返回检索到的原文条款。",
         log_label="G1",
         fallback_label="返回纯检索结果",
         version_context=None,
@@ -838,7 +892,7 @@ async def execute_g2(
     await emit_trace(
         hooks,
         stage="retrieval",
-        status="error" if bundle.trace.get("error") else "completed",
+        status="error" if _retrieval_trace_failed(bundle.trace) else "completed",
         summary=_format_retrieval_display_summary(bundle),
         elapsed_ms=int((time.perf_counter() - step_started) * 1000),
         trace_steps=collector,
@@ -893,7 +947,7 @@ async def execute_g2(
         stream_tokens=stream_tokens,
         verify_citations_enabled=not config.disable_citation_verify,
         degraded_warning=(
-            "DeepSeek 生成服务不可用，已降级返回原文条款、版本关系与流程清单。"
+            "生成服务暂不可用，已改为返回检索到的原文条款、版本关系与流程清单。"
         ),
         log_label="G2",
         fallback_label="返回纯检索结果",
@@ -1039,7 +1093,7 @@ async def execute_g3(
             "has_valid_citation": False,
         }
         trace["steps"] = list(collector)
-        warning = "关键槽位缺失，已触发单次追问。"
+        warning = "需要你补充一项信息后继续。"
         return PipelineOutcome(
             answer=clarification["question"],
             citations=[],
@@ -1087,9 +1141,22 @@ async def execute_g3(
             return g2_outcome
         # AUTO 升级路径禁止 G3 -> G2 再回跑，避免 G2 -> G3 -> G2 死循环。
         trace["fallback_suppressed"] = True
-        # Agent 内部虽标记回退，但实际未执行 G2，历史轨迹不应误显示“已回退”。
+        # Agent 内部虽标记回退，但实际未执行 G2，实时与历史轨迹都不应误显示“已回退”。
         agent_result.trace["fallback_to_g2"] = False
         agent_result.trace["fallback_suppressed"] = True
+        collector[:] = [
+            step
+            for step in collector
+            if not (
+                step.get("stage") == "agent_step"
+                and step.get("phase") == "fallback"
+            )
+        ]
+        agent_result.trace["steps"] = [
+            step
+            for step in agent_result.trace.get("steps", [])
+            if step.get("phase") != "fallback"
+        ]
         await emit_trace(
             hooks,
             stage="fallback_suppressed",
@@ -1143,7 +1210,7 @@ async def execute_g3(
                 version_context and version_context.version_conflict
             ),
             is_abstained=True,
-            warnings=list(dict.fromkeys([*warnings, "Agent 未收集到可用证据。"])),
+            warnings=list(dict.fromkeys([*warnings, "未检索到可用于回答的依据。"])),
             calls=calls,
         )
 
@@ -1164,7 +1231,7 @@ async def execute_g3(
         stream_tokens=stream_tokens,
         verify_citations_enabled=not config.disable_citation_verify,
         degraded_warning=(
-            "DeepSeek 生成服务不可用，已降级返回 Agent 检索原文与流程清单。"
+            "生成服务暂不可用，已改为返回检索到的原文条款与流程清单。"
         ),
         log_label="G3",
         fallback_label="返回 Agent 检索结果",
@@ -1373,10 +1440,7 @@ async def execute_auto(
 
 
 def _retrieval_failed(outcome: PipelineOutcome) -> bool:
-    retrieval = outcome.trace.get("retrieval")
-    if not isinstance(retrieval, dict):
-        return False
-    return bool(retrieval.get("error")) or retrieval.get("status") == "error"
+    return _retrieval_trace_failed(outcome.trace.get("retrieval"))
 
 
 async def emit_trace(

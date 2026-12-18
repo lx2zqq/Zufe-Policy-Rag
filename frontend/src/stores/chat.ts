@@ -21,7 +21,7 @@ import type {
   StreamDonePayload,
   StreamTracePayload,
 } from '@/api/qa'
-import { errorMessage } from '@/utils/display'
+import { errorMessage, sanitizeWarningText } from '@/utils/display'
 import {
   traceFallbackReason,
   traceHasFallback,
@@ -44,6 +44,9 @@ export interface ChatMessage {
   clarification?: Clarification | null
   clarificationOrigin?: string
   clarificationSlot?: ClarificationSlot
+  // 反问补充时实际发送并落库的问题，重试时优先使用，避免展示文本与请求不一致。
+  sentQuestion?: string
+  clarificationAsked?: boolean
   hasVersionConflict?: boolean
   isAbstained?: boolean
   degraded?: boolean
@@ -61,6 +64,52 @@ export interface ChatMessage {
 let sequence = 0
 
 const HIDDEN_TRACE_STAGES = new Set(['fallback_suppressed'])
+
+/** 把反问选项/自由输入中的口语类别归一为后端规范名称，避免污染过滤条件。 */
+export function normalizeStudentType(value: string): string {
+  const text = value.trim()
+  if (!text) {
+    return ''
+  }
+  const exact: Record<string, string> = {
+    博士: '博士研究生',
+    博士生: '博士研究生',
+    博士研究生: '博士研究生',
+    学术型博士: '博士研究生',
+    专业型博士: '博士研究生',
+    硕士: '硕士研究生',
+    硕士生: '硕士研究生',
+    硕士研究生: '硕士研究生',
+    学术型硕士: '硕士研究生',
+    专业型硕士: '硕士研究生',
+    学术硕士: '硕士研究生',
+    专业硕士: '硕士研究生',
+    学硕: '硕士研究生',
+    专硕: '硕士研究生',
+    研究生: '研究生',
+    本科: '本科生',
+    本科生: '本科生',
+  }
+  if (exact[text]) {
+    return exact[text]
+  }
+  if (text.includes('继续教育') || text.includes('自考') || text.includes('成教')) {
+    return '继续教育本科生'
+  }
+  if (text.includes('博士')) {
+    return '博士研究生'
+  }
+  if (text.includes('硕士')) {
+    return '硕士研究生'
+  }
+  if (text.includes('研究生')) {
+    return '研究生'
+  }
+  if (text.includes('本科')) {
+    return '本科生'
+  }
+  return text.slice(0, 20)
+}
 
 function nextId(prefix: string): string {
   sequence += 1
@@ -105,6 +154,8 @@ export const useChatStore = defineStore('chat', () => {
   const mode = ref<RequestQaMode>('AUTO')
   const grade = ref('')
   const studentType = ref('本科生')
+  // 仅提问框主动选择或反问确认时标记为显式，账号资料默认值不覆盖问题中的群体词。
+  const studentTypeExplicit = ref(false)
   const slotOwner = ref<string | null>(null)
 
   let controller: AbortController | null = null
@@ -114,7 +165,7 @@ export const useChatStore = defineStore('chat', () => {
   let sessionLoadSeq = 0
 
   const hasMessages = computed(() => messages.value.length > 0)
-  const canSend = computed(() => !streaming.value)
+  const canSend = computed(() => !streaming.value && !sessionLoading.value)
   const effectiveMode = computed<RequestQaMode>(() =>
     auth.isAdmin ? mode.value : 'AUTO',
   )
@@ -130,7 +181,8 @@ export const useChatStore = defineStore('chat', () => {
     }
     slotOwner.value = owner
     grade.value = defaultGrade ?? ''
-    studentType.value = defaultStudentType || '本科生'
+    studentType.value = normalizeStudentType(defaultStudentType || '本科生') || '本科生'
+    studentTypeExplicit.value = false
   }
 
   /**
@@ -141,8 +193,15 @@ export const useChatStore = defineStore('chat', () => {
     nextStudentType: string,
   ): void {
     grade.value = nextGrade ?? ''
-    studentType.value = nextStudentType || '本科生'
+    studentType.value = normalizeStudentType(nextStudentType || '本科生') || '本科生'
+    studentTypeExplicit.value = false
     slotOwner.value = `${auth.user?.id ?? ''}:${grade.value}:${studentType.value}`
+  }
+
+  function setStudentType(value: string, explicit = true): void {
+    const normalized = normalizeStudentType(value)
+    studentType.value = normalized
+    studentTypeExplicit.value = explicit && Boolean(normalized)
   }
 
   function setMode(nextMode: RequestQaMode): void {
@@ -236,49 +295,58 @@ export const useChatStore = defineStore('chat', () => {
     slotOwner.value = null
     grade.value = ''
     studentType.value = '本科生'
+    studentTypeExplicit.value = false
     mode.value = 'AUTO'
   }
 
   async function removeSession(sessionId: number): Promise<void> {
+    const wasCurrent = currentSessionId.value === sessionId
+    if (wasCurrent) {
+      // 正在查看的会话被删除前先中止流式，避免后端落库与删除操作竞争。
+      stop()
+    }
     await deleteSessionApi(sessionId)
     sessions.value = sessions.value.filter((item) => item.id !== sessionId)
-    if (currentSessionId.value === sessionId) {
+    if (wasCurrent) {
       newSession()
     }
   }
 
   async function send(question: string): Promise<void> {
     const normalized = question.trim()
-    if (!normalized || streaming.value) {
+    if (!normalized || streaming.value || sessionLoading.value) {
       return
     }
-    messages.value.push(createUserMessage(normalized))
+    const userMessage = createUserMessage(normalized)
+    userMessage.sentQuestion = normalized
+    messages.value.push(userMessage)
     const assistant = appendMessage(createAssistantMessage())
     await runStream(normalized, false, assistant)
   }
 
   async function retryAssistant(message: ChatMessage): Promise<void> {
-    if (streaming.value || message.role !== 'assistant') {
+    if (streaming.value || sessionLoading.value || message.role !== 'assistant') {
       return
     }
     const index = messages.value.findIndex((item) => item.localId === message.localId)
     if (index < 0) {
       return
     }
-    const question = [...messages.value.slice(0, index)]
+    const previousUser = [...messages.value.slice(0, index)]
       .reverse()
-      .find((item) => item.role === 'user')?.content
+      .find((item) => item.role === 'user')
+    const question = previousUser?.sentQuestion ?? previousUser?.content
     if (!question) {
       return
     }
     // 原位复用该条助手消息，避免追加重复的用户提问气泡。
     const target = messages.value[index]
     resetAssistantMessage(target)
-    await runStream(question, false, target)
+    await runStream(question, previousUser?.clarificationAsked ?? false, target)
   }
 
   async function answerClarification(message: ChatMessage, option: string): Promise<void> {
-    if (streaming.value || !message.clarification) {
+    if (streaming.value || sessionLoading.value || !message.clarification) {
       return
     }
     const origin = message.clarificationOrigin
@@ -291,21 +359,21 @@ export const useChatStore = defineStore('chat', () => {
       return
     }
 
-    let followUpQuestion = origin
+    // 展示文本、发送问题与落库问题保持同一份：都包含用户选择的补充值。
+    const followUpQuestion = `${selected}：${origin}`
     if (slot === 'grade') {
       const year = selected.match(/\d{4}/)?.[0]
       if (year) {
         grade.value = year
-      } else {
-        followUpQuestion = `${selected}：${origin}`
       }
     } else if (slot === 'student_type') {
-      studentType.value = selected.slice(0, 20)
-    } else {
-      followUpQuestion = `${selected}：${origin}`
+      setStudentType(selected, true)
     }
 
-    messages.value.push(createUserMessage(`补充：${selected}`))
+    const userMessage = createUserMessage(followUpQuestion)
+    userMessage.sentQuestion = followUpQuestion
+    userMessage.clarificationAsked = true
+    messages.value.push(userMessage)
     const assistant = appendMessage(createAssistantMessage())
     await runStream(followUpQuestion, true, assistant)
   }
@@ -330,6 +398,7 @@ export const useChatStore = defineStore('chat', () => {
     sessionLoading.value = false
     streaming.value = true
     streamError.value = ''
+    sessionError.value = ''
     const runController = new AbortController()
     controller = runController
     let doneReceived = false
@@ -341,6 +410,7 @@ export const useChatStore = defineStore('chat', () => {
       session_id: currentSessionId.value,
       grade: grade.value || null,
       student_type: studentType.value || null,
+      student_type_explicit: studentTypeExplicit.value,
       clarification_asked: clarificationAsked,
     }
 
@@ -350,6 +420,11 @@ export const useChatStore = defineStore('chat', () => {
         {
           onTrace: (trace: StreamTracePayload) => {
             if (!isCurrentRun()) {
+              return
+            }
+            if (trace.stage === 'fallback_suppressed') {
+              // AUTO 升级后禁止回退时，同步移除此前已发出的“检索回退”步骤，统一实时与历史展示。
+              removeFallbackSteps(assistant.traceSteps)
               return
             }
             // 仅过滤纯内部运维/降级抑制节点，保留路由与检索步骤展示。
@@ -468,7 +543,9 @@ export const useChatStore = defineStore('chat', () => {
     assistant.latencyMs = done.latency_ms
     assistant.promptTokens = done.prompt_tokens ?? done.tokens?.prompt_tokens ?? 0
     assistant.completionTokens = done.completion_tokens ?? done.tokens?.completion_tokens ?? 0
-    assistant.warnings = done.warnings ?? []
+    assistant.warnings = (done.warnings ?? [])
+      .map(sanitizeWarningText)
+      .filter(Boolean)
     assistant.fallbackReason = fallbackReasonFromLiveTrace(assistant.traceSteps)
     if (done.clarification) {
       assistant.clarification = done.clarification
@@ -521,6 +598,8 @@ export const useChatStore = defineStore('chat', () => {
     for (const record of records) {
       result.push({
         ...createUserMessage(record.question),
+        sentQuestion: record.question,
+        clarificationAsked: record.trace.clarification_asked === true,
         createdAt: record.created_at,
       })
       const clarification = parseClarification(readTraceValue(record.trace, 'clarification'))
@@ -571,11 +650,13 @@ export const useChatStore = defineStore('chat', () => {
     mode,
     grade,
     studentType,
+    studentTypeExplicit,
     hasMessages,
     canSend,
     effectiveMode,
     initializeSlots,
     syncProfileSlots,
+    setStudentType,
     setMode,
     loadSessions,
     newSession,
@@ -617,8 +698,23 @@ function settleRunningTraceSteps(
   }
 }
 
+function removeFallbackSteps(steps: TraceStepView[]): void {
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const step = steps[index]
+    if (
+      step.phase === 'fallback' ||
+      (step.stage === 'agent_step' && step.title === '检索回退')
+    ) {
+      steps.splice(index, 1)
+    }
+  }
+}
+
 function fallbackReasonFromLiveTrace(steps: TraceStepView[]): string | null {
-  const fallback = steps.find((step) => step.title.includes('回退'))
+  const fallback = steps.find(
+    (step) =>
+      step.stage === 'fallback_to_g2' || step.title === '回退基础检索',
+  )
   return fallback ? '已切换基础检索' : null
 }
 
@@ -679,7 +775,10 @@ function parseWarnings(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return []
   }
-  return value.filter((item): item is string => typeof item === 'string' && Boolean(item))
+  return value
+    .filter((item): item is string => typeof item === 'string' && Boolean(item))
+    .map(sanitizeWarningText)
+    .filter(Boolean)
 }
 
 function readTraceValue(trace: Record<string, unknown>, key: string): unknown {

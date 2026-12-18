@@ -35,10 +35,8 @@ _EXPLICIT_PREFIX_RE = re.compile(
     r"(?:我是|本人是|本人为|我是一名|本人是一名|作为|身为|"
     r"我读|我就读|本人在读|我目前是|我现为)[^。！？；，,\n]{0,8}$"
 )
-_EXPLICIT_SUFFIX_RE = re.compile(
-    r"^[^。！？；，,\n]{0,6}"
-    r"(?:怎么|如何|能否|可否|能不能|可以|想|要|需要|是否|该|申请|参加|办理)"
-)
+# 句尾只有明确的自称/在读表述才算提问者身份；“本科生可以申请吗”等资格问句不覆盖身份槽位。
+_EXPLICIT_SUFFIX_RE = re.compile(r"^(?:在读|身份(?:为|是)?)[^。！？；，,\n]{0,4}$")
 # “研究生院/本科生院/研究生会”等机构名不是提问者身份。
 _INSTITUTION_SUFFIX_RE = re.compile(
     r"^(?:院|处|部|工作部|工作处|教育|招生|培养|学位|会|班级|同学|阶段|学历)"
@@ -109,8 +107,18 @@ STUDENT_TYPE_ALIASES: tuple[tuple[str, str], ...] = (
     ("成教", "继续教育本科生"),
     ("博士研究生", "博士研究生"),
     ("博士生", "博士研究生"),
+    ("学术型博士", "博士研究生"),
+    ("专业型博士", "博士研究生"),
+    ("博士", "博士研究生"),
     ("硕士研究生", "硕士研究生"),
     ("硕士生", "硕士研究生"),
+    ("学术型硕士", "硕士研究生"),
+    ("专业型硕士", "硕士研究生"),
+    ("学术硕士", "硕士研究生"),
+    ("专业硕士", "硕士研究生"),
+    ("学硕", "硕士研究生"),
+    ("专硕", "硕士研究生"),
+    ("硕士", "硕士研究生"),
     ("研究生", "研究生"),
     ("本科生", "本科生"),
     ("专科生", "专科生"),
@@ -148,16 +156,30 @@ def extract_slots(
     *,
     grade_hint: str | None = None,
     student_type_hint: str | None = None,
+    student_type_explicit: bool = False,
 ) -> QuerySlots:
-    """抽取显式槽位；请求或用户资料中的槽位仅作为缺省值。"""
+    """抽取显式槽位；请求或用户资料中的槽位仅作为缺省值。
+
+    student_type_explicit 区分“用户在提问框主动选择类别”与“账号默认资料”：
+    只有显式选择才允许覆盖问题中出现的群体词，默认资料仅在没有群体提及时兜底。
+    """
 
     text = question.strip()
     # 书名号与文号括号内的年份、身份词不参与槽位判定。
     grade_match = GRADE_RE.search(_mask_titles_and_doc_numbers(text))
-    student_type, explicit = _extract_student_type(text)
-    if not explicit:
-        # 前端显式选择的学生类别优先于问题中的泛化提及。
-        student_type = _normalize_student_type(student_type_hint) or student_type
+    mentioned_type, explicit = _extract_student_type(text)
+    normalized_hint = normalize_student_type(student_type_hint)
+    if explicit:
+        student_type = mentioned_type
+    elif mentioned_type:
+        # 问题中出现明确群体词（如“博士研究生奖学金”）时以问题为准，除非用户主动选择了类别。
+        student_type = (
+            normalized_hint
+            if (normalized_hint and student_type_explicit)
+            else mentioned_type
+        )
+    else:
+        student_type = normalized_hint
     time_ref = _extract_time_ref(text)
     intent = _extract_intent(text, time_ref)
     topic = _extract_topic(text)
@@ -188,7 +210,7 @@ def _normalize_grade(grade: str | None) -> str | None:
     return None
 
 
-def _normalize_student_type(student_type: str | None) -> str | None:
+def normalize_student_type(student_type: str | None) -> str | None:
     if not student_type:
         return None
     value = student_type.strip()
@@ -196,6 +218,10 @@ def _normalize_student_type(student_type: str | None) -> str | None:
         if value == alias or alias in value:
             return canonical
     return value or None
+
+
+# 兼容既有内部调用名称。
+_normalize_student_type = normalize_student_type
 
 
 def _mask_titles_and_doc_numbers(text: str) -> str:
@@ -211,21 +237,29 @@ def _extract_student_type(text: str) -> tuple[str | None, bool]:
     """返回 (学生类别, 是否明确自称)；仅明确自称时才可覆盖前端槽位。"""
 
     searchable = _mask_graduate_targets(_mask_titles_and_doc_numbers(text))
-    candidates: list[tuple[int, int, str, bool]] = []
+    raw_matches: list[tuple[int, int, str]] = []
     for alias, canonical in STUDENT_TYPE_ALIASES:
         for match in re.finditer(re.escape(alias), searchable):
-            candidates.append(
-                (
-                    match.start(),
-                    -len(alias),
-                    canonical,
-                    _is_explicit_student_mention(
-                        searchable,
-                        match.start(),
-                        match.end(),
-                    ),
-                )
+            raw_matches.append((match.start(), match.end(), canonical))
+    candidates: list[tuple[int, int, str, bool]] = []
+    for start, end, canonical in raw_matches:
+        # 同一位置只采用最长别名，避免“本科生院”里“本科”绕过长别名的机构名过滤。
+        if any(
+            other_start == start and other_end > end
+            for other_start, other_end, _ in raw_matches
+        ):
+            continue
+        # 机构名（研究生院/本科生院/研究生会等）整体移出候选，不参与身份槽位推断。
+        if _INSTITUTION_SUFFIX_RE.match(searchable[end:]):
+            continue
+        candidates.append(
+            (
+                start,
+                -(end - start),
+                canonical,
+                _is_explicit_student_mention(searchable, start, end),
             )
+        )
     if not candidates:
         return None, False
     explicit = [candidate for candidate in candidates if candidate[3]]
@@ -238,8 +272,6 @@ def _is_explicit_student_mention(text: str, start: int, end: int) -> bool:
     suffix = text[end:]
     if _EXPLICIT_PREFIX_RE.search(prefix):
         return True
-    if _INSTITUTION_SUFFIX_RE.match(suffix):
-        return False
     return bool(_EXPLICIT_SUFFIX_RE.match(suffix))
 
 
@@ -259,18 +291,44 @@ def _extract_time_ref(text: str) -> str | None:
     return None
 
 
+# “失效/作废”只有处于政策/版本语境时才按版本核查处理，避免“校园卡失效了怎么办”。
+_VERSION_STATUS_CONTEXT_RE = re.compile(
+    r"政策|规定|办法|细则|条例|方案|意见|制度|章程|规则|指南|"
+    r"通知|文件|条款|版本|旧版|新版|老版|现行|修订|废止|"
+    r"替代|取代|有效|效力|还能用"
+)
+_POLICY_NOUN_RE = re.compile(
+    r"办法|规定|细则|条例|方案|意见|制度|章程|规则|指南|"
+    r"实施细则|实施方案|政策"
+)
+_VERSION_CHECK_KEYWORDS_STRICT = tuple(
+    keyword for keyword in VERSION_CHECK_KEYWORDS if keyword not in {"失效", "作废"}
+)
+
+
 def _extract_intent(text: str, time_ref: str | None) -> Intent:
     if any(
         keyword in text for keyword in VERSION_COMPARE_KEYWORDS
     ) and VERSION_COMPARE_CONTEXT_RE.search(text):
         return "version_compare"
-    if any(keyword in text for keyword in VERSION_CHECK_KEYWORDS):
+    if any(keyword in text for keyword in _VERSION_CHECK_KEYWORDS_STRICT):
+        return "version_check"
+    if any(keyword in text for keyword in ("失效", "作废")) and (
+        _VERSION_STATUS_CONTEXT_RE.search(text)
+    ):
         return "version_check"
     if time_ref and (
         YEAR_VERSION_RE.search(text)
         or "版本" in text
         or VERSION_MARK_RE.search(text)
     ):
+        return "version_check"
+    if (
+        time_ref
+        and YEAR_RE.search(text)
+        and _POLICY_NOUN_RE.search(text)
+    ):
+        # “2020年勤工助学管理办法第八条…”默认是按年份查询历史版本，保留 time_ref。
         return "version_check"
     if any(keyword in text for keyword in NOTICE_KEYWORDS):
         return "notice_query"

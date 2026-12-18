@@ -17,7 +17,14 @@ const props = withDefaults(
 
 const open = ref(false)
 const fallbackActive = computed(
-  () => Boolean(props.fallbackReason) || props.steps.some((step) => step.title.includes('回退')),
+  () =>
+    Boolean(props.fallbackReason) ||
+    props.steps.some(
+      (step) =>
+        step.phase === 'fallback' ||
+        step.stage === 'fallback_to_g2' ||
+        step.title === '回退基础检索',
+    ),
 )
 const fallbackNote = computed(() =>
   fallbackActive.value ? '部分检索步骤未完成，已切换基础检索继续回答。' : '',
