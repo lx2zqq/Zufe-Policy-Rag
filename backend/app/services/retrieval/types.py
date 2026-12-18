@@ -124,7 +124,7 @@ class Evidence:
     notice_chunk_id: int | None = None
     source_portal: str | None = None
 
-    def to_citation(self, excerpt_length: int = 240) -> dict[str, Any]:
+    def to_citation(self, excerpt_length: int = 800) -> dict[str, Any]:
         excerpt = self.content.strip().replace("\n", " ")
         if len(excerpt) > excerpt_length:
             excerpt = excerpt[:excerpt_length] + "…"

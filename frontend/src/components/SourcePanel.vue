@@ -92,7 +92,7 @@ function scrollCardIntoView(card: HTMLElement): void {
 }
 
 function isLongExcerpt(citation: Citation): boolean {
-  return citation.excerpt.length > 240
+  return citation.excerpt.length > 140
 }
 
 function isExcerptExpanded(index: number): boolean {
@@ -110,7 +110,7 @@ function toggleExcerpt(index: number): void {
 watch(
   () => props.citations,
   () => {
-    // 切换到另一轮回答时，清空上一轮卡片的“展开全文”状态。
+    // 切换到另一轮回答时，清空上一轮卡片的“展开更多”状态。
     expandedIndices.value = []
   },
 )
@@ -225,7 +225,7 @@ onBeforeUnmount(() => {
           @click.stop="toggleExcerpt(citation.index)"
           @keydown.stop
         >
-          {{ isExcerptExpanded(citation.index) ? '收起' : '展开全文' }}
+          {{ isExcerptExpanded(citation.index) ? '收起' : '展开更多' }}
         </button>
 
         <a
