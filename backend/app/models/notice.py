@@ -51,6 +51,8 @@ class NoticeSnapshot(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 仅由标题、正文与附件链接派生的确定性哈希，用于来源漂移检测。
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     attachment_links: Mapped[list[Any]] = mapped_column(
         JSON_TYPE,
         nullable=False,

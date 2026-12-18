@@ -99,6 +99,8 @@ let locatingDocId: number | null = null
 let listRequestSeq = 0
 let detailRequestSeq = 0
 let compareRequestSeq = 0
+let oldSearchSeq = 0
+let newSearchSeq = 0
 let hasAutoOpened = false
 // 记录已消费的 old/new 查询组合，避免重复执行同一对比请求。
 let appliedCompareQuery = ''
@@ -180,13 +182,20 @@ onBeforeUnmount(() => {
 
 onActivated(() => {
   // 缓存页重新激活时补处理带 doc / old+new 进入的场景，并同步管理端改动。
+  let locatingRouteDoc = false
   if (route.name === 'versions') {
+    const docId = routeDocId()
+    locatingRouteDoc =
+      docId !== null && !result.value.items.some((item) => item.id === docId)
     void openRouteDocument()
     void openRouteComparison()
   }
   if (seenPoliciesVersion.value !== freshness.policiesVersion) {
     seenPoliciesVersion.value = freshness.policiesVersion
-    void refreshPolicyData()
+    // 同帧 locate 加载进行中时跳过静默刷新，避免递增 listRequestSeq 冲掉定位结果。
+    if (!locatingRouteDoc) {
+      void refreshPolicyData()
+    }
   }
 })
 
@@ -223,34 +232,52 @@ async function loadPolicyMeta(): Promise<void> {
 }
 
 async function searchOldPolicies(keyword: string): Promise<void> {
+  const seq = ++oldSearchSeq
   oldOptionsLoading.value = true
   try {
     const response = await listPolicies({
       keyword: keyword.trim() || undefined,
       page_size: 50,
     })
+    if (seq !== oldSearchSeq) {
+      return
+    }
     compareOldOptions.value = response.items
     rememberPolicies(response.items)
   } catch {
+    if (seq !== oldSearchSeq) {
+      return
+    }
     compareOldOptions.value = []
   } finally {
-    oldOptionsLoading.value = false
+    if (seq === oldSearchSeq) {
+      oldOptionsLoading.value = false
+    }
   }
 }
 
 async function searchNewPolicies(keyword: string): Promise<void> {
+  const seq = ++newSearchSeq
   newOptionsLoading.value = true
   try {
     const response = await listPolicies({
       keyword: keyword.trim() || undefined,
       page_size: 50,
     })
+    if (seq !== newSearchSeq) {
+      return
+    }
     compareNewOptions.value = response.items
     rememberPolicies(response.items)
   } catch {
+    if (seq !== newSearchSeq) {
+      return
+    }
     compareNewOptions.value = []
   } finally {
-    newOptionsLoading.value = false
+    if (seq === newSearchSeq) {
+      newOptionsLoading.value = false
+    }
   }
 }
 

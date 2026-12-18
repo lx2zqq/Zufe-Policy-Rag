@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { ElMessage } from 'element-plus'
 import { computed, nextTick, onActivated, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { listAssistanceScenarios } from '@/api/assistance'
 import type { ScenarioCatalogItem } from '@/api/assistance'
 import { listProcesses } from '@/api/processes'
+import { createTask } from '@/api/tasks'
 import type { ProcessChecklistItem } from '@/api/processes'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
@@ -29,6 +31,7 @@ const processes = ref<ProcessChecklistItem[]>([])
 const scenarios = ref<ScenarioCatalogItem[]>([])
 const drawerVisible = ref(false)
 const activeRuleKey = ref<string | null>(null)
+const importingTask = ref(false)
 const loading = ref(true)
 const loadError = ref('')
 const activeCategory = ref('全部')
@@ -275,6 +278,30 @@ function handleAssistanceNavigateSource(): void {
   })
 }
 
+async function importProcessToTask(): Promise<void> {
+  const process = activeProcess.value
+  if (!process || importingTask.value) {
+    return
+  }
+  if (!auth.isAuthenticated) {
+    void router.push({
+      name: 'login',
+      query: { redirect: route.fullPath },
+    })
+    return
+  }
+  importingTask.value = true
+  try {
+    await createTask({ source_process_id: process.id })
+    freshness.bumpTasks()
+    ElMessage.success(`「${process.process_name}」已导入我的事项`)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '导入个人办理事项失败'))
+  } finally {
+    importingTask.value = false
+  }
+}
+
 const missingDocSourceIds = computed(() => {
   const process = activeProcess.value
   if (!process) {
@@ -381,6 +408,14 @@ const missingNoticeSourceIds = computed(() => {
               @click="openAssistanceCheck"
             >
               按我的情况核对
+            </button>
+            <button
+              type="button"
+              class="ask-button"
+              :disabled="importingTask"
+              @click="importProcessToTask"
+            >
+              {{ importingTask ? '导入中…' : '导入我的事项' }}
             </button>
             <button type="button" class="ask-button" @click="askAboutProcess">
               在问答中咨询
@@ -757,6 +792,11 @@ const missingNoticeSourceIds = computed(() => {
   color: #fff;
   background: var(--indigo);
   border-color: var(--indigo);
+}
+
+.ask-button:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .check-button {

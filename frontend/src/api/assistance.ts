@@ -131,6 +131,7 @@ export interface AssistancePreviewResponse {
   title: string
   scenario: RuleScenario
   overall_status: OverallStatus
+  is_draft: boolean
   result_summary: string
   items: EvaluatedConditionItem[]
   missing_fields: string[]
@@ -151,6 +152,7 @@ export interface EvaluationSummaryItem {
   scenario: RuleScenario
   qa_record_id: number | null
   overall_status: OverallStatus
+  is_draft: boolean
   result_summary: string
   source_changed: boolean
   source_change_reasons: string[]
@@ -169,6 +171,7 @@ export interface EvaluationDetailResponse {
   qa_record_id: number | null
   input_json: Record<string, unknown>
   overall_status: OverallStatus
+  is_draft: boolean
   result_summary: string
   items: EvaluatedConditionItem[]
   missing_fields: string[]

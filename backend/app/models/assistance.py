@@ -115,7 +115,12 @@ class PolicyEvaluation(Base, CreatedAtMixin):
             "overall_status IN ('satisfied', 'unsatisfied', 'incomplete', 'needs_review')",
             name="overall_status",
         ),
+        CheckConstraint(
+            "is_draft OR overall_status <> 'incomplete'",
+            name="draft_status_consistency",
+        ),
         Index("ix_policy_evaluations_user_created", "user_id", "created_at"),
+        Index("ix_policy_evaluations_user_draft", "user_id", "is_draft"),
         Index("ix_policy_evaluations_rule_id", "rule_id"),
     )
 
@@ -136,6 +141,9 @@ class PolicyEvaluation(Base, CreatedAtMixin):
         server_default=text("'{}'"),
     )
     overall_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_draft: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     result_summary: Mapped[str] = mapped_column(
         Text, nullable=False, default="", server_default=""
     )

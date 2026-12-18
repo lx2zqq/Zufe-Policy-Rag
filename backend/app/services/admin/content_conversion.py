@@ -21,6 +21,7 @@ from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
 from app.services.ingestion.chunker import chunk_document
 from app.services.ingestion.metadata_extractor import extract_metadata, normalize_doc_number
 from app.services.ingestion.notice_chunker import replace_notice_chunks
+from app.services.ingestion.notice_hash import compute_notice_content_hash
 from app.services.ingestion.parser import (
     parse_file,
     reflow_plain_text,
@@ -208,6 +209,7 @@ async def convert_policy_to_notice(
     raw_text = await _policy_source_text(session, policy)
     content = reflow_plain_text(raw_text) if raw_text else None
     attachment_url = _text(policy.attachment_url)
+    attachment_links = [attachment_url] if attachment_url else []
 
     notice = NoticeSnapshot(
         title=policy.title,
@@ -216,7 +218,12 @@ async def convert_policy_to_notice(
         source_url=resolved_url,
         publish_date=policy.issue_date,
         content=content,
-        attachment_links=[attachment_url] if attachment_url else [],
+        content_hash=compute_notice_content_hash(
+            policy.title,
+            content,
+            attachment_links,
+        ),
+        attachment_links=attachment_links,
         is_expired=False,
         is_pinned=is_pinned,
         embedding=None,

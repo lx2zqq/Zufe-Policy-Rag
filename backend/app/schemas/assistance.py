@@ -61,6 +61,7 @@ class AssistancePreviewResponse(BaseModel):
     title: str
     scenario: str
     overall_status: Literal["satisfied", "unsatisfied", "incomplete", "needs_review"]
+    is_draft: bool = False
     result_summary: str
     items: list[EvaluatedConditionItem] = Field(default_factory=list)
     missing_fields: list[str] = Field(default_factory=list)
@@ -89,6 +90,7 @@ class EvaluationSummaryItem(BaseModel):
     scenario: str
     qa_record_id: int | None = None
     overall_status: Literal["satisfied", "unsatisfied", "incomplete", "needs_review"]
+    is_draft: bool = False
     result_summary: str
     source_changed: bool = False
     source_change_reasons: list[str] = Field(default_factory=list)
@@ -107,6 +109,7 @@ class EvaluationDetailResponse(BaseModel):
     qa_record_id: int | None = None
     input_json: dict[str, Any] = Field(default_factory=dict)
     overall_status: Literal["satisfied", "unsatisfied", "incomplete", "needs_review"]
+    is_draft: bool = False
     result_summary: str
     items: list[EvaluatedConditionItem] = Field(default_factory=list)
     missing_fields: list[str] = Field(default_factory=list)

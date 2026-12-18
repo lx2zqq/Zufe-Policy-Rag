@@ -60,7 +60,7 @@ const tasksError = ref('')
 const activeTaskId = ref<number | null>(null)
 const updatingTaskStatus = ref(false)
 const updatingTaskDue = ref(false)
-const togglingItemId = ref<number | null>(null)
+const togglingItemIds = ref<Set<number>>(new Set())
 
 const taskListRef = ref<HTMLElement | null>(null)
 const taskDetailRef = ref<HTMLElement | null>(null)
@@ -91,12 +91,32 @@ const recheckQaRecordId = ref<number | null>(null)
 const recheckInitialInputs = ref<Record<string, unknown> | null>(null)
 
 let evalDetailSeq = 0
+interface DueSaveJob {
+  taskId: number
+  dateValue: string
+  input?: HTMLInputElement
+}
 
-const isEvalIncomplete = computed(
-  () =>
-    Boolean(evalDetail.value) &&
-    (evalDetail.value!.overall_status === 'incomplete' ||
-      evalDetail.value!.missing_fields.length > 0),
+const taskRequestSeqs = new Map<number, number>()
+let dueSaveRunning = false
+const dueSaveQueue: DueSaveJob[] = []
+
+const isEvalIncomplete = computed(() => Boolean(evalDetail.value?.is_draft))
+
+const linkedTaskForEval = computed(() => {
+  const evaluationId = evalDetail.value?.id
+  if (!evaluationId) {
+    return null
+  }
+  return tasks.value.find((task) => task.source_evaluation_id === evaluationId) ?? null
+})
+
+const isEvalSourceBlocked = computed(
+  () => Boolean(evalDetail.value?.source_changed) && !linkedTaskForEval.value,
+)
+
+const evalTaskActionDisabled = computed(
+  () => isEvalIncomplete.value || isEvalSourceBlocked.value,
 )
 
 const tabOptions = computed(() => [
@@ -335,15 +355,29 @@ function changeSection(value: string): void {
   activeSection.value = value as ActiveSection
 }
 
+function nextTaskRequestSeq(taskId: number): number {
+  const next = (taskRequestSeqs.get(taskId) ?? 0) + 1
+  taskRequestSeqs.set(taskId, next)
+  return next
+}
+
+function isLatestTaskResponse(taskId: number, seq: number): boolean {
+  return taskRequestSeqs.get(taskId) === seq
+}
+
 async function handleStatusChange(nextStatus: TaskStatus): Promise<void> {
   const task = activeTask.value
   if (!task || updatingTaskStatus.value) {
     return
   }
+  const taskId = task.id
+  const seq = nextTaskRequestSeq(taskId)
   updatingTaskStatus.value = true
   try {
-    const updated = await updateTask(task.id, { status: nextStatus })
-    replaceTaskInList(updated)
+    const updated = await updateTask(taskId, { status: nextStatus })
+    if (isLatestTaskResponse(taskId, seq)) {
+      replaceTaskInList(updated)
+    }
     ElMessage.success('事项状态已更新')
   } catch (error) {
     ElMessage.error(errorMessage(error, '更新事项状态失败'))
@@ -354,18 +388,26 @@ async function handleStatusChange(nextStatus: TaskStatus): Promise<void> {
 
 async function handleToggleItem(item: PersonalTaskItem): Promise<void> {
   const task = activeTask.value
-  if (!task || togglingItemId.value === item.id) {
+  if (!task || togglingItemIds.value.has(item.id)) {
     return
   }
+  const taskId = task.id
   const nextStatus = item.status === 'done' ? 'pending' : 'done'
-  togglingItemId.value = item.id
+  const seq = nextTaskRequestSeq(taskId)
+  togglingItemIds.value = new Set(togglingItemIds.value).add(item.id)
   try {
-    const updated = await updateTaskItem(task.id, item.id, nextStatus)
-    replaceTaskInList(updated)
+    const updated = await updateTaskItem(taskId, item.id, nextStatus)
+    if (isLatestTaskResponse(taskId, seq)) {
+      replaceTaskInList(updated)
+    }
   } catch (error) {
-    ElMessage.error(errorMessage(error, '保存清单进度失败'))
+    if (isLatestTaskResponse(taskId, seq)) {
+      ElMessage.error(errorMessage(error, '保存清单进度失败'))
+    }
   } finally {
-    togglingItemId.value = null
+    const next = new Set(togglingItemIds.value)
+    next.delete(item.id)
+    togglingItemIds.value = next
   }
 }
 
@@ -522,24 +564,49 @@ async function handleDueAtChange(event: Event): Promise<void> {
   await saveTaskDueAt(input.value, input)
 }
 
+function enqueueDueSave(job: DueSaveJob): void {
+  const pendingIndex = dueSaveQueue.findIndex((item) => item.taskId === job.taskId)
+  if (pendingIndex >= 0) {
+    dueSaveQueue[pendingIndex] = job
+  } else {
+    dueSaveQueue.push(job)
+  }
+}
+
 async function saveTaskDueAt(dateValue: string, input?: HTMLInputElement): Promise<void> {
   const task = activeTask.value
-  if (!task || updatingTaskDue.value) {
+  if (!task) {
     return
   }
-  const nextDueAt = toDueAtIso(dateValue)
+  const job: DueSaveJob = { taskId: task.id, dateValue, input }
+  if (dueSaveRunning) {
+    // 保存进行中再次修改时排队保留最新值，避免静默丢弃。
+    enqueueDueSave(job)
+    return
+  }
+  dueSaveRunning = true
   updatingTaskDue.value = true
+  let current: DueSaveJob | undefined = job
   try {
-    const updated = await updateTask(task.id, { due_at: nextDueAt })
-    replaceTaskInList(updated)
-    ElMessage.success(nextDueAt ? '截止时间已更新' : '已清除截止时间')
-  } catch (error) {
-    // 原生 input 的 DOM value 不会随绑定值重渲染，需手动复位为已保存的截止日期
-    if (input) {
-      input.value = toDateInputValue(task.due_at)
+    while (current) {
+      const activeJob = current
+      const nextDueAt = toDueAtIso(activeJob.dateValue)
+      try {
+        const updated = await updateTask(activeJob.taskId, { due_at: nextDueAt })
+        replaceTaskInList(updated)
+        ElMessage.success(nextDueAt ? '截止时间已更新' : '已清除截止时间')
+      } catch (error) {
+        const savedTask = tasks.value.find((item) => item.id === activeJob.taskId)
+        // 原生 input 的 DOM value 不会随绑定值重渲染，需手动复位为已保存的截止日期
+        if (activeJob.input) {
+          activeJob.input.value = toDateInputValue(savedTask?.due_at)
+        }
+        ElMessage.error(errorMessage(error, '更新截止时间失败'))
+      }
+      current = dueSaveQueue.shift()
     }
-    ElMessage.error(errorMessage(error, '更新截止时间失败'))
   } finally {
+    dueSaveRunning = false
     updatingTaskDue.value = false
   }
 }
@@ -721,7 +788,6 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                   type="date"
                   class="due-input"
                   :value="toDateInputValue(activeTask.due_at)"
-                  :disabled="updatingTaskDue"
                   aria-label="截止时间"
                   @change="handleDueAtChange"
                 />
@@ -734,7 +800,6 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                 v-if="activeTask.due_at"
                 type="button"
                 class="due-clear-btn"
-                :disabled="updatingTaskDue"
                 @click="saveTaskDueAt('')"
               >
                 清除
@@ -773,7 +838,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                   <input
                     type="checkbox"
                     :checked="item.status === 'done'"
-                    :disabled="togglingItemId === item.id"
+                    :disabled="togglingItemIds.has(item.id)"
                     @change="handleToggleItem(item)"
                   />
                   <span class="check-type">{{ TASK_ITEM_TYPE_LABELS[item.item_type] }}</span>
@@ -883,16 +948,20 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                   {{ isEvalIncomplete ? '继续补填' : '重新核对' }}
                 </el-button>
                 <el-tooltip
-                  content="请先补全必填条件后再生成办理清单"
+                  :content="
+                    isEvalIncomplete
+                      ? '请先补全必填条件后再生成办理清单'
+                      : '依据已变更，请重新核对后再生成办理清单'
+                  "
                   placement="top"
-                  :disabled="!isEvalIncomplete"
+                  :disabled="!evalTaskActionDisabled"
                 >
                   <span class="action-btn-wrap">
                     <el-button
                       size="small"
-                      :type="isEvalIncomplete ? 'default' : 'primary'"
+                      :type="evalTaskActionDisabled ? 'default' : 'primary'"
                       :loading="creatingTaskFromEval"
-                      :disabled="isEvalIncomplete"
+                      :disabled="evalTaskActionDisabled"
                       @click="handleCreateTaskFromEval"
                     >
                       生成/查看办理清单

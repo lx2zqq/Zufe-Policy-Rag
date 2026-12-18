@@ -226,6 +226,7 @@ class RecommendedActionItem(BaseModel):
 
 class EngineEvaluationOutput(BaseModel):
     overall_status: Literal["satisfied", "unsatisfied", "incomplete", "needs_review"]
+    is_draft: bool = False
     result_summary: str
     items: list[EvaluatedConditionItem] = Field(default_factory=list)
     missing_fields: list[str] = Field(default_factory=list)

@@ -317,8 +317,8 @@ async function submitUpload(): Promise<void> {
         ? `，已自动向量化 ${embeddedChunks} 条条款`
         : '，未自动向量化，请点击“重建索引”'
     ElMessage.success(`${action}${vectorNote}`)
-    // 上传成功后清空文件选择，避免重复提交同一文件；列表回到第 1 页展示新文档。
-    clearSelectedFile()
+    // 上传成功后清空表单与文件选择，但保留 uploadResult 以继续展示解析预览卡片。
+    clearUploadFormFields()
     listResult.value.page = 1
     emit('changed')
     await loadPolicies()
@@ -330,7 +330,7 @@ async function submitUpload(): Promise<void> {
   }
 }
 
-function resetUploadForm(): void {
+function clearUploadFormFields(): void {
   uploadForm.title = ''
   uploadForm.doc_number = ''
   uploadForm.category = ''
@@ -343,8 +343,12 @@ function resetUploadForm(): void {
   uploadForm.applicable_student_types = []
   uploadStudentTypesPrevious = []
   uploadError.value = ''
-  uploadResult.value = null
   clearSelectedFile()
+}
+
+function resetUploadForm(): void {
+  clearUploadFormFields()
+  uploadResult.value = null
 }
 
 async function removePolicy(policy: PolicyListItem): Promise<void> {

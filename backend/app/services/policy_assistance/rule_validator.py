@@ -20,6 +20,9 @@ from app.services.policy_assistance.schemas import (
 )
 
 CREDIT_FLOOR_REQUIRED_PARAMS = ("C", "T", "P", "L", "K")
+# 限制数值字段量级与有效数字位数，避免极端输入进入 Decimal 运算导致异常。
+MAX_DECIMAL_ADJUSTED = 12
+MAX_DECIMAL_DIGITS = 20
 
 
 def _raise_rule_error(message: str, detail: Any = None) -> None:
@@ -280,6 +283,16 @@ def _to_decimal(value: Any, *, field_label: str, field_key: str) -> Decimal:
             f"字段「{field_label}」数值无效",
             detail=[{"field": field_key, "message": "不能为无穷大或 NaN"}],
         )
+    if dec != 0 and (
+        abs(dec.adjusted()) > MAX_DECIMAL_ADJUSTED
+        or len(dec.as_tuple().digits) > MAX_DECIMAL_DIGITS
+    ):
+        raise AppError(
+            422,
+            "INVALID_INPUT",
+            f"字段「{field_label}」数值超出允许范围",
+            detail=[{"field": field_key, "message": "数值量级或位数超出允许范围"}],
+        )
     return dec
 
 
@@ -353,7 +366,8 @@ def validate_user_input(
                     f"字段「{field.label}」必须为整数",
                     detail=[{"field": field.key, "message": "必须为整数"}],
                 )
-            _check_numeric_bounds(field, Decimal(raw_val))
+            dec = _to_decimal(raw_val, field_label=field.label, field_key=field.key)
+            _check_numeric_bounds(field, dec)
             normalized[field.key] = raw_val
         elif field.type == "number":
             dec = _to_decimal(raw_val, field_label=field.label, field_key=field.key)

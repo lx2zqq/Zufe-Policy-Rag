@@ -207,6 +207,7 @@ async def preview_rule_evaluation(
         "title": rule.title,
         "scenario": rule.scenario,
         "overall_status": output.overall_status,
+        "is_draft": output.is_draft,
         "result_summary": output.result_summary,
         "items": [item.model_dump() for item in output.items],
         "missing_fields": output.missing_fields,
@@ -245,6 +246,7 @@ async def _find_latest_user_evaluation(
     user_id: int,
     rule_key: str,
     overall_status: str | None = None,
+    is_draft: bool | None = None,
 ) -> PolicyEvaluation | None:
     stmt = (
         select(PolicyEvaluation)
@@ -256,11 +258,43 @@ async def _find_latest_user_evaluation(
     )
     if overall_status is not None:
         stmt = stmt.where(PolicyEvaluation.overall_status == overall_status)
+    if is_draft is not None:
+        stmt = stmt.where(PolicyEvaluation.is_draft.is_(is_draft))
     stmt = stmt.order_by(
         PolicyEvaluation.created_at.desc(),
         PolicyEvaluation.id.desc(),
     ).limit(1)
     return await db.scalar(stmt)
+
+
+async def _delete_user_rule_drafts(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    rule_key: str,
+) -> int:
+    draft_ids = list(
+        await db.scalars(
+            select(PolicyEvaluation.id)
+            .join(PolicyRule, PolicyEvaluation.rule_id == PolicyRule.id)
+            .where(
+                PolicyEvaluation.user_id == user_id,
+                PolicyRule.rule_key == rule_key,
+                PolicyEvaluation.is_draft.is_(True),
+            )
+        )
+    )
+    if not draft_ids:
+        return 0
+    await db.execute(
+        delete(PolicyEvaluationItem).where(
+            PolicyEvaluationItem.evaluation_id.in_(draft_ids)
+        )
+    )
+    await db.execute(
+        delete(PolicyEvaluation).where(PolicyEvaluation.id.in_(draft_ids))
+    )
+    return len(draft_ids)
 
 
 def _build_evaluation_items(
@@ -317,18 +351,21 @@ async def create_evaluation(
         "disclaimer": DISCLAIMER_TEXT,
     }
 
-    if output.overall_status == "incomplete":
-        # 暂存草稿覆盖同用户同规则的最近一条未完成记录，避免反复点击产生重复草稿
+    if output.is_draft:
+        # 暂存草稿覆盖同用户同规则的最近一条草稿，避免反复点击产生重复草稿
         draft = await _find_latest_user_evaluation(
             db,
             user_id=user.id,
             rule_key=rule.rule_key,
-            overall_status="incomplete",
+            is_draft=True,
         )
         if draft is not None:
             draft.rule_id = rule.id
-            draft.qa_record_id = qa_record_id
+            if qa_record_id is not None:
+                draft.qa_record_id = qa_record_id
             draft.input_json = output.normalized_input
+            draft.overall_status = output.overall_status
+            draft.is_draft = True
             draft.result_summary = output.result_summary
             draft.rule_snapshot_json = snapshot_payload
             draft.created_at = datetime.now(UTC)
@@ -343,11 +380,12 @@ async def create_evaluation(
             await db.refresh(draft)
             return await serialize_evaluation_detail(db, draft, items=db_items)
     else:
-        # 相同输入重复保存已完成报告时直接复用最近一条记录（幂等防重）
+        # 相同输入重复保存正式报告时直接复用最近一条非草稿记录（幂等防重）
         latest = await _find_latest_user_evaluation(
             db,
             user_id=user.id,
             rule_key=rule.rule_key,
+            is_draft=False,
         )
         if (
             latest is not None
@@ -355,7 +393,21 @@ async def create_evaluation(
             and dict(latest.input_json or {}) == output.normalized_input
             and latest.overall_status == output.overall_status
         ):
+            deleted_drafts = await _delete_user_rule_drafts(
+                db,
+                user_id=user.id,
+                rule_key=rule.rule_key,
+            )
+            if deleted_drafts:
+                await db.commit()
+                await db.refresh(latest)
             return await serialize_evaluation_detail(db, latest)
+        # 补全为正式报告后清理该规则遗留的所有旧草稿
+        await _delete_user_rule_drafts(
+            db,
+            user_id=user.id,
+            rule_key=rule.rule_key,
+        )
 
     evaluation = PolicyEvaluation(
         user_id=user.id,
@@ -363,6 +415,7 @@ async def create_evaluation(
         qa_record_id=qa_record_id,
         input_json=output.normalized_input,
         overall_status=output.overall_status,
+        is_draft=output.is_draft,
         result_summary=output.result_summary,
         rule_snapshot_json=snapshot_payload,
         # 与草稿覆盖时的时间戳精度保持一致，避免 SQLite 秒级默认值导致“最新记录”排序错乱
@@ -405,6 +458,7 @@ async def list_user_evaluations(
                 "scenario": snapshot.get("scenario") or "",
                 "qa_record_id": evaluation.qa_record_id,
                 "overall_status": evaluation.overall_status,
+                "is_draft": evaluation.is_draft,
                 "result_summary": evaluation.result_summary,
                 "source_changed": source_changed,
                 "source_change_reasons": reasons,
@@ -462,6 +516,7 @@ async def serialize_evaluation_detail(
         "qa_record_id": evaluation.qa_record_id,
         "input_json": dict(evaluation.input_json or {}),
         "overall_status": evaluation.overall_status,
+        "is_draft": evaluation.is_draft,
         "result_summary": evaluation.result_summary,
         "items": [
             EvaluatedConditionItem(

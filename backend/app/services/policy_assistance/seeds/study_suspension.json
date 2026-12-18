@@ -164,7 +164,7 @@
         "key": "hospital_proof",
         "label": "是否已备妥学校指定医院证明（因病休学适用）",
         "type": "boolean",
-        "required": false,
+        "required": true,
         "visible_when": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
           {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
@@ -176,7 +176,7 @@
         "key": "campus_opinion",
         "label": "是否已取得校医院意见（因病休学适用）",
         "type": "boolean",
-        "required": false,
+        "required": true,
         "visible_when": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
           {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
@@ -188,7 +188,7 @@
         "key": "medical_hospital_proof",
         "label": "是否已备妥学校指定医院证明（病事假/特殊原因因病）",
         "type": "boolean",
-        "required": false,
+        "required": true,
         "visible_when": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
           {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
@@ -201,7 +201,7 @@
         "key": "medical_campus_opinion",
         "label": "是否已取得校医院意见（病事假/特殊原因因病）",
         "type": "boolean",
-        "required": false,
+        "required": true,
         "visible_when": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
           {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
@@ -1851,6 +1851,25 @@
       {
         "branch_key": "ss_ug_satisfied_leave_medical_mats",
         "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]},
+          {"field": "ug_medical", "op": "eq", "value": true}
+        ],
+        "items": [
+          {
+            "item_key": "ss_ug_mat_hospital_and_campus",
+            "item_type": "material",
+            "label": "学校指定医院证明和校医院意见",
+            "required": true,
+            "source_keys": ["K7289"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_ug_needs_review_leave_medical_mats",
+        "when_overall": ["needs_review"],
         "when_inputs": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
           {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]},

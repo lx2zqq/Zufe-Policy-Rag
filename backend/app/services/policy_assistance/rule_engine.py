@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, Overflow
 from typing import Any
 
 from app.core.errors import AppError
@@ -76,13 +76,20 @@ def _evaluate_credit_floor(
     l_val = Decimal(str(raw_values["L"]))
     k_val = Decimal(str(raw_values["K"]))
 
-    remaining_years = l_val - k_val + Decimal("1")
-    if remaining_years <= 0 or t_val <= 0 or p_val < 0 or c_val < 0 or p_val > t_val:
-        raise AppError(422, "INVALID_CREDIT_INPUT", "学分公式参数不合法")
+    try:
+        if not all(
+            value.is_finite() for value in (c_val, t_val, p_val, l_val, k_val)
+        ):
+            raise InvalidOperation
+        remaining_years = l_val - k_val + Decimal("1")
+        if remaining_years <= 0 or t_val <= 0 or p_val < 0 or c_val < 0 or p_val > t_val:
+            raise AppError(422, "INVALID_CREDIT_INPUT", "学分公式参数不合法")
 
-    lhs = c_val * remaining_years
-    rhs = t_val - p_val
-    required_n = (rhs / remaining_years).quantize(Decimal("0.01"))
+        lhs = c_val * remaining_years
+        rhs = t_val - p_val
+        required_n = (rhs / remaining_years).quantize(Decimal("0.01"))
+    except (InvalidOperation, Overflow, ValueError, TypeError) as exc:
+        raise AppError(422, "INVALID_CREDIT_INPUT", "学分公式参数不合法") from exc
     satisfied = lhs >= rhs
     status = "satisfied" if satisfied else "unsatisfied"
 
@@ -225,18 +232,31 @@ def _eval_node(
         return status
 
     if node.op == "any":
-        child_statuses = [
-            _eval_node(
+        branch_results: list[tuple[str, list[str], list[ConflictDetail]]] = []
+        for child in node.children:
+            branch_missing: list[str] = []
+            branch_conflicts: list[ConflictDetail] = []
+            child_status = _eval_node(
                 child,
                 input_data,
                 sources_by_key,
                 collected_items,
-                missing_fields,
-                conflicts,
+                branch_missing,
+                branch_conflicts,
             )
-            for child in node.children
-        ]
+            branch_results.append((child_status, branch_missing, branch_conflicts))
+        child_statuses = [item[0] for item in branch_results]
         status = _combine_any(child_statuses)
+        selected = (
+            [item for item in branch_results if item[0] == "satisfied"]
+            if "satisfied" in child_statuses
+            else branch_results
+        )
+        for _, branch_missing, branch_conflicts in selected:
+            for field_key in branch_missing:
+                if field_key not in missing_fields:
+                    missing_fields.append(field_key)
+            conflicts.extend(branch_conflicts)
         if node.record_item and node.condition_key and node.label:
             collected_items.append(
                 EvaluatedConditionItem(
@@ -388,6 +408,7 @@ def evaluate_rule(
     overall_status = (
         "incomplete" if root_status in {"missing", "not_applicable"} else root_status
     )
+    is_draft = overall_status == "incomplete" or bool(missing_fields)
 
     collected_items.sort(key=lambda item: (item.sort_order, item.condition_key))
     item_status_map = {item.condition_key: item.status for item in collected_items}
@@ -447,6 +468,7 @@ def evaluate_rule(
 
     return EngineEvaluationOutput(
         overall_status=overall_status,
+        is_draft=is_draft,
         result_summary=summary,
         items=collected_items,
         missing_fields=missing_fields,

@@ -99,6 +99,7 @@ from app.services.embedding.service import (
 from app.services.ingestion import notice_blocklist
 from app.services.ingestion.image_notices import parse_image_notices
 from app.services.ingestion.notice_chunker import replace_notice_chunks
+from app.services.ingestion.notice_hash import compute_notice_content_hash
 from app.services.ingestion.notice_sync import (
     NoticeSyncError,
     NoticeSyncInProgressError,
@@ -381,6 +382,17 @@ async def delete_policy(
             )
         )
     )
+    checklists = list(await db.scalars(select(ProcessChecklist)))
+    for checklist in checklists:
+        current_ids = list(checklist.source_doc_ids or [])
+        filtered_ids = [
+            value
+            for value in current_ids
+            if _as_int(value) != doc_id
+        ]
+        if len(filtered_ids) != len(current_ids):
+            # 重新赋值以触发 JSON 列变更追踪，避免留下悬空引用。
+            checklist.source_doc_ids = filtered_ids
     await db.delete(document)
     await db.commit()
     await bm25_index.rebuild_from_db(db)
@@ -1037,6 +1049,15 @@ async def patch_notice(
             if value != getattr(notice, field_name):
                 chunks_need_rebuild = True
         setattr(notice, field_name, value)
+    if any(
+        field_name in payload.model_fields_set
+        for field_name in ("title", "content", "attachment_links")
+    ):
+        notice.content_hash = compute_notice_content_hash(
+            notice.title,
+            notice.content,
+            notice.attachment_links,
+        )
     if chunks_need_rebuild:
         # 标题、正文或附件变化后旧切片与向量必然失配，立即重建切片。
         notice.embedding = None

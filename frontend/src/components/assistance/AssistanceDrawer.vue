@@ -66,7 +66,6 @@ const previewedRevision = ref(-1)
 const saving = ref(false)
 const creatingTask = ref(false)
 const savedEvaluation = ref<EvaluationDetailResponse | null>(null)
-const restoringSaved = ref(false)
 
 let schemaSeq = 0
 let previewSeq = 0
@@ -83,16 +82,12 @@ const canSubmitPreview = computed(
     Boolean(previewResult.value) &&
     !previewLoading.value &&
     !previewError.value &&
-    !restoringSaved.value &&
     !ruleNeedsReview.value &&
     previewedRevision.value === currentInputRevision.value,
 )
 
 const isPreviewComplete = computed(
-  () =>
-    Boolean(previewResult.value) &&
-    previewResult.value!.overall_status !== 'incomplete' &&
-    previewResult.value!.missing_fields.length === 0,
+  () => Boolean(previewResult.value) && !previewResult.value!.is_draft,
 )
 
 const canGenerateTask = computed(
@@ -140,7 +135,6 @@ function clearDebounce(): void {
 
 function cancelSavedRestore(): void {
   savedCheckSeq += 1
-  restoringSaved.value = false
 }
 
 function stableSerialize(value: unknown): string {
@@ -161,9 +155,9 @@ async function restoreSavedState(
   schemaToken: number,
   revision: number,
   preview: AssistancePreviewResponse,
+  hasLocalInput: boolean,
 ): Promise<void> {
   const checkToken = ++savedCheckSeq
-  restoringSaved.value = true
   try {
     const summaries = await listEvaluations()
     if (
@@ -173,15 +167,14 @@ async function restoreSavedState(
     ) {
       return
     }
-    // 与后端防重口径保持一致：未完成取最近一条 incomplete 暂存，其余取同规则最近一条记录
-    const latest =
-      preview.overall_status === 'incomplete'
-        ? summaries.find(
-            (item) =>
-              item.rule_key === preview.rule_key &&
-              item.overall_status === 'incomplete',
-          )
-        : summaries.find((item) => item.rule_key === preview.rule_key)
+    // 与后端草稿口径保持一致：按 is_draft 区分暂存草稿与正式报告
+    const latest = preview.is_draft
+      ? summaries.find(
+          (item) => item.rule_key === preview.rule_key && item.is_draft,
+        )
+      : summaries.find(
+          (item) => item.rule_key === preview.rule_key && !item.is_draft,
+        )
     if (!latest) {
       return
     }
@@ -192,21 +185,44 @@ async function restoreSavedState(
       currentInputRevision.value !== revision ||
       previewedRevision.value !== revision ||
       detail.rule_key !== preview.rule_key ||
+      detail.rule_id !== preview.rule_id ||
+      detail.is_draft !== preview.is_draft
+    ) {
+      return
+    }
+    if (!hasLocalInput && preview.is_draft) {
+      // 无本地输入但存在服务端草稿：回填草稿值并重新试算
+      applyValuesToForm(detail.input_json)
+      persistDraft()
+      currentInputRevision.value += 1
+      previewedRevision.value = -1
+      previewResult.value = null
+      await runPreviewNow()
+      const restoredPreview = previewResult.value as AssistancePreviewResponse | null
+      if (
+        checkToken !== savedCheckSeq ||
+        schemaToken !== schemaSeq ||
+        currentInputRevision.value !== revision + 1 ||
+        previewedRevision.value !== currentInputRevision.value ||
+        !restoredPreview ||
+        restoredPreview.is_draft !== detail.is_draft ||
+        stableSerialize(restoredPreview.normalized_input) !==
+          stableSerialize(detail.input_json)
+      ) {
+        return
+      }
+      savedEvaluation.value = detail
+      return
+    }
+    if (
       detail.overall_status !== preview.overall_status ||
-      (preview.overall_status !== 'incomplete' &&
-        detail.rule_id !== preview.rule_id) ||
-      stableSerialize(detail.input_json) !==
-        stableSerialize(preview.normalized_input)
+      stableSerialize(detail.input_json) !== stableSerialize(preview.normalized_input)
     ) {
       return
     }
     savedEvaluation.value = detail
   } catch {
     // 已有记录查询失败不影响继续填写与保存
-  } finally {
-    if (checkToken === savedCheckSeq) {
-      restoringSaved.value = false
-    }
   }
 }
 
@@ -233,16 +249,18 @@ function applyValuesToForm(values: Record<string, unknown>): void {
   clearHiddenFieldValues()
 }
 
-function initFormValues(schema: ScenarioSchemaResponse): void {
+function initFormValues(schema: ScenarioSchemaResponse): boolean {
   resetToDefaults(schema)
   if (props.initialInputs) {
     applyValuesToForm(props.initialInputs)
-    return
+    return true
   }
   const draft = assistanceStore.getDraft(schema.rule_key)
   if (draft) {
     applyValuesToForm(draft)
+    return true
   }
+  return false
 }
 
 function persistDraft(): void {
@@ -277,7 +295,7 @@ async function loadSchema(ruleKey: string): Promise<void> {
       return
     }
     schemaData.value = data
-    initFormValues(data)
+    const hasLocalInput = initFormValues(data)
     currentInputRevision.value += 1
     previewedRevision.value = -1
     previewResult.value = null
@@ -289,7 +307,12 @@ async function loadSchema(ruleKey: string): Promise<void> {
       !previewError.value &&
       previewedRevision.value === currentInputRevision.value
     ) {
-      void restoreSavedState(seq, currentInputRevision.value, previewResult.value)
+      void restoreSavedState(
+        seq,
+        currentInputRevision.value,
+        previewResult.value,
+        hasLocalInput,
+      )
     }
   } catch (error) {
     if (seq !== schemaSeq) {
@@ -471,6 +494,7 @@ async function handleSaveReport(
   if (!schemaData.value || saving.value || !canSubmitPreview.value) {
     return savedEvaluation.value
   }
+  cancelSavedRestore()
   saving.value = true
   try {
     const detail = await saveEvaluation({
@@ -482,9 +506,7 @@ async function handleSaveReport(
     freshness.bumpTasks()
     emit('saved', detail)
     if (!options.silent) {
-      const isIncomplete =
-        detail.overall_status === 'incomplete' || detail.missing_fields.length > 0
-      ElMessage.success(isIncomplete ? '已暂存核对进度' : '已保存核对报告快照')
+      ElMessage.success(detail.is_draft ? '已暂存核对进度' : '已保存核对报告快照')
     }
     return detail
   } catch (error) {

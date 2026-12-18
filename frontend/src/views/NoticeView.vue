@@ -94,6 +94,7 @@ onMounted(() => {
   const keyword = routeKeyword()
   if (keyword) {
     filters.keyword = keyword
+    filters.source = ''
     // 从办事清单跳到往期来源通知时，关闭“本学期”筛选避免显示空页。
     filters.semesterOnly = false
   }
@@ -109,7 +110,8 @@ onBeforeUnmount(() => {
 
 onActivated(() => {
   // 缓存页重新激活时补处理带 keyword 进入的场景，并同步管理端改动。
-  const keywordApplied = route.name === 'notices' ? applyRouteKeyword() : false
+  const keywordApplied =
+    route.name === 'notices' ? applyRouteKeyword(true) : false
   if (seenNoticesVersion.value !== freshness.noticesVersion) {
     seenNoticesVersion.value = freshness.noticesVersion
     // keyword 触发的加载已拿到最新数据，此时只需刷新校历。
@@ -131,12 +133,18 @@ watch(
   },
 )
 
-function applyRouteKeyword(): boolean {
+function applyRouteKeyword(forceReset = false): boolean {
   const keyword = routeKeyword()
-  if (!keyword || keyword === filters.keyword) {
+  if (!keyword) {
+    return false
+  }
+  const keywordChanged = keyword !== filters.keyword
+  const filtersDirty = filters.source !== '' || filters.semesterOnly !== false
+  if (!keywordChanged && (!forceReset || !filtersDirty)) {
     return false
   }
   filters.keyword = keyword
+  filters.source = ''
   // 从办事清单跳到往期来源通知时，关闭“本学期”筛选避免显示空页。
   filters.semesterOnly = false
   applyFilters()

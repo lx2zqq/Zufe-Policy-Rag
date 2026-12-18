@@ -1,6 +1,7 @@
 import { ElMessage } from 'element-plus'
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { ApiRequestError } from '@/api/http'
 import MainLayout from '@/layouts/MainLayout.vue'
 import { useAuthStore } from '@/stores/auth'
 
@@ -87,12 +88,17 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
 
-  // 已有 Token 时静默校验，失效只清理登录态，公开页面继续访问。
+  // 已有 Token 时静默校验，仅鉴权失败清理登录态；网络或服务异常保留登录态。
   if (auth.token && !auth.user) {
     try {
       await auth.fetchCurrentUser()
-    } catch {
-      auth.logout()
+    } catch (error) {
+      if (
+        error instanceof ApiRequestError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        auth.logout()
+      }
     }
   }
 

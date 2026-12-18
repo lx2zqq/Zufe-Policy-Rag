@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.assistance import PolicyRule
 from app.models.notice import NoticeSnapshot
 from app.models.policy import PolicyChunk, PolicyDocument
+from app.services.ingestion.notice_hash import compute_notice_content_hash
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -146,6 +147,23 @@ async def check_sources_payload(
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
+            expected_hash = src.get("content_hash")
+            # 历史规则未记录 content_hash 时兼容放行，待重新绑定种子后补齐。
+            if expected_hash:
+                actual_hash = compute_notice_content_hash(
+                    notice.title,
+                    notice.content,
+                    notice.attachment_links,
+                )
+                if actual_hash != expected_hash:
+                    reason = (
+                        f"关联通知/指南《{notice.title}》正文内容已修订（content_hash 变更）"
+                    )
+                    reasons.append(reason)
+                    details.append(
+                        {"source_key": source_key, "ok": False, "reason": reason}
+                    )
+                    continue
             details.append({"source_key": source_key, "ok": True, "reason": None})
         else:
             reason = f"来源 {source_key} 类型非法：{kind}"

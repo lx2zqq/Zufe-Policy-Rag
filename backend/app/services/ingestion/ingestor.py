@@ -34,6 +34,7 @@ from app.services.ingestion.notice_chunker import (
     ensure_notice_chunks,
     replace_notice_chunks,
 )
+from app.services.ingestion.notice_hash import compute_notice_content_hash
 from app.services.ingestion.parser import parse_file, sha256_text
 from app.services.ingestion.process_defaults import (
     DEFAULT_PROCESS_CHECKLISTS,
@@ -667,6 +668,7 @@ async def _upsert_notice_item(
     if fetched_at is None:
         fetched_at = datetime.now(UTC)
         stats.failures.append(f"通知缺少 fetched_at，已使用入库时间：{title}")
+    content_hash = compute_notice_content_hash(title, content, attachment_links)
     publish_date = parse_date_value(item.get("publish_date"))
     is_expired = bool(item.get("is_expired", False)) or is_notice_expired(
         notice_type,
@@ -684,6 +686,7 @@ async def _upsert_notice_item(
             publish_date=publish_date,
             fetched_at=fetched_at,
             content=content,
+            content_hash=content_hash,
             attachment_links=attachment_links,
             is_expired=is_expired,
             embedding=None,
@@ -699,6 +702,7 @@ async def _upsert_notice_item(
     title_changed = existing.title != title
     content_changed = existing.content != content
     attachment_changed = list(existing.attachment_links or []) != attachment_links
+    content_hash_changed = existing.content_hash != content_hash
     changed = any(
         [
             title_changed,
@@ -707,6 +711,7 @@ async def _upsert_notice_item(
             existing.publish_date != publish_date,
             not _datetime_equal(existing.fetched_at, fetched_at),
             content_changed,
+            content_hash_changed,
             attachment_changed,
             bool(existing.is_expired) != is_expired,
         ]
@@ -721,6 +726,7 @@ async def _upsert_notice_item(
     existing.publish_date = publish_date
     existing.fetched_at = fetched_at
     existing.content = content
+    existing.content_hash = content_hash
     existing.attachment_links = attachment_links
     existing.is_expired = is_expired
     if title_changed or content_changed or attachment_changed:

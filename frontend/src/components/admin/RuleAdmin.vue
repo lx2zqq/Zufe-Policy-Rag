@@ -59,6 +59,7 @@ const sampleInputsText = ref('{}')
 const validating = ref(false)
 const validateError = ref('')
 const validateResult = ref<AdminRuleValidateResponse | null>(null)
+let validateSeq = 0
 
 const scenarioOptions: Array<{ value: AdminRuleScenario; label: string }> = (
   Object.keys(SCENARIO_LABELS) as AdminRuleScenario[]
@@ -279,9 +280,11 @@ function openValidateDialog(rule: AdminRuleItem): void {
 }
 
 async function runValidate(): Promise<void> {
-  if (!validatingRule.value || validating.value) {
+  const targetRule = validatingRule.value
+  if (!targetRule) {
     return
   }
+  const seq = ++validateSeq
   validateError.value = ''
   let sampleInputs: Record<string, unknown> | null = null
   const trimmed = sampleInputsText.value.trim()
@@ -289,20 +292,29 @@ async function runValidate(): Promise<void> {
     try {
       sampleInputs = parseJsonField(trimmed, '样例输入') as Record<string, unknown>
     } catch (err) {
-      validateError.value = err instanceof Error ? err.message : '样例输入 JSON 无效'
+      if (seq === validateSeq) {
+        validating.value = false
+        validateError.value = err instanceof Error ? err.message : '样例输入 JSON 无效'
+      }
       return
     }
   }
   validating.value = true
   try {
-    validateResult.value = await validateAdminRule(
-      validatingRule.value.id,
-      sampleInputs,
-    )
+    const result = await validateAdminRule(targetRule.id, sampleInputs)
+    if (seq !== validateSeq || validatingRule.value?.id !== targetRule.id) {
+      return
+    }
+    validateResult.value = result
   } catch (error) {
+    if (seq !== validateSeq || validatingRule.value?.id !== targetRule.id) {
+      return
+    }
     validateError.value = errorMessage(error, '校验试算失败')
   } finally {
-    validating.value = false
+    if (seq === validateSeq) {
+      validating.value = false
+    }
   }
 }
 

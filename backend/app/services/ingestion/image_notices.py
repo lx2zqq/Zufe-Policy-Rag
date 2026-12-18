@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notice import NoticeSnapshot
 from app.services.ingestion.notice_chunker import replace_notice_chunks
+from app.services.ingestion.notice_hash import compute_notice_content_hash
 from app.services.llm.deepseek import DeepSeekClient
 
 logger = logging.getLogger(__name__)
@@ -301,6 +302,11 @@ async def parse_image_notices(
             continue
 
         notice.content = text
+        notice.content_hash = compute_notice_content_hash(
+            notice.title,
+            notice.content,
+            notice.attachment_links,
+        )
         notice.embedding = None
         await replace_notice_chunks(session, notice)
         stats.updated += 1

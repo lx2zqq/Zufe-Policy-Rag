@@ -18,6 +18,7 @@ from app.services.ingestion.metadata_extractor import (
     normalize_doc_number,
     normalize_title,
 )
+from app.services.ingestion.notice_hash import compute_notice_content_hash
 from app.services.policy_assistance.rule_validator import validate_rule_definition
 from app.services.policy_assistance.source_checker import check_sources_payload
 
@@ -199,7 +200,15 @@ async def _bind_notice_source(
             f"{src.get('source_key')}: 通知/指南《{matched.title}》(#{matched.id}) 已过期"
         )
 
+    notice_hash = compute_notice_content_hash(
+        matched.title,
+        matched.content,
+        matched.attachment_links,
+    )
+    if matched.content_hash != notice_hash:
+        matched.content_hash = notice_hash
     bound["notice_id"] = matched.id
+    bound["content_hash"] = notice_hash
     bound["source_url"] = matched.source_url
     bound["title"] = matched.title
     return bound, None

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -23,6 +23,17 @@ from app.services.policy_assistance.schemas import (
     SELF_MANAGED_LABEL,
     TASK_STATUSES,
 )
+from app.services.policy_assistance.source_checker import check_snapshot_source_changed
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    """SQLite 读取的 naive 时间按 UTC 解释，避免前端时区偏移。"""
+
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _serialize_task_item(item: PersonalTaskItem) -> dict[str, Any]:
@@ -35,7 +46,7 @@ def _serialize_task_item(item: PersonalTaskItem) -> dict[str, Any]:
         "status": item.status,
         "source_keys": list(item.source_keys_json or []),
         "sort_order": item.sort_order,
-        "updated_at": item.updated_at,
+        "updated_at": _as_utc(item.updated_at),
     }
 
 
@@ -62,15 +73,15 @@ def _serialize_task(
         "process_name": task.process_name,
         "scenario": task.scenario,
         "status": task.status,
-        "due_at": task.due_at,
+        "due_at": _as_utc(task.due_at),
         "source_evaluation_id": task.source_evaluation_id,
         "source_process_id": task.source_process_id,
         "snapshot": dict(task.snapshot_json or {}),
         "management_mode": SELF_MANAGED_LABEL,
         "progress": _build_task_progress(items),
         "items": [_serialize_task_item(item) for item in items],
-        "created_at": task.created_at,
-        "updated_at": task.updated_at,
+        "created_at": _as_utc(task.created_at),
+        "updated_at": _as_utc(task.updated_at),
     }
 
 
@@ -173,12 +184,14 @@ async def _persist_personal_task(
     task_snapshot: dict[str, Any],
     item_templates: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    # 提前提取纯整数，避免 rollback 后访问已过期 ORM 对象触发 MissingGreenlet。
+    user_id = user.id
     task = PersonalTask(
-        user_id=user.id,
+        user_id=user_id,
         process_name=resolved_name[:200],
         scenario=resolved_scenario,
         status="planned",
-        due_at=due_at,
+        due_at=_as_utc(due_at),
         source_evaluation_id=source_evaluation_id,
         source_process_id=source_process_id,
         snapshot_json=task_snapshot,
@@ -191,7 +204,7 @@ async def _persist_personal_task(
         if source_evaluation_id is not None:
             existing = await db.scalar(
                 select(PersonalTask).where(
-                    PersonalTask.user_id == user.id,
+                    PersonalTask.user_id == user_id,
                     PersonalTask.source_evaluation_id == source_evaluation_id,
                 )
             )
@@ -238,6 +251,24 @@ async def create_task_from_evaluation(
     if evaluation is None:
         raise AppError(404, "EVALUATION_NOT_FOUND", "关联核对报告不存在")
 
+    explicit_process_id: int | None = None
+    if source_process_id is not None:
+        explicit_checklist = await db.get(ProcessChecklist, source_process_id)
+        if explicit_checklist is None:
+            raise AppError(404, "PROCESS_NOT_FOUND", "关联办事流程清单不存在")
+        explicit_process_id = explicit_checklist.id
+
+    # 已关联事项允许正常查看，不受后续来源漂移阻断。
+    existing = await db.scalar(
+        select(PersonalTask).where(
+            PersonalTask.user_id == user.id,
+            PersonalTask.source_evaluation_id == evaluation.id,
+        )
+    )
+    if existing is not None:
+        items_map = await _load_task_items(db, [existing.id])
+        return _serialize_task(existing, items_map.get(existing.id, []))
+
     snapshot = dict(evaluation.rule_snapshot_json or {})
     missing_fields = list(snapshot.get("missing_fields") or [])
     missing_item_key = await db.scalar(
@@ -249,7 +280,8 @@ async def create_task_from_evaluation(
         .limit(1)
     )
     if (
-        evaluation.overall_status == "incomplete"
+        evaluation.is_draft
+        or evaluation.overall_status == "incomplete"
         or missing_fields
         or missing_item_key is not None
     ):
@@ -260,15 +292,28 @@ async def create_task_from_evaluation(
             detail={"missing_fields": missing_fields},
         )
 
-    existing = await db.scalar(
-        select(PersonalTask).where(
-            PersonalTask.user_id == user.id,
-            PersonalTask.source_evaluation_id == evaluation.id,
+    resolved_process_id: int | None = explicit_process_id
+    if source_process_id is None:
+        snapshot_process_id = snapshot.get("process_id")
+        if snapshot_process_id is not None:
+            try:
+                candidate_process_id = int(snapshot_process_id)
+            except (TypeError, ValueError):
+                candidate_process_id = None
+            if (
+                candidate_process_id is not None
+                and await db.get(ProcessChecklist, candidate_process_id) is not None
+            ):
+                resolved_process_id = candidate_process_id
+
+    source_changed, reasons = await check_snapshot_source_changed(db, snapshot)
+    if source_changed:
+        raise AppError(
+            409,
+            "SOURCE_CHANGED",
+            "关联政策或通知依据已变更，请重新核对后再生成办理事项",
+            detail={"reasons": reasons},
         )
-    )
-    if existing is not None:
-        items_map = await _load_task_items(db, [existing.id])
-        return _serialize_task(existing, items_map.get(existing.id, []))
 
     resolved_name = (
         (process_name or "").strip()
@@ -276,7 +321,6 @@ async def create_task_from_evaluation(
         or str(snapshot.get("title") or "政策办理事项")
     )
     resolved_scenario = snapshot.get("scenario")
-    resolved_process_id = snapshot.get("process_id") or source_process_id
     item_templates = list(snapshot.get("recommended_items") or [])
     if not item_templates:
         item_templates = [
@@ -344,15 +388,31 @@ async def create_personal_task(
         checklist = await db.get(ProcessChecklist, source_process_id)
         if checklist is None:
             raise AppError(404, "PROCESS_NOT_FOUND", "关联办事流程清单不存在")
+        existing = await db.scalar(
+            select(PersonalTask)
+            .where(
+                PersonalTask.user_id == user.id,
+                PersonalTask.source_process_id == source_process_id,
+                PersonalTask.source_evaluation_id.is_(None),
+            )
+            .order_by(PersonalTask.id.asc())
+            .limit(1)
+        )
+        if existing is not None:
+            items_map = await _load_task_items(db, [existing.id])
+            return _serialize_task(existing, items_map.get(existing.id, []))
         resolved_name = (process_name or "").strip() or checklist.process_name
         resolved_scenario = None
         resolved_process_id = checklist.id
         item_templates = _items_from_process(checklist)
         task_snapshot = {
+            "process_id": checklist.id,
             "process_name": checklist.process_name,
             "category": checklist.category,
             "steps": normalize_checklist_fields(checklist.steps_json),
         }
+        if note and note.strip():
+            task_snapshot["note"] = note.strip()
     else:
         resolved_name = str(process_name).strip()
         resolved_scenario = None
@@ -440,7 +500,8 @@ async def update_user_task(
             raise AppError(422, "INVALID_TASK_STATUS", "不支持的办理事项状态")
         task.status = status
     if due_at_set:
-        task.due_at = due_at
+        task.due_at = _as_utc(due_at)
+    task.updated_at = datetime.now(UTC)
 
     await db.commit()
     await db.refresh(task)
@@ -477,7 +538,10 @@ async def update_user_task_item(
     if status not in {"pending", "done"}:
         raise AppError(422, "INVALID_TASK_ITEM_STATUS", "子项状态必须为 pending 或 done")
     item.status = status
+    item.updated_at = datetime.now(UTC)
+    task.updated_at = datetime.now(UTC)
     await db.commit()
+    await db.refresh(task)
     items_map = await _load_task_items(db, [task.id])
     return _serialize_task(task, items_map.get(task.id, []))
 
