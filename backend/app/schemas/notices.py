@@ -4,10 +4,27 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Any, Literal
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 SourcePortal = Literal["open", "zufe", "xsgl", "jwc"]
+
+
+def validate_notice_attachment_url(value: str) -> str:
+    """附件地址只允许远程 http(s) 或 data:image，禁止本地路径与路径穿越。"""
+
+    candidate = value.strip() if isinstance(value, str) else ""
+    if not candidate:
+        raise ValueError("附件地址不能为空")
+    if candidate.lower().startswith("data:image/"):
+        return candidate
+    if "\\" in candidate or any(ch.isspace() for ch in candidate):
+        raise ValueError("附件地址格式不合法")
+    parsed = urlparse(candidate)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("附件地址仅支持 http://、https:// 或 data:image/")
+    return candidate
 
 
 class NoticeAttachment(BaseModel):
@@ -15,6 +32,11 @@ class NoticeAttachment(BaseModel):
 
     name: str = ""
     url: str
+
+    @field_validator("url")
+    @classmethod
+    def check_url(cls, value: str) -> str:
+        return validate_notice_attachment_url(value)
 
 
 AttachmentLink = str | NoticeAttachment

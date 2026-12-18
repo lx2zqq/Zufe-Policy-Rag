@@ -7,6 +7,7 @@ import logging
 import math
 from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from pydantic import ValidationError
@@ -17,6 +18,8 @@ from sqlalchemy.orm import aliased
 
 from app.api.deps import (
     get_llm_clients,
+    get_notice_blocklist_path,
+    get_notice_manifest_path,
     get_notice_refresh_service,
     get_notice_sync_service,
     require_admin,
@@ -27,8 +30,18 @@ from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.security import hash_password
 from app.models.feedback import Feedback
-from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
-from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.models.notice import (
+    NoticeChunk,
+    NoticeSnapshot,
+    ProcessChecklist,
+    ProcessChecklistTombstone,
+)
+from app.models.policy import (
+    PolicyChunk,
+    PolicyDocument,
+    PolicyRelation,
+    PolicyRelationTombstone,
+)
 from app.models.qa import QaRecord, QaSession
 from app.models.user import User
 from app.schemas.admin import (
@@ -382,6 +395,14 @@ async def delete_policy(
             )
         )
     )
+    await db.execute(
+        delete(PolicyRelationTombstone).where(
+            or_(
+                PolicyRelationTombstone.new_doc_id == doc_id,
+                PolicyRelationTombstone.old_doc_id == doc_id,
+            )
+        )
+    )
     checklists = list(await db.scalars(select(ProcessChecklist)))
     for checklist in checklists:
         current_ids = list(checklist.source_doc_ids or [])
@@ -471,6 +492,8 @@ async def convert_notice_to_policy_endpoint(
     payload: NoticeToPolicyRequest,
     db: AsyncSession = Depends(get_db),
     clients: LLMClients = Depends(get_llm_clients),
+    blocklist_path: Path = Depends(get_notice_blocklist_path),
+    manifest_path: Path = Depends(get_notice_manifest_path),
     _: User = Depends(require_admin),
 ) -> ContentConversionResponse:
     result = await convert_notice_to_policy(
@@ -480,11 +503,21 @@ async def convert_notice_to_policy_endpoint(
         category=payload.category,
         status=payload.status,
         applicable_grades=payload.applicable_grades,
+        blocklist_path=blocklist_path,
+        manifest_path=manifest_path,
     )
     document_id = result.document.id if result.document is not None else None
     if document_id is None:
+        if result.governance_snapshot is not None:
+            result.governance_snapshot.restore()
         raise AppError(500, "NOTICE_CONVERSION_FAILED", "通知转换后未生成政策文档")
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        if result.governance_snapshot is not None:
+            result.governance_snapshot.restore()
+        raise
 
     warnings: list[str] = []
     if getattr(clients.embedding, "is_configured", False):
@@ -627,6 +660,8 @@ async def create_process(
         source_notice_ids=_unique_ids(payload.source_notice_ids),
     )
     db.add(checklist)
+    # 管理员手工重新创建同名流程时解除此前的删除墓碑。
+    await _clear_process_tombstone(db, payload.process_name)
     try:
         await db.commit()
     except IntegrityError as exc:
@@ -660,6 +695,11 @@ async def update_process(
             payload.process_name,
             exclude_id=process_id,
         )
+        previous_name = checklist.process_name
+        if payload.process_name != previous_name:
+            # 改名后保留旧名墓碑，避免同步重放把默认清单的旧名称重建出来。
+            await _add_process_tombstone(db, previous_name)
+            await _clear_process_tombstone(db, payload.process_name)
         checklist.process_name = payload.process_name
     if "category" in fields_set:
         checklist.category = payload.category
@@ -696,6 +736,7 @@ async def delete_process(
     checklist = await db.get(ProcessChecklist, process_id)
     if checklist is None:
         raise AppError(404, "PROCESS_NOT_FOUND", "办事流程清单不存在")
+    await _add_process_tombstone(db, checklist.process_name)
     await db.delete(checklist)
     await db.commit()
     return Response(status_code=204)
@@ -795,6 +836,23 @@ async def delete_policy_relation(
     relation = await db.get(PolicyRelation, relation_id)
     if relation is None:
         raise AppError(404, "POLICY_RELATION_NOT_FOUND", "政策版本关系不存在")
+    exists = await db.scalar(
+        select(PolicyRelationTombstone.id)
+        .where(
+            PolicyRelationTombstone.new_doc_id == relation.new_doc_id,
+            PolicyRelationTombstone.old_doc_id == relation.old_doc_id,
+            PolicyRelationTombstone.relation_type == relation.relation_type,
+        )
+        .limit(1)
+    )
+    if exists is None:
+        db.add(
+            PolicyRelationTombstone(
+                new_doc_id=relation.new_doc_id,
+                old_doc_id=relation.old_doc_id,
+                relation_type=relation.relation_type,
+            )
+        )
     await db.delete(relation)
     await db.commit()
     await bm25_index.rebuild_from_db(db)
@@ -1045,6 +1103,9 @@ async def patch_notice(
                 link.model_dump() if isinstance(link, NoticeAttachment) else link
                 for link in value
             ]
+        if field_name == "is_expired":
+            # 手工修改过期状态时写覆盖值，避免后续同步按规则自动改写。
+            notice.is_expired_override = value
         if field_name in {"title", "content", "attachment_links"}:
             if value != getattr(notice, field_name):
                 chunks_need_rebuild = True
@@ -1081,6 +1142,8 @@ async def patch_notice(
 async def delete_notice(
     notice_id: int,
     db: AsyncSession = Depends(get_db),
+    blocklist_path: Path = Depends(get_notice_blocklist_path),
+    manifest_path: Path = Depends(get_notice_manifest_path),
     _: User = Depends(require_admin),
 ) -> Response:
     notice = await db.get(NoticeSnapshot, notice_id)
@@ -1101,14 +1164,27 @@ async def delete_notice(
             # 重新赋值以触发 JSON 列变更追踪，避免留下悬空引用。
             checklist.source_notice_ids = filtered_ids
     await db.delete(notice)
-    await db.commit()
 
-    if source_url:
-        notice_blocklist.add_blocked_notice_url(source_url)
-        notice_blocklist.remove_notice_urls_from_manifest(
-            notice_blocklist.resolve_notice_manifest_path(),
-            {source_url},
-        )
+    snapshot: notice_blocklist.GovernanceFileSnapshot | None = None
+    try:
+        # 先完成黑名单与清单写入，再提交数据库；文件失败时回滚数据库删除。
+        if source_url:
+            snapshot = notice_blocklist.block_and_remove_notice_urls(
+                {source_url},
+                blocklist_path=blocklist_path,
+                manifest_path=manifest_path,
+            )
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        if snapshot is not None:
+            snapshot.restore()
+        logger.exception("删除通知失败 notice_id=%s", notice_id)
+        raise AppError(
+            500,
+            "NOTICE_DELETE_FAILED",
+            "通知删除失败，请稍后重试",
+        ) from exc
     await bm25_index.rebuild_from_db(db)
     return Response(status_code=204)
 
@@ -1137,6 +1213,7 @@ async def parse_notice_image(
             notice_ids=[notice_id],
             force=True,
             base_dir=PROJECT_ROOT,
+            allow_local=False,
         )
         await db.commit()
     except Exception as exc:
@@ -1201,6 +1278,8 @@ async def parse_notice_image(
 async def semester_rollover(
     payload: NoticeSemesterRolloverRequest,
     db: AsyncSession = Depends(get_db),
+    blocklist_path: Path = Depends(get_notice_blocklist_path),
+    manifest_path: Path = Depends(get_notice_manifest_path),
     _: User = Depends(require_admin),
 ) -> NoticeSemesterRolloverResponse:
     try:
@@ -1215,6 +1294,8 @@ async def semester_rollover(
                 db,
                 current_semester_start=payload.current_semester_start,
                 archive_before=payload.archive_before,
+                blocklist_path=blocklist_path,
+                manifest_path=manifest_path,
             )
     except NoticeLifecycleError as exc:
         raise AppError(422, "INVALID_ROLLOVER_RANGE", str(exc)) from exc
@@ -1436,6 +1517,7 @@ async def reset_user_password(
     if user is None:
         raise AppError(404, "USER_NOT_FOUND", "用户不存在")
     user.password_hash = hash_password(payload.new_password)
+    user.token_version = int(user.token_version or 1) + 1
     await db.commit()
     return AdminPasswordResetResponse(user_id=user.id, message="密码已重置")
 
@@ -1522,6 +1604,30 @@ def _as_int(value: object) -> int | None:
         return int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
+
+
+async def _add_process_tombstone(db: AsyncSession, process_name: str) -> None:
+    normalized = (process_name or "").strip()
+    if not normalized:
+        return
+    exists = await db.scalar(
+        select(ProcessChecklistTombstone.id)
+        .where(ProcessChecklistTombstone.process_name == normalized)
+        .limit(1)
+    )
+    if exists is None:
+        db.add(ProcessChecklistTombstone(process_name=normalized))
+
+
+async def _clear_process_tombstone(db: AsyncSession, process_name: str) -> None:
+    normalized = (process_name or "").strip()
+    if not normalized:
+        return
+    await db.execute(
+        delete(ProcessChecklistTombstone).where(
+            ProcessChecklistTombstone.process_name == normalized
+        )
+    )
 
 
 def _validation_detail(exc: ValidationError) -> list[dict[str, str]]:

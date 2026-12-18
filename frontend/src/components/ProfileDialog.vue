@@ -2,7 +2,6 @@
 import { ElMessage } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 
-import { changePasswordApi } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage, formatDateTime } from '@/utils/display'
 import { validateNewPassword } from '@/utils/validation'
@@ -132,7 +131,7 @@ async function submitPassword(): Promise<void> {
   }
   changingPassword.value = true
   try {
-    const response = await changePasswordApi({
+    const response = await auth.changePassword({
       current_password: currentPassword.value,
       new_password: newPassword.value,
     })

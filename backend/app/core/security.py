@@ -37,7 +37,11 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(subject: str, role: str) -> tuple[str, int]:
+def create_access_token(
+    subject: str,
+    role: str,
+    token_version: int = 1,
+) -> tuple[str, int]:
     """签发 JWT，返回 (token, 有效秒数)。"""
 
     expires_delta = timedelta(minutes=settings.jwt_expire_minutes)
@@ -46,6 +50,7 @@ def create_access_token(subject: str, role: str) -> tuple[str, int]:
         "sub": subject,
         "role": role,
         "type": "access",
+        "tv": int(token_version),
         "iat": now,
         "exp": now + expires_delta,
     }

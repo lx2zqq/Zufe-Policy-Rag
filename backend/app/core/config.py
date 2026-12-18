@@ -98,10 +98,18 @@ class Settings(BaseSettings):
     notice_sync_enabled: bool = True
     notice_sync_hour: int = Field(default=2, ge=0, le=23)
     zufe_auth_state_path: str = "data/auth/zufe_state.json"
+    # 可选覆盖黑名单与通知核验清单路径；留空时跟随 APP_DATA_DIR。
+    notice_blocklist_path: str = ""
+    notice_manifest_path: str = ""
 
     # 问答限流：普通学生按 user_id 滑动窗口计数，管理员豁免。
     qa_rate_limit_per_minute: int = Field(default=10, ge=1)
     qa_rate_limit_per_day: int = Field(default=60, ge=1)
+
+    # 登录/注册限流：按来源 IP 与账号维度做进程内滑动窗口计数。
+    auth_login_rate_limit_per_minute: int = Field(default=10, ge=1)
+    auth_login_account_rate_limit_per_minute: int = Field(default=20, ge=1)
+    auth_register_rate_limit_per_minute: int = Field(default=5, ge=1)
 
     jwt_secret: str = "development-only-change-me"
     jwt_algorithm: str = "HS256"

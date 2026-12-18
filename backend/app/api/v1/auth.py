@@ -1,11 +1,11 @@
 """学生注册、登录与当前用户信息接口。"""
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import get_auth_rate_limiter, get_current_user
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.security import create_access_token, hash_password, verify_password
@@ -19,12 +19,23 @@ from app.schemas.auth import (
     RegisterRequest,
     UserPublic,
 )
+from app.services.auth_rate_limit import AuthRateLimiter
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 
 
+def _client_key(request: Request) -> str:
+    if request.client is None or not request.client.host:
+        return "unknown"
+    return request.client.host
+
+
 def _build_auth_response(user: User) -> AuthResponse:
-    token, expires_in = create_access_token(subject=str(user.id), role=user.role)
+    token, expires_in = create_access_token(
+        subject=str(user.id),
+        role=user.role,
+        token_version=int(user.token_version or 1),
+    )
     return AuthResponse(
         access_token=token,
         expires_in=expires_in,
@@ -40,8 +51,11 @@ def _build_auth_response(user: User) -> AuthResponse:
 )
 async def register(
     payload: RegisterRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
+    rate_limiter: AuthRateLimiter = Depends(get_auth_rate_limiter),
 ) -> AuthResponse:
+    await rate_limiter.check("register", _client_key(request))
     existing = await db.scalar(select(User.id).where(User.username == payload.username))
     if existing is not None:
         raise AppError(
@@ -74,8 +88,12 @@ async def register(
 @router.post("/login", response_model=AuthResponse, summary="学生或管理员登录")
 async def login(
     payload: LoginRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
+    rate_limiter: AuthRateLimiter = Depends(get_auth_rate_limiter),
 ) -> AuthResponse:
+    await rate_limiter.check("login", _client_key(request))
+    await rate_limiter.check("login_account", payload.username.strip().lower())
     user = await db.scalar(select(User).where(User.username == payload.username))
     if user is None or not verify_password(payload.password, user.password_hash):
         raise AppError(
@@ -136,5 +154,15 @@ async def change_password(
             message="新密码不能与当前密码相同",
         )
     current_user.password_hash = hash_password(payload.new_password)
+    current_user.token_version = int(current_user.token_version or 1) + 1
     await db.commit()
-    return PasswordChangeResponse(message="密码修改成功")
+    token, expires_in = create_access_token(
+        subject=str(current_user.id),
+        role=current_user.role,
+        token_version=current_user.token_version,
+    )
+    return PasswordChangeResponse(
+        message="密码修改成功",
+        access_token=token,
+        expires_in=expires_in,
+    )

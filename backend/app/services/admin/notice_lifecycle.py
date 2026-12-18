@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
+from app.services.ingestion import notice_blocklist
 from app.services.retrieval.bm25_index import bm25_index
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,7 @@ class _NoticeRef:
     id: int
     title: str
     publish_date: date | None
+    source_url: str
 
 
 @dataclass(slots=True)
@@ -94,12 +97,18 @@ async def _load_notice_refs(
                 NoticeSnapshot.id,
                 NoticeSnapshot.title,
                 NoticeSnapshot.publish_date,
+                NoticeSnapshot.source_url,
             ).where(*conditions)
         )
     ).all()
     return [
-        _NoticeRef(id=int(notice_id), title=title, publish_date=publish_date)
-        for notice_id, title, publish_date in rows
+        _NoticeRef(
+            id=int(notice_id),
+            title=title,
+            publish_date=publish_date,
+            source_url=str(source_url or ""),
+        )
+        for notice_id, title, publish_date, source_url in rows
     ]
 
 
@@ -220,8 +229,10 @@ async def execute_semester_rollover(
     *,
     current_semester_start: date | None = None,
     archive_before: date | None = None,
+    blocklist_path: str | Path | None = None,
+    manifest_path: str | Path | None = None,
 ) -> NoticeRolloverStats:
-    """执行归档与删除，提交后自动刷新 BM25 索引。"""
+    """执行归档与删除，提交前同步黑名单/清单，提交后自动刷新 BM25 索引。"""
 
     plan = await _build_plan(
         session,
@@ -232,12 +243,14 @@ async def execute_semester_rollover(
 
     archive_ids = [notice.id for notice in plan.archive_candidates]
     delete_ids = [notice.id for notice in plan.delete_candidates]
+    deleted_urls = {notice.source_url for notice in plan.delete_candidates if notice.source_url}
+    snapshot: notice_blocklist.GovernanceFileSnapshot | None = None
     try:
         if archive_ids:
             await session.execute(
                 update(NoticeSnapshot)
                 .where(NoticeSnapshot.id.in_(archive_ids))
-                .values(is_expired=True)
+                .values(is_expired=True, is_expired_override=True)
             )
         if delete_ids:
             await session.execute(
@@ -246,9 +259,17 @@ async def execute_semester_rollover(
             await session.execute(
                 delete(NoticeSnapshot).where(NoticeSnapshot.id.in_(delete_ids))
             )
+        if deleted_urls:
+            snapshot = notice_blocklist.block_and_remove_notice_urls(
+                deleted_urls,
+                blocklist_path=blocklist_path,
+                manifest_path=manifest_path,
+            )
         await session.commit()
     except Exception:
         await session.rollback()
+        if snapshot is not None:
+            snapshot.restore()
         raise
 
     try:

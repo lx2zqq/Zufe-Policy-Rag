@@ -128,6 +128,7 @@ async def _run_parse_image_notices(limit: int, force: bool) -> int:
                     limit=limit,
                     force=force,
                     base_dir=PROJECT_ROOT,
+                    allowed_dir=PROJECT_ROOT,
                 )
                 await db.commit()
             except Exception as exc:

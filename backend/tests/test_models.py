@@ -12,10 +12,12 @@ EXPECTED_TABLES = {
     "users",
     "policy_documents",
     "policy_relations",
+    "policy_relation_tombstones",
     "policy_chunks",
     "notice_snapshots",
     "notice_chunks",
     "process_checklists",
+    "process_checklist_tombstones",
     "qa_sessions",
     "qa_records",
     "feedbacks",
@@ -72,6 +74,12 @@ def test_users_unique_username_and_process_table() -> None:
 
     assert "uq_users_username" in usernames
     assert "uq_process_checklists_process_name" in process_unique
+    notice_uniques = {
+        constraint.name
+        for constraint in NoticeSnapshot.__table__.constraints
+        if constraint.name
+    }
+    assert "uq_notice_snapshots_source_url" in notice_uniques
 
 
 def test_assistance_partial_unique_indexes_declared() -> None:

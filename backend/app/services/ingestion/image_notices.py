@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
+import ipaddress
 import logging
 import mimetypes
+import socket
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 from sqlalchemy import select
@@ -30,6 +33,8 @@ VISION_MAX_EDGE = 2048
 VISION_RESIZE_THRESHOLD_BYTES = 2 * 1024 * 1024
 VISION_JPEG_QUALITY = 85
 PLACEHOLDER_CONTENTS = {"正文暂未采集", "正文以图片或附件形式发布"}
+MAX_IMAGE_REDIRECTS = 5
+REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 
 class ImageParseError(RuntimeError):
@@ -155,13 +160,124 @@ def _resize_for_vision(content: bytes, mime: str) -> tuple[bytes, str]:
     return resized, "image/jpeg"
 
 
+def _is_forbidden_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return (
+        not address.is_global
+        or address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_unspecified
+    )
+
+
+async def _resolve_host_ips(host: str, port: int) -> list[str]:
+    infos = await asyncio.to_thread(
+        socket.getaddrinfo,
+        host,
+        port,
+        type=socket.SOCK_STREAM,
+    )
+    return sorted({str(info[4][0]) for info in infos})
+
+
+async def validate_remote_image_url(url: str) -> str:
+    """校验 http(s) 图片地址协议与解析后的每个 IP，阻断 SSRF 目标。"""
+
+    candidate = url.strip()
+    if not candidate:
+        raise ImageParseError("图片地址为空")
+    if "\\" in candidate or any(ch.isspace() for ch in candidate):
+        raise ImageParseError("图片地址格式不合法")
+    parsed = urlparse(candidate)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ImageParseError("图片地址仅支持 http:// 或 https://")
+    if parsed.username or parsed.password:
+        raise ImageParseError("图片地址不允许携带认证信息")
+    host = parsed.hostname.lower().rstrip(".")
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
+        raise ImageParseError("图片地址不允许指向本地主机")
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ImageParseError("图片地址端口不合法") from exc
+    try:
+        addresses = await _resolve_host_ips(host, port)
+    except OSError as exc:
+        raise ImageParseError(f"图片域名解析失败：{host}") from exc
+    if not addresses:
+        raise ImageParseError(f"图片域名解析为空：{host}")
+    for raw_address in addresses:
+        try:
+            ip = ipaddress.ip_address(raw_address.split("%", 1)[0])
+        except ValueError as exc:
+            raise ImageParseError(f"图片域名解析结果不合法：{host}") from exc
+        if _is_forbidden_ip(ip):
+            raise ImageParseError(f"图片地址指向受限网络：{host}")
+    return candidate
+
+
+def _resolve_local_image_path(
+    value: str,
+    *,
+    base_dir: Path | None,
+    allowed_dir: Path | None,
+    allow_local: bool,
+) -> Path:
+    if not allow_local or allowed_dir is None:
+        raise ImageParseError("不允许读取本地图片路径")
+    root = Path(allowed_dir).expanduser().resolve()
+    candidate = Path(value)
+    if candidate.is_absolute():
+        resolved = candidate.resolve()
+    else:
+        base = Path(base_dir).expanduser().resolve() if base_dir is not None else root
+        resolved = (base / candidate).resolve()
+    if not resolved.is_relative_to(root):
+        raise ImageParseError("本地图片路径超出允许目录")
+    return resolved
+
+
+async def _download_remote_image(
+    url: str,
+    *,
+    client: httpx.AsyncClient,
+) -> tuple[bytes, str | None]:
+    current = url
+    for redirect_count in range(MAX_IMAGE_REDIRECTS + 1):
+        current = await validate_remote_image_url(current)
+        response = await client.get(current, follow_redirects=False)
+        if response.status_code in REDIRECT_STATUS_CODES:
+            location = response.headers.get("location")
+            if not location:
+                raise ImageParseError(
+                    f"图片重定向缺少目标地址：HTTP {response.status_code}"
+                )
+            if redirect_count >= MAX_IMAGE_REDIRECTS:
+                raise ImageParseError("图片重定向次数过多")
+            current = urljoin(current, location)
+            continue
+        if response.status_code >= 400:
+            raise ImageParseError(f"图片下载失败：HTTP {response.status_code}")
+        content_length = response.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > MAX_IMAGE_BYTES:
+            raise ImageParseError("图片超过 15MB 限制")
+        return response.content, response.headers.get("Content-Type")
+    raise ImageParseError("图片重定向次数过多")
+
+
 async def image_source_to_data_uri(
     source: str,
     *,
     base_dir: Path | None = None,
+    allowed_dir: Path | None = None,
+    allow_local: bool = True,
     client: httpx.AsyncClient | None = None,
 ) -> str:
-    """支持 data URI、本地文件路径与 http(s) 图片地址。"""
+    """支持 data URI、受控目录内本地文件与通过 SSRF 校验的 http(s) 地址。"""
 
     value = source.strip()
     if not value:
@@ -173,14 +289,13 @@ async def image_source_to_data_uri(
         owns_client = client is None
         http_client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(30.0),
-            follow_redirects=True,
+            follow_redirects=False,
         )
         try:
-            response = await http_client.get(value)
-            if response.status_code >= 400:
-                raise ImageParseError(f"图片下载失败：HTTP {response.status_code}")
-            content = response.content
-            content_type = response.headers.get("Content-Type")
+            content, content_type = await _download_remote_image(
+                value,
+                client=http_client,
+            )
         finally:
             if owns_client:
                 await http_client.aclose()
@@ -190,9 +305,16 @@ async def image_source_to_data_uri(
             source_url=value,
         )
 
-    path = Path(value)
-    if not path.is_absolute() and base_dir is not None:
-        path = base_dir / path
+    scheme = urlparse(value).scheme.lower()
+    is_windows_drive = len(scheme) == 1 and value[1:2] == ":"
+    if scheme and not is_windows_drive:
+        raise ImageParseError("图片地址仅支持 http://、https:// 或 data:image/")
+    path = _resolve_local_image_path(
+        value,
+        base_dir=base_dir,
+        allowed_dir=allowed_dir,
+        allow_local=allow_local,
+    )
     try:
         content = path.read_bytes()
     except OSError as exc:
@@ -206,6 +328,8 @@ async def transcribe_image_links(
     *,
     client: DeepSeekClient,
     base_dir: Path | None = None,
+    allowed_dir: Path | None = None,
+    allow_local: bool = True,
     max_images: int = 3,
 ) -> tuple[str, str]:
     """依次尝试附件图片，返回首个成功转写文本与来源 URL。"""
@@ -218,7 +342,12 @@ async def transcribe_image_links(
     for url in urls[:max_images]:
         try:
             # 先由本地 HTTP 客户端下载并转 base64，避免把校园网外链交给模型服务端抓取。
-            data_uri = await image_source_to_data_uri(url, base_dir=base_dir)
+            data_uri = await image_source_to_data_uri(
+                url,
+                base_dir=base_dir,
+                allowed_dir=allowed_dir,
+                allow_local=allow_local,
+            )
             text = await client.extract_image_text(data_uri, title=title)
             if text.strip():
                 return text.strip(), url
@@ -233,6 +362,8 @@ async def transcribe_notice_images(
     *,
     client: DeepSeekClient,
     base_dir: Path | None = None,
+    allowed_dir: Path | None = None,
+    allow_local: bool = True,
     max_images: int = 3,
 ) -> tuple[str, str]:
     return await transcribe_image_links(
@@ -240,6 +371,8 @@ async def transcribe_notice_images(
         notice.attachment_links or [],
         client=client,
         base_dir=base_dir,
+        allowed_dir=allowed_dir,
+        allow_local=allow_local,
         max_images=max_images,
     )
 
@@ -267,6 +400,8 @@ async def parse_image_notices(
     limit: int | None = None,
     force: bool = False,
     base_dir: Path | None = None,
+    allowed_dir: Path | None = None,
+    allow_local: bool = True,
     notice_ids: Sequence[int] | None = None,
 ) -> ImageNoticeStats:
     """对数据库中纯图片通知/校历执行一次多模态补解析。"""
@@ -294,6 +429,8 @@ async def parse_image_notices(
                 notice,
                 client=client,
                 base_dir=base_dir,
+                allowed_dir=allowed_dir,
+                allow_local=allow_local,
             )
         except Exception as exc:
             stats.failed += 1

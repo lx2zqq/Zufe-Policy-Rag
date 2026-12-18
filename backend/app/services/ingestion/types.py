@@ -74,6 +74,7 @@ class IngestionStats:
     relations_created: int = 0
     relations_existing: int = 0
     relations_unresolved: int = 0
+    relations_suppressed: int = 0
     notices_new: int = 0
     notices_updated: int = 0
     notices_skipped: int = 0
@@ -85,6 +86,7 @@ class IngestionStats:
     notice_updated_ids: list[int] = field(default_factory=list)
     checklists_created: int = 0
     checklists_skipped: int = 0
+    checklists_suppressed: int = 0
     status_counts: dict[str, int] = field(default_factory=dict)
     total_chunks: int = 0
     total_relations: int = 0
@@ -109,7 +111,8 @@ class IngestionStats:
             (
                 "版本关系："
                 f"新增 {self.relations_created} | 已存在 {self.relations_existing} | "
-                f"未匹配 {self.relations_unresolved}"
+                f"未匹配 {self.relations_unresolved} | "
+                f"已抑制 {self.relations_suppressed}"
             ),
             f"旧版置为已废止：{self.policies_marked_repealed}",
             f"条款切片：本次写入 {self.chunks_written} | 当前总数 {self.total_chunks}",

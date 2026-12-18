@@ -47,11 +47,21 @@ from app.services.ingestion.parser import _decode_text, parse_document
 from app.services.llm.deepseek import DeepSeekClient
 
 _DATA_ROOT = Path(os.environ.get("APP_DATA_DIR") or PROJECT_ROOT / "data").expanduser()
-MANIFEST_PATH = _DATA_ROOT / "manifests" / "notices_manifest.json"
+_CONFIGURED_MANIFEST_PATH = (getattr(settings, "notice_manifest_path", "") or "").strip()
+_CONFIGURED_BLOCKLIST_PATH = (getattr(settings, "notice_blocklist_path", "") or "").strip()
+MANIFEST_PATH = (
+    Path(_CONFIGURED_MANIFEST_PATH).expanduser()
+    if _CONFIGURED_MANIFEST_PATH
+    else _DATA_ROOT / "manifests" / "notices_manifest.json"
+)
 RAW_ROOT = _DATA_ROOT / "raw" / "notices"
 LOG_PATH = _DATA_ROOT / "logs" / "crawl_notices.log"
 AUTH_STATUS_PATH = _DATA_ROOT / "logs" / "crawl_notices_status.json"
-BLOCKLIST_PATH = _DATA_ROOT / "logs" / "ignored_notice_urls.json"
+BLOCKLIST_PATH = (
+    Path(_CONFIGURED_BLOCKLIST_PATH).expanduser()
+    if _CONFIGURED_BLOCKLIST_PATH
+    else _DATA_ROOT / "logs" / "ignored_notice_urls.json"
+)
 
 XSGL_HOME = "https://xsgl.zufe.edu.cn/"
 XSGL_NOTICE_HOME = "https://xsgl.zufe.edu.cn/Website/StuHelp/BZMore"

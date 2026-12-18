@@ -22,11 +22,13 @@ PAREN_CLOSE_RE = re.compile(r"^\s*[）)]")
 
 
 def _relation_type(sentence: str) -> RelationType | None:
-    if "废止" in sentence or "停止执行" in sentence or "不再执行" in sentence:
+    # 先剥离书名号内的制度名称，避免“课程替代”等标题关键词被误当成版本关系动作。
+    action_text = TITLE_RE.sub("", sentence)
+    if "废止" in action_text or "停止执行" in action_text or "不再执行" in action_text:
         return "repeals"
-    if "修订" in sentence or "修改" in sentence:
+    if "修订" in action_text or "修改" in action_text:
         return "amends"
-    if "替代" in sentence or "取代" in sentence:
+    if "替代" in action_text or "取代" in action_text:
         return "supersedes"
     return None
 
@@ -75,6 +77,14 @@ def _title_in_repeal_context(clause: str, title_start: int, title_end: int) -> b
     )
 
 
+def _title_in_supersede_context(clause: str, title_start: int, title_end: int) -> bool:
+    """替代/取代类书名号需处于动作词邻近上下文，避免把无关制度名当作被替代对象。"""
+
+    before = clause[max(0, title_start - 16) : title_start]
+    after = clause[title_end : title_end + 20]
+    return bool(re.search(r"(替代|取代)", before + after))
+
+
 def extract_relations(text: str) -> list[RelationCandidate]:
     """识别显式版本关系；仅输出能追溯到明确废止/修订语句的候选。"""
 
@@ -82,7 +92,9 @@ def extract_relations(text: str) -> list[RelationCandidate]:
     seen: set[tuple[str | None, str | None, str]] = set()
 
     for sentence in _sentences(text):
-        if not any(keyword in sentence for keyword in RELATION_KEYWORDS):
+        if not any(
+            keyword in TITLE_RE.sub("", sentence) for keyword in RELATION_KEYWORDS
+        ):
             continue
 
         for clause in CLAUSE_RE.findall(sentence):
@@ -96,6 +108,10 @@ def extract_relations(text: str) -> list[RelationCandidate]:
                 if _is_reference_title(clause, title_match.start()):
                     continue
                 if relation_type == "repeals" and not _title_in_repeal_context(
+                    clause, title_match.start(), title_match.end()
+                ):
+                    continue
+                if relation_type == "supersedes" and not _title_in_supersede_context(
                     clause, title_match.start(), title_match.end()
                 ):
                     continue

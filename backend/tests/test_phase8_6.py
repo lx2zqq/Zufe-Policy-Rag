@@ -30,7 +30,12 @@ from app.core.database import get_db  # noqa: E402
 from app.core.errors import AppError  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.models.base import Base  # noqa: E402
-from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation  # noqa: E402
+from app.models.policy import (  # noqa: E402
+    PolicyChunk,
+    PolicyDocument,
+    PolicyRelation,
+    PolicyRelationTombstone,
+)
 from app.services.admin.policy_admin import upsert_policy_relation  # noqa: E402
 from app.services.policy_diff import (  # noqa: E402
     PolicyDiffArgumentError,
@@ -230,6 +235,7 @@ async def policy_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
             tables=[
                 PolicyDocument.__table__,
                 PolicyRelation.__table__,
+                PolicyRelationTombstone.__table__,
                 PolicyChunk.__table__,
             ],
         )

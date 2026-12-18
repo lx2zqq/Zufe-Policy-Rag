@@ -7,7 +7,6 @@ import logging
 import os
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -18,13 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.notice import NoticeSnapshot
+from app.services.ingestion import notice_blocklist
 from app.services.ingestion.ingestor import ingest_corpus
+from app.services.ingestion.notice_lock import (
+    release_notice_operation,
+    try_acquire_notice_operation,
+)
 from app.services.retrieval.bm25_index import bm25_index
 
 logger = logging.getLogger(__name__)
-
-# 进程内互斥：同一 worker 同时只允许一个刷新任务，避免爬虫与入库互相踩踏。
-_REFRESH_LOCK = threading.Lock()
 
 
 def _default_project_root() -> Path:
@@ -49,7 +50,7 @@ def _data_dir() -> Path:
 
 
 def _notice_manifest() -> Path:
-    return _data_dir() / "manifests" / "notices_manifest.json"
+    return notice_blocklist.resolve_notice_manifest_path()
 
 
 def _notice_script() -> Path:
@@ -109,7 +110,7 @@ class NoticeRefreshService:
     async def refresh(self, session: AsyncSession, *, mode: str) -> NoticeRefreshResult:
         if mode not in {"smoke", "full"}:
             raise AppError(422, "INVALID_CRAWL_MODE", "刷新模式仅支持 smoke 或 full")
-        if not _REFRESH_LOCK.acquire(blocking=False):
+        if not try_acquire_notice_operation():
             raise AppError(
                 409,
                 "NOTICE_REFRESH_IN_PROGRESS",
@@ -178,7 +179,7 @@ class NoticeRefreshService:
                 log_tail=log_tail[-1500:] if log_tail else None,
             )
         finally:
-            _REFRESH_LOCK.release()
+            release_notice_operation()
 
 
 async def _run_default_crawler(mode: str) -> str:

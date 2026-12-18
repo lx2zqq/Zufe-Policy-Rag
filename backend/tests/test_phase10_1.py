@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from app.schemas.notices import NoticeListItem
+from app.services.ingestion import image_notices as image_notices_module
 from app.services.ingestion.image_notices import (
     image_bytes_to_data_uri,
     image_source_to_data_uri,
@@ -231,8 +232,16 @@ def test_deepseek_extract_image_text_falls_back_without_reasoning_effort() -> No
     assert "reasoning_effort" not in payloads[1]
 
 
-def test_image_source_downloads_locally_before_data_uri() -> None:
+def test_image_source_downloads_locally_before_data_uri(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     png = b"\x89PNG\r\n\x1a\nfake-image"
+
+    async def fake_resolve(host: str, port: int) -> list[str]:
+        assert host == "jwc.zufe.edu.cn"
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(image_notices_module, "_resolve_host_ips", fake_resolve)
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "https://jwc.zufe.edu.cn/a.png"

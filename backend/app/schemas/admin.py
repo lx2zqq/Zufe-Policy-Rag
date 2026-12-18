@@ -10,7 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.core.security import MAX_PASSWORD_BYTES
 from app.schemas.auth import UserPublic
 from app.schemas.feedback import AdminStatus, IssueTag, Rating
-from app.schemas.notices import AttachmentLink, NoticeListItem
+from app.schemas.notices import (
+    AttachmentLink,
+    NoticeAttachment,
+    NoticeListItem,
+    validate_notice_attachment_url,
+)
 from app.schemas.policies import (
     PolicyListItem,
     PolicyRelationLink,
@@ -398,6 +403,22 @@ class NoticeUpdateRequest(BaseModel):
         if not value.startswith(("http://", "https://")):
             raise ValueError("source_url 必须以 http:// 或 https:// 开头")
         return value
+
+    @field_validator("attachment_links")
+    @classmethod
+    def validate_attachment_links(
+        cls,
+        value: list[AttachmentLink] | None,
+    ) -> list[AttachmentLink] | None:
+        if value is None:
+            return None
+        normalized: list[AttachmentLink] = []
+        for link in value:
+            if isinstance(link, NoticeAttachment):
+                normalized.append(link)
+            else:
+                normalized.append(validate_notice_attachment_url(link))
+        return normalized
 
     @model_validator(mode="after")
     def require_change(self) -> NoticeUpdateRequest:

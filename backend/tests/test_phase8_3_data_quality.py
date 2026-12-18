@@ -19,8 +19,18 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 from app.models.base import Base
-from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
-from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.models.notice import (
+    NoticeChunk,
+    NoticeSnapshot,
+    ProcessChecklist,
+    ProcessChecklistTombstone,
+)
+from app.models.policy import (
+    PolicyChunk,
+    PolicyDocument,
+    PolicyRelation,
+    PolicyRelationTombstone,
+)
 from app.schemas.admin import PolicyUpdateRequest, PolicyUploadMetadata
 from app.services.admin.policy_admin import update_policy_metadata, upload_policy_document
 from app.services.ingestion.chunker import chunk_document
@@ -70,10 +80,12 @@ async def ingestion_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     tables = [
         PolicyDocument.__table__,
         PolicyRelation.__table__,
+        PolicyRelationTombstone.__table__,
         PolicyChunk.__table__,
         NoticeSnapshot.__table__,
         NoticeChunk.__table__,
         ProcessChecklist.__table__,
+        ProcessChecklistTombstone.__table__,
     ]
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all, tables=tables)

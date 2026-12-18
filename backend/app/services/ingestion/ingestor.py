@@ -14,8 +14,17 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models.notice import NoticeSnapshot, ProcessChecklist
-from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.models.notice import (
+    NoticeSnapshot,
+    ProcessChecklist,
+    ProcessChecklistTombstone,
+)
+from app.models.policy import (
+    PolicyChunk,
+    PolicyDocument,
+    PolicyRelation,
+    PolicyRelationTombstone,
+)
 from app.services.ingestion import notice_blocklist
 from app.services.ingestion.chunker import chunk_document
 from app.services.ingestion.image_notices import (
@@ -108,7 +117,13 @@ def is_notice_expired(
         )
     if normalized == "calendar":
         end_years = _calendar_end_years(title, content)
-        return bool(end_years) and max(end_years) < current.year
+        if not end_years:
+            return False
+        latest_end_year = max(end_years)
+        if latest_end_year < current.year:
+            return True
+        # 学年在结束年份暑期结束，9 月进入新学年后旧校历不再有效。
+        return latest_end_year == current.year and current >= date(latest_end_year, 9, 1)
     return False
 
 
@@ -472,7 +487,15 @@ async def _upsert_policy_item(
     )
 
     if existing is not None:
-        if existing.status == "repealed":
+        manual_status = (
+            existing.status_override
+            if existing.status_override in VALID_STATUSES
+            else None
+        )
+        if manual_status is not None:
+            # 管理端手工纠正/恢复的状态优先于清单重放与自动判定。
+            status = manual_status
+        elif existing.status == "repealed":
             if override == "effective":
                 # 人工在清单中显式纠正此前误标的废止状态。
                 status = "effective"
@@ -585,6 +608,7 @@ async def _transcribe_image_notice(
             attachment_links,
             client=client,
             base_dir=project_root,
+            allowed_dir=project_root,
         )
         logger.info("入库阶段图片多模态解析成功：%s", title)
         return text
@@ -670,11 +694,17 @@ async def _upsert_notice_item(
         stats.failures.append(f"通知缺少 fetched_at，已使用入库时间：{title}")
     content_hash = compute_notice_content_hash(title, content, attachment_links)
     publish_date = parse_date_value(item.get("publish_date"))
-    is_expired = bool(item.get("is_expired", False)) or is_notice_expired(
+    rule_expired = bool(item.get("is_expired", False)) or is_notice_expired(
         notice_type,
         title=title,
         content=content,
         publish_date=publish_date,
+    )
+    # 人工标记/归档的覆盖值优先；override 为 None 时按规则正常自动过期。
+    is_expired = (
+        bool(existing.is_expired_override)
+        if existing is not None and existing.is_expired_override is not None
+        else rule_expired
     )
 
     if existing is None:
@@ -689,6 +719,7 @@ async def _upsert_notice_item(
             content_hash=content_hash,
             attachment_links=attachment_links,
             is_expired=is_expired,
+            is_expired_override=None,
             embedding=None,
         )
         session.add(snapshot)
@@ -739,8 +770,15 @@ async def _upsert_notice_item(
 
 
 async def _sync_default_checklists(session: AsyncSession, stats: IngestionStats) -> None:
+    tombstoned_names = set(
+        await session.scalars(select(ProcessChecklistTombstone.process_name))
+    )
     for item in DEFAULT_PROCESS_CHECKLISTS:
         process_name = item["process_name"]
+        if process_name in tombstoned_names:
+            stats.checklists_skipped += 1
+            stats.checklists_suppressed += 1
+            continue
         existing = await session.scalar(
             select(ProcessChecklist).where(ProcessChecklist.process_name == process_name)
         )
@@ -841,6 +879,17 @@ async def _process_relations(
         by_title.setdefault(normalize_title(document.title), []).append(document)
 
     repealed_ids: set[int] = set()
+    tombstone_rows = await session.execute(
+        select(
+            PolicyRelationTombstone.new_doc_id,
+            PolicyRelationTombstone.old_doc_id,
+            PolicyRelationTombstone.relation_type,
+        )
+    )
+    tombstoned_relations = {
+        (int(new_id), int(old_id), str(relation_type))
+        for new_id, old_id, relation_type in tombstone_rows.all()
+    }
     for document in documents:
         if not document.raw_text:
             continue
@@ -861,6 +910,12 @@ async def _process_relations(
                     candidate.old_doc_number,
                     candidate.old_title,
                 )
+                continue
+
+            relation_key = (document.id, target.id, candidate.relation_type)
+            if relation_key in tombstoned_relations:
+                # 管理员手工删除过的关系不得被同步重放复活。
+                stats.relations_suppressed += 1
                 continue
 
             existing_relation = await session.scalar(
@@ -885,7 +940,11 @@ async def _process_relations(
                 )
                 stats.relations_created += 1
 
-            if candidate.relation_type == "repeals" and target.status != "repealed":
+            if (
+                candidate.relation_type in {"repeals", "supersedes"}
+                and target.status != "repealed"
+                and target.status_override not in VALID_STATUSES
+            ):
                 target.status = "repealed"
                 repealed_ids.add(target.id)
                 stats.policies_marked_repealed += 1
@@ -922,6 +981,7 @@ async def ingest_corpus(
     notices_manifest: Path | None = None,
     project_root: Path | None = None,
     notice_source_urls: set[str] | None = None,
+    notice_blocklist_path: Path | None = None,
 ) -> IngestionStats:
     """读取核验清单并完成幂等入库；调用方负责最终 commit。
 
@@ -958,7 +1018,7 @@ async def ingest_corpus(
             if notice_source_urls is not None
             else None
         )
-        blocked_urls = notice_blocklist.read_blocked_notice_urls()
+        blocked_urls = notice_blocklist.read_blocked_notice_urls(notice_blocklist_path)
         for item in read_manifest(manifest_path):
             source_url = _text(item.get("source_url")) or ""
             if allowed_urls is not None and source_url not in allowed_urls:

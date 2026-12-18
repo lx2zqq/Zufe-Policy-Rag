@@ -635,9 +635,12 @@ async def test_admin_parse_image_updates_content_and_index(
         notice_ids: list[int],
         force: bool,
         base_dir: Path | None = None,
+        allowed_dir: Path | None = None,
+        allow_local: bool = True,
     ) -> ImageNoticeStats:
         assert notice_ids == [ids["notice"]]
         assert force is True
+        assert allow_local is False
         notice = await session.get(NoticeSnapshot, ids["notice"])
         assert notice is not None
         notice.content = (

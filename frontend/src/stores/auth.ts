@@ -1,8 +1,18 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { fetchMeApi, loginApi, registerApi, updateProfileApi } from '@/api/auth'
-import type { ProfileUpdatePayload } from '@/api/auth'
+import {
+  changePasswordApi,
+  fetchMeApi,
+  loginApi,
+  registerApi,
+  updateProfileApi,
+} from '@/api/auth'
+import type {
+  ChangePasswordPayload,
+  PasswordChangeResponse,
+  ProfileUpdatePayload,
+} from '@/api/auth'
 import { TOKEN_STORAGE_KEY, clearToken, readToken, saveToken } from '@/api/token'
 import type { AuthResponse, LoginPayload, RegisterPayload, User } from '@/api/types'
 import { useAssistanceStore } from '@/stores/assistance'
@@ -77,6 +87,18 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function changePassword(
+    payload: ChangePasswordPayload,
+  ): Promise<PasswordChangeResponse> {
+    const response = await changePasswordApi(payload)
+    // 后端改密后递增 token_version 使旧 JWT 失效，需立即保存新 token 避免下一次请求 401。
+    if (response.access_token) {
+      token.value = response.access_token
+      saveToken(response.access_token)
+    }
+    return response
+  }
+
   function logout(): void {
     token.value = null
     user.value = null
@@ -126,6 +148,7 @@ export const useAuthStore = defineStore('auth', () => {
     register,
     fetchCurrentUser,
     updateProfile,
+    changePassword,
     logout,
   }
 })

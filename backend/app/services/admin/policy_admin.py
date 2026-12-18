@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from app.core.errors import AppError
-from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.models.policy import (
+    PolicyChunk,
+    PolicyDocument,
+    PolicyRelation,
+    PolicyRelationTombstone,
+)
 from app.schemas.admin import PolicyUpdateRequest
 from app.services.ingestion.chunker import chunk_document
 from app.services.ingestion.metadata_extractor import (
@@ -139,11 +144,23 @@ async def upload_policy_document(
     if not issue_date:
         review_reasons.append("缺少正文落款/发文日期")
 
-    status = metadata.status or (
-        "pending_review" if review_reasons else extracted.status
+    existing_override = (
+        existing.status_override
+        if existing is not None
+        and existing.status_override in {"effective", "repealed", "pending_review"}
+        else None
     )
-    if existing is not None and metadata.status is None and existing.status == "repealed":
-        status = "repealed"
+    if metadata.status is not None:
+        status = metadata.status
+        status_override: str | None = metadata.status
+    else:
+        status = "pending_review" if review_reasons else extracted.status
+        if existing is not None:
+            if existing_override is not None:
+                status = existing_override
+            elif existing.status == "repealed":
+                status = "repealed"
+        status_override = existing_override
 
     chunks = chunk_document(
         parsed.text,
@@ -167,6 +184,7 @@ async def upload_policy_document(
         "issue_date": issue_date,
         "effective_date": effective_date,
         "status": status,
+        "status_override": status_override,
         "applicable_grades": grades,
         "applicable_student_types": student_types,
         "raw_text": parsed.text,
@@ -231,6 +249,9 @@ async def update_policy_metadata(
         if field_name == "doc_number" and value:
             value = normalize_doc_number(value)
         setattr(document, field_name, value)
+    if "status" in fields:
+        # 管理端显式修改效力状态后记录覆盖值，避免同步重放或自动废止改写。
+        document.status_override = document.status
     await session.flush()
 
     chunks = list(
@@ -292,6 +313,14 @@ async def upsert_policy_relation(
             PolicyRelation.new_doc_id == new_doc_id,
             PolicyRelation.old_doc_id == old_doc_id,
             PolicyRelation.relation_type == relation_type,
+        )
+    )
+    # 管理员手工登记/重建同一关系时解除删除墓碑，允许后续同步正常维护。
+    await session.execute(
+        delete(PolicyRelationTombstone).where(
+            PolicyRelationTombstone.new_doc_id == new_doc_id,
+            PolicyRelationTombstone.old_doc_id == old_doc_id,
+            PolicyRelationTombstone.relation_type == relation_type,
         )
     )
     if relation is None:

@@ -23,8 +23,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import PROJECT_ROOT, settings
 from app.models.notice import NoticeSnapshot
 from app.services.embedding.service import EmbeddingStats, embed_notice_snapshots
+from app.services.ingestion import notice_blocklist
 from app.services.ingestion.image_notices import ImageNoticeStats, parse_image_notices
 from app.services.ingestion.ingestor import ingest_corpus
+from app.services.ingestion.notice_lock import (
+    notice_operation_running,
+    release_notice_operation,
+    try_acquire_notice_operation,
+)
 from app.services.ingestion.types import IngestionStats
 from app.services.ingestion.zufe_auth import resolve_auth_state_path
 from app.services.llm.deepseek import DeepSeekClient
@@ -384,8 +390,8 @@ class NoticeSyncService:
         manifest_path: str | Path | None = None,
         crawl_status_path: str | Path | None = None,
         project_root: str | Path | None = None,
+        blocklist_path: str | Path | None = None,
     ) -> None:
-        self._lock = asyncio.Lock()
         self.project_root = Path(project_root).expanduser().resolve() if project_root else (
             _configured_project_root()
         )
@@ -398,18 +404,23 @@ class NoticeSyncService:
         self.manifest_path = (
             Path(manifest_path).expanduser().resolve()
             if manifest_path is not None
-            else data_dir / "manifests" / "notices_manifest.json"
+            else notice_blocklist.resolve_notice_manifest_path()
         )
         self.crawl_status_path = (
             Path(crawl_status_path).expanduser().resolve()
             if crawl_status_path is not None
             else data_dir / "logs" / CRAWL_STATUS_FILENAME
         )
+        self.blocklist_path = (
+            Path(blocklist_path).expanduser().resolve()
+            if blocklist_path is not None
+            else None
+        )
         self.runner: CrawlerRunner = runner or self._run_default_crawler
 
     @property
     def is_running(self) -> bool:
-        return self._lock.locked()
+        return notice_operation_running()
 
     def auth_state_exists(self) -> bool:
         return resolve_auth_state_path().exists()
@@ -514,10 +525,9 @@ class NoticeSyncService:
         if since_days is not None and since_days < 1:
             raise NoticeSyncError("since_days 必须大于 0")
         explicit_since_date = _coerce_since_date(since_date)
-        if self._lock.locked():
+        if not try_acquire_notice_operation():
             raise NoticeSyncInProgressError("已有通知同步任务正在执行，请稍后重试")
-
-        async with self._lock:
+        try:
             return await self._run_locked(
                 session,
                 mode=mode,
@@ -525,6 +535,8 @@ class NoticeSyncService:
                 since_date=explicit_since_date,
                 trigger=trigger,
             )
+        finally:
+            release_notice_operation()
 
     async def _run_locked(
         self,
@@ -551,18 +563,22 @@ class NoticeSyncService:
                 # 公开栏目每个成功日都会推进水位线；认证栏目会话过期期间不会推进。
                 watermark = public_anchor
                 if self.auth_state_exists():
-                    if auth_anchor is not None and (
-                        public_anchor is None or auth_anchor < public_anchor
-                    ):
-                        watermark = auth_anchor
-                    elif auth_anchor is None:
+                    if auth_anchor is not None:
+                        if public_anchor is None or auth_anchor < public_anchor:
+                            watermark = auth_anchor
+                    else:
                         # 状态文件尚无认证水位线（含旧文件手动刷新会话后 auth_expired
-                        # 被清除的场景）：首次增量同步拉长回溯窗口补抓历史漏抓。
+                        # 被清除的场景）：回溯 7 天补抓，但不得覆盖更早的公开水位线。
                         fallback_days = max(
                             since_days or DEFAULT_SINCE_DAYS,
                             AUTH_WATERMARK_FALLBACK_DAYS,
                         )
-                        watermark = today - timedelta(days=fallback_days)
+                        fallback_anchor = today - timedelta(days=fallback_days)
+                        watermark = (
+                            fallback_anchor
+                            if public_anchor is None
+                            else min(public_anchor, fallback_anchor)
+                        )
                 watermark_since = (
                     watermark - timedelta(days=1) if watermark is not None else None
                 )
@@ -598,6 +614,7 @@ class NoticeSyncService:
                         notices_manifest=self.manifest_path,
                         project_root=self.project_root,
                         notice_source_urls=changed_urls,
+                        notice_blocklist_path=self.blocklist_path,
                     )
                     await session.commit()
                 else:
@@ -612,6 +629,7 @@ class NoticeSyncService:
                     session,
                     notices_manifest=self.manifest_path,
                     project_root=self.project_root,
+                    notice_blocklist_path=self.blocklist_path,
                 )
                 await session.commit()
 
@@ -758,6 +776,7 @@ class NoticeSyncService:
                 client=client,
                 notice_ids=notice_ids,
                 base_dir=self.project_root,
+                allowed_dir=self.project_root,
             )
             await session.commit()
             return stats

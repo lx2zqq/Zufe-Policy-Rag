@@ -54,6 +54,8 @@ class PolicyDocument(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="pending_review", server_default="pending_review"
     )
+    # 管理端显式设置效力状态时写入，同步重放与自动废止不得覆盖。
+    status_override: Mapped[str | None] = mapped_column(String(20), nullable=True)
     applicable_grades: Mapped[list[str]] = mapped_column(
         JSON_TYPE,
         nullable=False,
@@ -96,6 +98,29 @@ class PolicyRelation(Base, CreatedAtMixin):
     )
     relation_type: Mapped[str] = mapped_column(String(20), nullable=False)
     evidence_clause: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class PolicyRelationTombstone(Base, CreatedAtMixin):
+    """手工删除的关系墓碑，防止同步重放依据正文重新抽出同一关系。"""
+
+    __tablename__ = "policy_relation_tombstones"
+    __table_args__ = (
+        UniqueConstraint(
+            "new_doc_id",
+            "old_doc_id",
+            "relation_type",
+            name="uq_policy_relation_tombstones_new_old_type",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    new_doc_id: Mapped[int] = mapped_column(
+        ID_TYPE, ForeignKey("policy_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    old_doc_id: Mapped[int] = mapped_column(
+        ID_TYPE, ForeignKey("policy_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    relation_type: Mapped[str] = mapped_column(String(20), nullable=False)
 
 
 class PolicyChunk(Base, CreatedAtMixin):

@@ -1,5 +1,7 @@
 """路由公共依赖：当前用户、管理员权限与问答服务。"""
 
+from pathlib import Path
+
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +11,8 @@ from app.core.errors import AppError
 from app.core.security import decode_access_token
 from app.models.user import User
 from app.services.admin.notice_refresh import NoticeRefreshService
+from app.services.auth_rate_limit import AuthRateLimiter
+from app.services.ingestion import notice_blocklist
 from app.services.ingestion.notice_sync import NoticeSyncService
 from app.services.llm import LLMClients
 from app.services.qa.rate_limit import QaRateLimiter
@@ -38,6 +42,22 @@ async def _resolve_user_from_credentials(
             status_code=401,
             code="USER_NOT_FOUND",
             message="登录用户不存在，请重新登录",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        token_version = int(payload.get("tv", 1))
+    except (TypeError, ValueError) as exc:
+        raise AppError(
+            status_code=401,
+            code="INVALID_TOKEN",
+            message="登录凭证无效，请重新登录",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    if token_version != int(user.token_version or 1):
+        raise AppError(
+            status_code=401,
+            code="TOKEN_REVOKED",
+            message="登录凭证已失效，请重新登录",
             headers={"WWW-Authenticate": "Bearer"},
         )
     if not user.is_active:
@@ -124,6 +144,24 @@ def get_llm_clients(request: Request) -> LLMClients:
             message="外部模型服务尚未初始化，请稍后重试",
         )
     return clients
+
+
+def get_auth_rate_limiter(request: Request) -> AuthRateLimiter:
+    """每个应用实例持有独立的认证限流器，测试之间互不影响。"""
+
+    limiter = getattr(request.app.state, "auth_rate_limiter", None)
+    if limiter is None:
+        limiter = AuthRateLimiter()
+        request.app.state.auth_rate_limiter = limiter
+    return limiter
+
+
+def get_notice_blocklist_path() -> Path:
+    return notice_blocklist.resolve_notice_blocklist_path()
+
+
+def get_notice_manifest_path() -> Path:
+    return notice_blocklist.resolve_notice_manifest_path()
 
 
 def get_notice_refresh_service() -> NoticeRefreshService:

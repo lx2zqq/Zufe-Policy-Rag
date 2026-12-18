@@ -13,6 +13,9 @@ export interface ChangePasswordPayload {
 
 export interface PasswordChangeResponse {
   message: string
+  access_token?: string | null
+  token_type?: 'bearer'
+  expires_in?: number | null
 }
 
 export async function loginApi(payload: LoginPayload): Promise<AuthResponse> {

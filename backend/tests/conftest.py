@@ -1,7 +1,10 @@
-"""pytest 公共夹具：隔离 SQLite 内存库与 FastAPI 测试客户端。"""
+"""pytest 公共夹具：隔离 SQLite 内存库、临时数据目录与 FastAPI 测试客户端。"""
 
+import atexit
 import os
+import shutil
 import sys
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -20,6 +23,11 @@ os.environ["DATABASE_URL"] = "sqlite+aiosqlite://"
 os.environ["ADMIN_PASSWORD"] = "test-admin-password"
 os.environ["NOTICE_SYNC_ENABLED"] = "false"
 os.environ["NOTICE_SEMESTER_START_DATE"] = "2026-09-01"
+
+# 单元测试不得写入仓库默认 data/ 目录；需要自定义路径的用例自行覆盖依赖或环境变量。
+_TEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="zufe-policy-rag-test-data-"))
+atexit.register(shutil.rmtree, _TEST_DATA_DIR, ignore_errors=True)
+os.environ["APP_DATA_DIR"] = str(_TEST_DATA_DIR)
 
 from app.core.database import get_db  # noqa: E402
 from app.main import create_app  # noqa: E402

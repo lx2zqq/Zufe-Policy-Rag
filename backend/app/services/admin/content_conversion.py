@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.services.ingestion import notice_blocklist
 from app.services.ingestion.chunker import chunk_document
 from app.services.ingestion.metadata_extractor import extract_metadata, normalize_doc_number
 from app.services.ingestion.notice_chunker import replace_notice_chunks
@@ -47,6 +48,8 @@ class ConversionResult:
     notice: NoticeSnapshot | None = None
     document: PolicyDocument | None = None
     migrated_checklists: list[int] = field(default_factory=list)
+    # 通知转政策时写入的黑名单/清单快照，调用方提交失败时据此回滚文件。
+    governance_snapshot: notice_blocklist.GovernanceFileSnapshot | None = None
 
 
 def _text(value: Any) -> str | None:
@@ -269,8 +272,10 @@ async def convert_notice_to_policy(
     category: str | None = None,
     status: str | None = None,
     applicable_grades: list[str] | None = None,
+    blocklist_path: str | Path | None = None,
+    manifest_path: str | Path | None = None,
 ) -> ConversionResult:
-    """把通知快照转为政策文档，删除通知及其切片。"""
+    """把通知快照转为政策文档，删除通知及其切片并阻止通知同步复活。"""
 
     notice = await session.get(NoticeSnapshot, notice_id)
     if notice is None:
@@ -367,6 +372,7 @@ async def convert_notice_to_policy(
         applicable_student_types=student_types,
         raw_text=content,
         content_hash=content_hash,
+        status_override=final_status if status is not None else None,
     )
     session.add(document)
     await session.flush()
@@ -396,6 +402,18 @@ async def convert_notice_to_policy(
     )
     await session.delete(notice)
     await session.flush()
+    try:
+        governance_snapshot = notice_blocklist.block_and_remove_notice_urls(
+            {notice_source_url},
+            blocklist_path=blocklist_path,
+            manifest_path=manifest_path,
+        )
+    except OSError as exc:
+        raise AppError(
+            500,
+            "NOTICE_GOVERNANCE_FAILED",
+            "更新通知黑名单或核验清单失败，请稍后重试",
+        ) from exc
 
     return ConversionResult(
         source_kind="notice",
@@ -405,6 +423,7 @@ async def convert_notice_to_policy(
         source_url=notice_source_url,
         document=document,
         migrated_checklists=migrated,
+        governance_snapshot=governance_snapshot,
     )
 
 

@@ -25,6 +25,7 @@ from app.models.base import EMBEDDING_TYPE, ID_TYPE, JSON_TYPE, Base, CreatedAtM
 class NoticeSnapshot(Base):
     __tablename__ = "notice_snapshots"
     __table_args__ = (
+        UniqueConstraint("source_url", name="uq_notice_snapshots_source_url"),
         CheckConstraint(
             "source_portal IN ('open', 'zufe', 'xsgl', 'jwc')", name="source_portal"
         ),
@@ -61,6 +62,10 @@ class NoticeSnapshot(Base):
     )
     is_expired: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # 人工标记过期/归档时写入；非 None 时同步重放不再按规则自动改写。
+    is_expired_override: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=None
     )
     # 长期保留的通知跳过学期归档与自动清理。
     is_pinned: Mapped[bool] = mapped_column(
@@ -129,3 +134,18 @@ class ProcessChecklist(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+class ProcessChecklistTombstone(Base, CreatedAtMixin):
+    """手工删除/改名后的流程名称墓碑，防止同步重放重建默认清单。"""
+
+    __tablename__ = "process_checklist_tombstones"
+    __table_args__ = (
+        UniqueConstraint(
+            "process_name",
+            name="uq_process_checklist_tombstones_process_name",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    process_name: Mapped[str] = mapped_column(String(200), nullable=False)

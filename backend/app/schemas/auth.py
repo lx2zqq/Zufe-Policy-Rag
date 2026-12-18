@@ -114,6 +114,10 @@ class ChangePasswordRequest(BaseModel):
 
 class PasswordChangeResponse(BaseModel):
     message: str
+    # 改密后旧 token 立即失效，同时签发携带新 token_version 的凭证供前端无缝续期。
+    access_token: str | None = None
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int | None = None
 
 
 class AuthResponse(BaseModel):

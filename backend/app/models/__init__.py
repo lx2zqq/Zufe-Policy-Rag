@@ -9,8 +9,18 @@ from app.models.assistance import (
 )
 from app.models.base import Base
 from app.models.feedback import Feedback
-from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
-from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.models.notice import (
+    NoticeChunk,
+    NoticeSnapshot,
+    ProcessChecklist,
+    ProcessChecklistTombstone,
+)
+from app.models.policy import (
+    PolicyChunk,
+    PolicyDocument,
+    PolicyRelation,
+    PolicyRelationTombstone,
+)
 from app.models.qa import QaRecord, QaSession
 from app.models.user import User
 
@@ -26,8 +36,10 @@ __all__ = [
     "PolicyEvaluation",
     "PolicyEvaluationItem",
     "PolicyRelation",
+    "PolicyRelationTombstone",
     "PolicyRule",
     "ProcessChecklist",
+    "ProcessChecklistTombstone",
     "QaRecord",
     "QaSession",
     "User",

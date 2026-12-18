@@ -1,6 +1,6 @@
 """用户表。"""
 
-from sqlalchemy import Boolean, CheckConstraint, String, UniqueConstraint, text
+from sqlalchemy import Boolean, CheckConstraint, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import ID_TYPE, Base, CreatedAtMixin
@@ -25,4 +25,8 @@ class User(Base, CreatedAtMixin):
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    # 改密/重置密码时递增，使已签发 JWT 中的 tv 失配并被吊销。
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
     )
