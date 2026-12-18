@@ -20,6 +20,7 @@ import { createTask, TASK_ITEM_TYPE_LABELS } from '@/api/tasks'
 import type { PersonalTask } from '@/api/tasks'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
+import { useAssistanceStore } from '@/stores/assistance'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage } from '@/utils/display'
 
@@ -40,9 +41,11 @@ const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   saved: [evaluation: EvaluationDetailResponse]
   'task-created': [task: PersonalTask]
+  'navigate-source': []
 }>()
 
 const router = useRouter()
+const assistanceStore = useAssistanceStore()
 const freshness = useFreshnessStore()
 
 const schemaLoading = ref(false)
@@ -50,6 +53,7 @@ const schemaError = ref('')
 const ruleNeedsReview = ref(false)
 const schemaData = ref<ScenarioSchemaResponse | null>(null)
 const formValues = reactive<Record<string, unknown>>({})
+const expandedHelp = reactive<Record<string, boolean>>({})
 
 const previewLoading = ref(false)
 const previewError = ref('')
@@ -78,6 +82,24 @@ const canSubmitPreview = computed(
     !ruleNeedsReview.value &&
     previewedRevision.value === currentInputRevision.value,
 )
+
+const isPreviewComplete = computed(
+  () =>
+    Boolean(previewResult.value) &&
+    previewResult.value!.overall_status !== 'incomplete' &&
+    previewResult.value!.missing_fields.length === 0,
+)
+
+const canGenerateTask = computed(
+  () => canSubmitPreview.value && isPreviewComplete.value,
+)
+
+const saveButtonLabel = computed(() => {
+  if (savedEvaluation.value) {
+    return isPreviewComplete.value ? '已保存报告' : '已暂存进度'
+  }
+  return isPreviewComplete.value ? '保存核对报告' : '暂存进度'
+})
 
 const visibleFields = computed<InputFieldSpec[]>(() => {
   const fields = schemaData.value?.input_schema.fields ?? []
@@ -111,7 +133,7 @@ function clearDebounce(): void {
   }
 }
 
-function resetFormValues(schema: ScenarioSchemaResponse): void {
+function resetToDefaults(schema: ScenarioSchemaResponse): void {
   for (const key of Object.keys(formValues)) {
     delete formValues[key]
   }
@@ -123,13 +145,39 @@ function resetFormValues(schema: ScenarioSchemaResponse): void {
       formValues[key] = val
     }
   }
-  if (props.initialInputs) {
-    for (const [key, val] of Object.entries(props.initialInputs)) {
-      if (key in formValues && val !== undefined) {
-        formValues[key] = val
-      }
+}
+
+function applyValuesToForm(values: Record<string, unknown>): void {
+  for (const [key, val] of Object.entries(values)) {
+    if (key in formValues && val !== undefined) {
+      formValues[key] = val
     }
   }
+  clearHiddenFieldValues()
+}
+
+function initFormValues(schema: ScenarioSchemaResponse): void {
+  resetToDefaults(schema)
+  if (props.initialInputs) {
+    applyValuesToForm(props.initialInputs)
+    return
+  }
+  const draft = assistanceStore.getDraft(schema.rule_key)
+  if (draft) {
+    applyValuesToForm(draft)
+  }
+}
+
+function persistDraft(): void {
+  const ruleKey = schemaData.value?.rule_key
+  if (!ruleKey) {
+    return
+  }
+  assistanceStore.saveDraft(ruleKey, { ...formValues })
+}
+
+function toggleFieldHelp(key: string): void {
+  expandedHelp[key] = !expandedHelp[key]
 }
 
 async function loadSchema(ruleKey: string): Promise<void> {
@@ -141,6 +189,9 @@ async function loadSchema(ruleKey: string): Promise<void> {
   previewError.value = ''
   previewResult.value = null
   savedEvaluation.value = null
+  for (const key of Object.keys(expandedHelp)) {
+    delete expandedHelp[key]
+  }
 
   try {
     const data = await getScenarioSchema(ruleKey)
@@ -148,7 +199,7 @@ async function loadSchema(ruleKey: string): Promise<void> {
       return
     }
     schemaData.value = data
-    resetFormValues(data)
+    initFormValues(data)
     currentInputRevision.value += 1
     previewedRevision.value = -1
     previewResult.value = null
@@ -260,12 +311,14 @@ function clearHiddenFieldValues(): void {
 function setBooleanField(key: string, value: boolean | null): void {
   formValues[key] = value
   clearHiddenFieldValues()
+  persistDraft()
   schedulePreview()
 }
 
 function handleSelectChange(key: string, value: unknown): void {
   formValues[key] = value === undefined || value === '' ? null : value
   clearHiddenFieldValues()
+  persistDraft()
   schedulePreview()
 }
 
@@ -274,6 +327,7 @@ function handleNumberInput(field: InputFieldSpec, raw: string): void {
   if (!trimmed) {
     formValues[field.key] = null
     clearHiddenFieldValues()
+    persistDraft()
     schedulePreview()
     return
   }
@@ -284,13 +338,40 @@ function handleNumberInput(field: InputFieldSpec, raw: string): void {
     formValues[field.key] = trimmed
   }
   clearHiddenFieldValues()
+  persistDraft()
   schedulePreview()
 }
 
 function handleTextInput(key: string, raw: string): void {
   formValues[key] = raw.trim() ? raw : null
   clearHiddenFieldValues()
+  persistDraft()
   schedulePreview()
+}
+
+function handleResetForm(): void {
+  const schema = schemaData.value
+  if (!schema) {
+    return
+  }
+  assistanceStore.clearDraft(schema.rule_key)
+  resetToDefaults(schema)
+  for (const key of Object.keys(expandedHelp)) {
+    delete expandedHelp[key]
+  }
+  savedEvaluation.value = null
+  previewResult.value = null
+  previewedRevision.value = -1
+  previewError.value = ''
+  currentInputRevision.value += 1
+  clearDebounce()
+  void runPreviewNow()
+}
+
+function handleNavigateSource(): void {
+  persistDraft()
+  emit('navigate-source')
+  drawerVisible.value = false
 }
 
 async function handleSaveReport(
@@ -310,7 +391,9 @@ async function handleSaveReport(
     freshness.bumpTasks()
     emit('saved', detail)
     if (!options.silent) {
-      ElMessage.success('已保存核对报告快照')
+      const isIncomplete =
+        detail.overall_status === 'incomplete' || detail.missing_fields.length > 0
+      ElMessage.success(isIncomplete ? '已暂存核对进度' : '已保存核对报告快照')
     }
     return detail
   } catch (error) {
@@ -322,7 +405,7 @@ async function handleSaveReport(
 }
 
 async function handleGenerateTask(): Promise<void> {
-  if (!schemaData.value || creatingTask.value || !canSubmitPreview.value) {
+  if (!schemaData.value || creatingTask.value || !canGenerateTask.value) {
     return
   }
   creatingTask.value = true
@@ -360,37 +443,6 @@ async function handleGenerateTask(): Promise<void> {
   } finally {
     creatingTask.value = false
   }
-}
-
-function askWithPublicSources(): void {
-  const schema = schemaData.value
-  if (!schema) {
-    return
-  }
-  const sourceRefs = (previewResult.value?.sources ?? schema.sources)
-    .slice(0, 3)
-    .map((src) => {
-      if (src.kind === 'policy') {
-        const parts = [
-          src.doc_number || '',
-          `《${src.title}》`,
-          src.clause_number || '',
-        ].filter(Boolean)
-        return parts.join('')
-      }
-      return `《${src.title}》`
-    })
-    .join('、')
-
-  const draftText = sourceRefs
-    ? `关于「${schema.title}」，结合公开依据 ${sourceRefs}，请帮我进一步解释适用条件和办理注意事项。`
-    : `关于「${schema.title}」，请帮我进一步解释公开政策依据和办理注意事项。`
-
-  drawerVisible.value = false
-  void router.push({
-    path: '/chat',
-    query: { draft: draftText },
-  })
 }
 
 function goTasks(): void {
@@ -439,7 +491,13 @@ function goTasks(): void {
       <section class="form-section">
         <div class="section-head">
           <h4>个人条件填写</h4>
-          <span class="section-hint">未填写项默认留空，不会自动填 0 或否</span>
+          <button
+            type="button"
+            class="reset-link-btn"
+            @click="handleResetForm"
+          >
+            重置
+          </button>
         </div>
 
         <ErrorBanner
@@ -456,10 +514,24 @@ function goTasks(): void {
             :class="{ 'is-missing-focus': missingFieldSet.has(field.key) }"
           >
             <div class="field-label-row">
-              <label :for="`assist-${field.key}`">
-                {{ field.label }}
-                <em v-if="field.required">*</em>
-              </label>
+              <div class="field-label-main">
+                <label :for="`assist-${field.key}`">
+                  {{ field.label }}
+                  <em v-if="field.required">*</em>
+                </label>
+                <button
+                  v-if="field.help_text"
+                  type="button"
+                  class="help-toggle-btn"
+                  :class="{ 'is-active': Boolean(expandedHelp[field.key]) }"
+                  :title="field.help_text"
+                  :aria-label="`查看「${field.label}」填报说明`"
+                  :aria-expanded="Boolean(expandedHelp[field.key])"
+                  @click="toggleFieldHelp(field.key)"
+                >
+                  ?
+                </button>
+              </div>
               <span v-if="formValues[field.key] === null" class="unfilled-tag">未填写</span>
             </div>
 
@@ -530,7 +602,9 @@ function goTasks(): void {
               @update:model-value="handleTextInput(field.key, $event)"
             />
 
-            <p v-if="field.help_text" class="field-help">{{ field.help_text }}</p>
+            <p v-if="field.help_text && expandedHelp[field.key]" class="field-help">
+              {{ field.help_text }}
+            </p>
           </div>
         </div>
       </section>
@@ -558,7 +632,7 @@ function goTasks(): void {
           :advisory-notes="previewResult.advisory_notes"
           :missing-fields="previewResult.missing_fields"
           :disclaimer="previewResult.disclaimer"
-          @navigate-source="drawerVisible = false"
+          @navigate-source="handleNavigateSource"
         />
 
         <div
@@ -578,13 +652,12 @@ function goTasks(): void {
 
     <template v-if="schemaData && !schemaError" #footer>
       <div class="drawer-foot">
-        <button
-          type="button"
-          class="foot-link-btn"
-          @click="askWithPublicSources"
+        <span
+          v-if="previewResult && !previewLoading && !previewError && !isPreviewComplete"
+          class="foot-hint"
         >
-          带公开条款回问答追问
-        </button>
+          补全必填条件后可生成办理事项
+        </span>
 
         <div class="foot-primary-actions">
           <el-button
@@ -599,16 +672,24 @@ function goTasks(): void {
             :disabled="!canSubmitPreview"
             @click="handleSaveReport()"
           >
-            {{ savedEvaluation ? '已保存报告' : '保存核对报告' }}
+            {{ saveButtonLabel }}
           </el-button>
-          <el-button
-            type="primary"
-            :loading="creatingTask"
-            :disabled="!canSubmitPreview"
-            @click="handleGenerateTask"
+          <el-tooltip
+            content="补全必填条件后可生成办理事项"
+            placement="top"
+            :disabled="!previewResult || isPreviewComplete || previewLoading"
           >
-            生成个人办理事项
-          </el-button>
+            <span class="foot-btn-wrap">
+              <el-button
+                type="primary"
+                :loading="creatingTask"
+                :disabled="!canGenerateTask"
+                @click="handleGenerateTask"
+              >
+                生成个人办理事项
+              </el-button>
+            </span>
+          </el-tooltip>
         </div>
       </div>
     </template>
@@ -708,10 +789,27 @@ function goTasks(): void {
   font-weight: 600;
 }
 
-.section-hint,
 .preview-sync {
   color: var(--ink-faint);
   font-size: 12px;
+}
+
+.reset-link-btn {
+  padding: 2px 6px;
+  color: var(--ink-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.reset-link-btn:hover {
+  color: var(--indigo);
+  background: var(--indigo-faint);
 }
 
 .field-grid {
@@ -739,10 +837,46 @@ function goTasks(): void {
   margin-bottom: 8px;
 }
 
+.field-label-main {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
 .field-label-row label {
   color: var(--ink);
   font-size: 13.5px;
   font-weight: 500;
+}
+
+.help-toggle-btn {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  color: var(--ink-faint);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  place-items: center;
+  transition:
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.help-toggle-btn:hover,
+.help-toggle-btn.is-active {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.25);
 }
 
 .field-label-row em {
@@ -885,18 +1019,13 @@ function goTasks(): void {
   width: 100%;
 }
 
-.foot-link-btn {
-  padding: 0;
-  color: var(--indigo);
-  background: transparent;
-  border: 0;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
+.foot-hint {
+  color: var(--ink-faint);
+  font-size: 12.5px;
 }
 
-.foot-link-btn:hover {
-  text-decoration: underline;
+.foot-btn-wrap {
+  display: inline-flex;
 }
 
 .foot-primary-actions {
@@ -904,6 +1033,7 @@ function goTasks(): void {
   flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
+  margin-left: auto;
 }
 
 @media (max-width: 640px) {
@@ -914,11 +1044,17 @@ function goTasks(): void {
 
   .foot-primary-actions {
     justify-content: stretch;
+    margin-left: 0;
   }
 
-  .foot-primary-actions :deep(.el-button) {
+  .foot-primary-actions :deep(.el-button),
+  .foot-btn-wrap {
     flex: 1;
     margin-left: 0;
+  }
+
+  .foot-btn-wrap :deep(.el-button) {
+    width: 100%;
   }
 }
 </style>

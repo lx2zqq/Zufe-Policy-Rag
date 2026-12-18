@@ -60,6 +60,8 @@ export interface ChatMessage {
 
 let sequence = 0
 
+const HIDDEN_TRACE_STAGES = new Set(['fallback_suppressed'])
+
 function nextId(prefix: string): string {
   sequence += 1
   return `${prefix}-${Date.now()}-${sequence}`
@@ -350,11 +352,8 @@ export const useChatStore = defineStore('chat', () => {
             if (!isCurrentRun()) {
               return
             }
-            // 路由/回退抑制属于内部调度细节，普通学生端不展示，避免暴露模式标签。
-            if (
-              !auth.isAdmin &&
-              (trace.stage === 'routing' || trace.stage === 'fallback_suppressed')
-            ) {
+            // 仅过滤纯内部运维/降级抑制节点，保留路由与检索步骤展示。
+            if (HIDDEN_TRACE_STAGES.has(trace.stage)) {
               return
             }
             upsertTraceStep(assistant.traceSteps, trace)
@@ -528,12 +527,9 @@ export const useChatStore = defineStore('chat', () => {
       const trace = record.trace
       const warnings = parseWarnings(trace.warnings)
       const rawHistorySteps = traceStepsFromHistory(trace)
-      const traceSteps = auth.isAdmin
-        ? rawHistorySteps
-        : rawHistorySteps.filter(
-            (step) =>
-              step.stage !== 'routing' && step.stage !== 'fallback_suppressed',
-          )
+      const traceSteps = rawHistorySteps.filter(
+        (step) => !step.stage || !HIDDEN_TRACE_STAGES.has(step.stage),
+      )
       result.push({
         localId: nextId('assistant'),
         role: 'assistant',

@@ -5,6 +5,7 @@ import { fetchMeApi, loginApi, registerApi, updateProfileApi } from '@/api/auth'
 import type { ProfileUpdatePayload } from '@/api/auth'
 import { TOKEN_STORAGE_KEY, clearToken, readToken, saveToken } from '@/api/token'
 import type { AuthResponse, LoginPayload, RegisterPayload, User } from '@/api/types'
+import { useAssistanceStore } from '@/stores/assistance'
 import { useChatStore } from '@/stores/chat'
 import { useFreshnessStore } from '@/stores/freshness'
 
@@ -35,6 +36,7 @@ export const useAuthStore = defineStore('auth', () => {
       // 切换账号后丢弃上一账号的会话与消息，避免串对话。
       useChatStore().reset()
       useFreshnessStore().reset()
+      useAssistanceStore().reset()
       return session.user
     } finally {
       loading.value = false
@@ -49,6 +51,7 @@ export const useAuthStore = defineStore('auth', () => {
       // 新注册账号同样清空游客/旧账号遗留的对话状态。
       useChatStore().reset()
       useFreshnessStore().reset()
+      useAssistanceStore().reset()
       return session.user
     } finally {
       loading.value = false
@@ -80,6 +83,7 @@ export const useAuthStore = defineStore('auth', () => {
     clearToken()
     useChatStore().reset()
     useFreshnessStore().reset()
+    useAssistanceStore().reset()
   }
 
   /**
@@ -98,6 +102,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     useChatStore().reset()
     useFreshnessStore().reset()
+    useAssistanceStore().reset()
     if (nextToken) {
       void fetchCurrentUser().catch(() => {
         // token 失效时由 HTTP/SSE 的 401 广播统一清理，避免多标签页重复登出。

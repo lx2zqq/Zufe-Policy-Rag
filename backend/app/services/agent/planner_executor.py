@@ -27,6 +27,19 @@ logger = logging.getLogger(__name__)
 
 TraceEmitter = Callable[[dict[str, Any]], Awaitable[None]]
 
+_TOOL_DISPLAY_NAMES: dict[str, str] = {
+    "search_policy": "政策检索",
+    "get_policy_clauses": "条款读取",
+    "compare_policy_versions": "版本对比",
+    "search_notices_and_calendar": "通知检索",
+    "get_process_checklist": "流程清单查询",
+    "ask_clarification": "补充确认",
+}
+
+
+def _tool_display_name(tool_name: str | None) -> str:
+    return _TOOL_DISPLAY_NAMES.get(tool_name or "", "检索工具")
+
 
 @dataclass(slots=True)
 class AgentRunResult:
@@ -97,10 +110,10 @@ class PlannerExecutor:
                     phase="planner",
                     status="error",
                     elapsed_ms=int((time.perf_counter() - started) * 1000),
-                    summary="Planner 模型调用失败",
+                    summary="分析规划服务调用失败",
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
-                state.mark_fallback("Planner 模型不可用")
+                state.mark_fallback("规划服务暂不可用")
                 break
 
             elapsed_ms = int((time.perf_counter() - started) * 1000)
@@ -125,14 +138,11 @@ class PlannerExecutor:
                     phase="planner",
                     status="error",
                     elapsed_ms=elapsed_ms,
-                    summary=(
-                        "Planner JSON 或 Schema 校验失败"
-                        f"（连续 {consecutive_invalid_json} 次）"
-                    ),
+                    summary=f"规划结果校验未通过（连续 {consecutive_invalid_json} 次）",
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                 if consecutive_invalid_json >= 2:
-                    state.mark_fallback("Planner 连续 2 次输出非法 JSON")
+                    state.mark_fallback("规划输出格式异常")
                     await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                     break
                 continue
@@ -144,7 +154,7 @@ class PlannerExecutor:
                     phase="planner",
                     status="ok",
                     elapsed_ms=elapsed_ms,
-                    summary="Planner 判断证据已足够，准备生成回答",
+                    summary="已收集足够依据，准备生成回答",
                     thought=decision.thought,
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
@@ -170,21 +180,24 @@ class PlannerExecutor:
                         "error": _summarize_exception(exc),
                     }
                 )
+                tool_label = _tool_display_name(decision.tool_name)
+                action_desc = (
+                    "参数校验未通过"
+                    if isinstance(exc, ToolValidationError)
+                    else "执行未通过"
+                )
                 state.add_trace(
                     phase="tool",
                     status="error",
                     elapsed_ms=int((time.perf_counter() - tool_started) * 1000),
-                    summary=(
-                        f"{decision.tool_name or '未知工具'}：{exc}"
-                        f"（连续 {consecutive_tool_errors} 次）"
-                    ),
+                    summary=f"{tool_label}{action_desc}（连续 {consecutive_tool_errors} 次）",
                     tool_name=decision.tool_name,
                     arguments=decision.tool_args,
                     thought=decision.thought,
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                 if consecutive_tool_errors >= 2:
-                    state.mark_fallback("工具参数连续校验失败")
+                    state.mark_fallback("检索参数异常")
                     await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                     break
                 continue
@@ -199,18 +212,19 @@ class PlannerExecutor:
                         "error": _summarize_exception(exc),
                     }
                 )
+                tool_label = _tool_display_name(decision.tool_name)
                 state.add_trace(
                     phase="tool",
                     status="error",
                     elapsed_ms=int((time.perf_counter() - tool_started) * 1000),
-                    summary=f"{decision.tool_name or '未知工具'}执行异常",
+                    summary=f"{tool_label}执行异常",
                     tool_name=decision.tool_name,
                     arguments=decision.tool_args,
                     thought=decision.thought,
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                 if consecutive_tool_errors >= 2:
-                    state.mark_fallback("工具连续执行失败")
+                    state.mark_fallback("检索调用异常")
                     await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                     break
                 continue
@@ -240,7 +254,7 @@ class PlannerExecutor:
                     phase="planner",
                     status="ok",
                     elapsed_ms=0,
-                    summary="达到最大步数，保留已收集证据并进入最终生成",
+                    summary="已完成多轮检索，基于已收集依据准备生成回答",
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
             else:
@@ -251,7 +265,7 @@ class PlannerExecutor:
             and not state.evidence_pool
             and not state.process_context
         ):
-            state.mark_fallback("Agent 未收集到可用于回答的证据")
+            state.mark_fallback("未收集到可用于回答的依据")
             await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
 
         return _build_result(state, model_calls)

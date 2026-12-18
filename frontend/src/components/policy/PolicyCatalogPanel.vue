@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
+
 import type { PolicyListItem } from '@/api/policies'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
@@ -10,7 +12,7 @@ import {
   statusToneClass,
 } from '@/utils/display'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     items: PolicyListItem[]
     loading: boolean
@@ -29,6 +31,21 @@ const emit = defineEmits<{
   open: [docId: number]
   'page-change': [page: number]
 }>()
+
+const listRef = ref<HTMLElement | null>(null)
+
+watch(
+  () => [props.selectedId, props.items, props.loading] as const,
+  async ([, , loading]) => {
+    if (loading || props.selectedId === null) {
+      return
+    }
+    await nextTick()
+    const activeRow = listRef.value?.querySelector<HTMLElement>('.policy-row.active')
+    activeRow?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  },
+  { flush: 'post', immediate: true },
+)
 
 function changePage(page: number): void {
   emit('page-change', page)
@@ -58,12 +75,12 @@ function changePage(page: number): void {
       </div>
     </div>
 
-    <div v-else class="policy-list">
+    <div v-else ref="listRef" class="policy-list">
       <article
         v-for="policy in items"
         :key="policy.id"
         class="policy-row"
-        :class="{ 'is-selected': selectedId === policy.id }"
+        :class="{ 'is-selected': selectedId === policy.id, active: selectedId === policy.id }"
         role="button"
         tabindex="0"
         :aria-label="`阅读政策：${policy.title}`"

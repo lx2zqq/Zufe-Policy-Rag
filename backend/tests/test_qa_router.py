@@ -693,3 +693,145 @@ async def test_step_elapsed_ms_measures_individual_step_duration() -> None:
     steps_by_stage = {step["stage"]: step for step in outcome.trace["steps"]}
     assert steps_by_stage["version"]["elapsed_ms"] >= 45
     assert steps_by_stage["retrieval"]["elapsed_ms"] < steps_by_stage["version"]["elapsed_ms"]
+
+
+@pytest.mark.asyncio
+async def test_planner_executor_trace_summaries_are_plain_chinese(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    import json
+
+    from app.services.agent.planner_executor import PlannerExecutor
+    from app.services.agent.state import AgentState
+    from app.services.agent.tools import ToolContext, build_default_registry
+    from app.services.retrieval.version_resolver import VersionResolver
+
+    class FailingDeepSeek:
+        async def chat(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("llm down")
+
+    def _assert_plain_chinese(result: Any) -> None:
+        forbidden = ("Planner", "Agent", "JSON", "Schema", "G2", "G3", "  ")
+        for step in result.state.trace_steps:
+            assert step.summary
+            for term in forbidden:
+                assert term not in step.summary, (term, step.summary)
+        if result.fallback_reason:
+            for term in forbidden:
+                assert term not in result.fallback_reason, (term, result.fallback_reason)
+
+    ids = await api_helpers._seed_corpus(api_db)
+    registry = build_default_registry()
+    async with api_db() as session:
+        context = ToolContext(
+            db=session,
+            retriever=api_helpers.FakeRetriever(
+                [api_helpers._policy_evidence(ids["old"], chunk_id=3)], [], []
+            ),
+            version_resolver=VersionResolver(),
+        )
+
+        # 1. 正常检索后 final 结束
+        final_res = await PlannerExecutor(
+            deepseek=api_helpers.ScriptedDeepSeek(
+                [
+                    json.dumps(
+                        {
+                            "thought": "检索政策",
+                            "action": "tool",
+                            "tool_name": "search_policy",
+                            "tool_args": {"query": "勤工助学", "top_k": 3},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        {
+                            "thought": "依据足够",
+                            "action": "final",
+                            "tool_name": None,
+                            "tool_args": {},
+                        },
+                        ensure_ascii=False,
+                    ),
+                ]
+            ),
+            registry=registry,
+        ).run(
+            AgentState(question="勤工助学", slots=_slots("勤工助学", "本科生")),
+            context=context,
+        )
+        _assert_plain_chinese(final_res)
+        assert final_res.state.trace_steps[-1].summary == "已收集足够依据，准备生成回答"
+
+        # 2. LLM 调用异常
+        llm_err_res = await PlannerExecutor(
+            deepseek=FailingDeepSeek(),
+            registry=registry,
+        ).run(
+            AgentState(question="勤工助学", slots=_slots("勤工助学", "本科生")),
+            context=context,
+        )
+        _assert_plain_chinese(llm_err_res)
+        assert llm_err_res.fallback_to_g2 is True
+        assert llm_err_res.fallback_reason == "规划服务暂不可用"
+
+        # 3. 连续非法 JSON/Schema
+        invalid_json_res = await PlannerExecutor(
+            deepseek=api_helpers.ScriptedDeepSeek(["not json", "still not json"]),
+            registry=registry,
+        ).run(
+            AgentState(question="勤工助学", slots=_slots("勤工助学", "本科生")),
+            context=context,
+        )
+        _assert_plain_chinese(invalid_json_res)
+        assert invalid_json_res.fallback_to_g2 is True
+        assert invalid_json_res.fallback_reason == "规划输出格式异常"
+
+        # 4. 连续工具参数校验失败
+        bad_tool_payload = json.dumps(
+            {
+                "thought": "越界参数",
+                "action": "tool",
+                "tool_name": "search_policy",
+                "tool_args": {"query": "勤工助学", "top_k": 99},
+            },
+            ensure_ascii=False,
+        )
+        tool_err_res = await PlannerExecutor(
+            deepseek=api_helpers.ScriptedDeepSeek([bad_tool_payload, bad_tool_payload]),
+            registry=registry,
+        ).run(
+            AgentState(question="勤工助学", slots=_slots("勤工助学", "本科生")),
+            context=context,
+        )
+        _assert_plain_chinese(tool_err_res)
+        assert tool_err_res.fallback_to_g2 is True
+        assert tool_err_res.fallback_reason == "检索参数异常"
+
+        # 5. 直接 final 但无任何证据
+        empty_final_res = await PlannerExecutor(
+            deepseek=api_helpers.ScriptedDeepSeek(
+                [
+                    json.dumps(
+                        {
+                            "thought": "直接结束",
+                            "action": "final",
+                            "tool_name": None,
+                            "tool_args": {},
+                        },
+                        ensure_ascii=False,
+                    )
+                ]
+            ),
+            registry=registry,
+        ).run(
+            AgentState(question="勤工助学", slots=_slots("勤工助学", "本科生")),
+            context=ToolContext(
+                db=session,
+                retriever=api_helpers.FakeRetriever([], [], []),
+                version_resolver=VersionResolver(),
+            ),
+        )
+        _assert_plain_chinese(empty_final_res)
+        assert empty_final_res.fallback_to_g2 is True
+        assert empty_final_res.fallback_reason == "未收集到可用于回答的依据"

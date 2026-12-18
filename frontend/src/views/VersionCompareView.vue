@@ -92,8 +92,9 @@ const comparison = ref<PolicyCompareResponse | null>(null)
 const compareLoading = ref(false)
 const compareError = ref('')
 const workspaceRef = ref<HTMLElement | null>(null)
+const loadingDocId = ref<number | null>(null)
 let searchTimer: number | undefined
-let loadingDocId: number | null = null
+let locatingDocId: number | null = null
 // 递增请求序号：筛选与详情快速切换时，只接受最后一次请求的响应。
 let listRequestSeq = 0
 let detailRequestSeq = 0
@@ -101,6 +102,10 @@ let compareRequestSeq = 0
 let hasAutoOpened = false
 // 记录已消费的 old/new 查询组合，避免重复执行同一对比请求。
 let appliedCompareQuery = ''
+
+const selectedDocId = computed(
+  () => detail.value?.document.id ?? loadingDocId.value,
+)
 
 const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -159,8 +164,11 @@ function rememberPolicies(policies: PolicyListItem[]): void {
 
 onMounted(() => {
   void loadPolicyMeta()
-  void loadPolicies()
-  void openRouteDocument()
+  if (routeDocId()) {
+    void openRouteDocument()
+  } else {
+    void loadPolicies()
+  }
   void openRouteComparison()
 })
 
@@ -274,10 +282,48 @@ function routeDocId(): number | null {
   return parsePositiveId(route.query.doc)
 }
 
+function hasActiveFilters(): boolean {
+  return Boolean(
+    filters.status ||
+      filters.source_portal ||
+      filters.category ||
+      filters.keyword.trim(),
+  )
+}
+
+function clearFilterValues(): void {
+  if (searchTimer !== undefined) {
+    window.clearTimeout(searchTimer)
+    searchTimer = undefined
+  }
+  filters.status = ''
+  filters.source_portal = ''
+  filters.category = ''
+  filters.keyword = ''
+  result.value.page = 1
+}
+
 async function openRouteDocument(): Promise<void> {
   const docId = routeDocId()
-  if (docId && detail.value?.document.id !== docId && loadingDocId !== docId) {
-    await openDetail(docId, { scroll: false })
+  if (!docId) {
+    return
+  }
+  const isSelfTriggered =
+    loadingDocId.value === docId || detail.value?.document.id === docId
+  const inCurrentPage = result.value.items.some((item) => item.id === docId)
+  const tasks: Promise<unknown>[] = []
+
+  if (!isSelfTriggered) {
+    tasks.push(openDetail(docId, { scroll: false }))
+  }
+  if (!inCurrentPage && locatingDocId !== docId) {
+    if (hasActiveFilters()) {
+      clearFilterValues()
+    }
+    tasks.push(loadPolicies({ locateDocId: docId }))
+  }
+  if (tasks.length) {
+    await Promise.all(tasks)
   }
 }
 
@@ -328,9 +374,15 @@ async function refreshPolicyData(): Promise<void> {
 }
 
 async function loadPolicies(
-  options: { silent?: boolean; syncSelection?: boolean } = {},
+  options: {
+    silent?: boolean
+    syncSelection?: boolean
+    locateDocId?: number | null
+  } = {},
 ): Promise<void> {
   const requestId = ++listRequestSeq
+  const targetLocateId = options.locateDocId ?? null
+  locatingDocId = targetLocateId
   if (!options.silent) {
     loading.value = true
     listError.value = ''
@@ -343,6 +395,7 @@ async function loadPolicies(
       source_portal: filters.source_portal || undefined,
       category: filters.category || undefined,
       keyword: filters.keyword.trim() || undefined,
+      locate_doc_id: targetLocateId ?? undefined,
     })
     if (requestId !== listRequestSeq) {
       return
@@ -360,10 +413,10 @@ async function loadPolicies(
       compareNewOptions.value = [...response.items]
     }
     if (options.syncSelection && viewMode.value === 'reader') {
-      const currentId = loadingDocId ?? detail.value?.document.id ?? null
+      const currentId = loadingDocId.value ?? detail.value?.document.id ?? null
       if (!response.items.length) {
         detailRequestSeq += 1
-        loadingDocId = null
+        loadingDocId.value = null
         detailLoading.value = false
         detailError.value = ''
         detail.value = null
@@ -383,7 +436,7 @@ async function loadPolicies(
       viewMode.value === 'reader' &&
       !routeDocId() &&
       !detail.value &&
-      !loadingDocId &&
+      !loadingDocId.value &&
       response.items.length
     ) {
       hasAutoOpened = true
@@ -401,6 +454,7 @@ async function loadPolicies(
     // 最新一次请求负责收尾，避免静默请求覆盖掉未完成请求的 loading 状态。
     if (requestId === listRequestSeq) {
       loading.value = false
+      locatingDocId = null
     }
   }
 }
@@ -442,15 +496,7 @@ function applyFilters(): void {
 }
 
 function resetFilters(): void {
-  if (searchTimer !== undefined) {
-    window.clearTimeout(searchTimer)
-    searchTimer = undefined
-  }
-  filters.status = ''
-  filters.source_portal = ''
-  filters.category = ''
-  filters.keyword = ''
-  result.value.page = 1
+  clearFilterValues()
   void loadPolicies({ syncSelection: true })
 }
 
@@ -493,15 +539,16 @@ async function openDetail(
 ): Promise<void> {
   const requestId = ++detailRequestSeq
   viewMode.value = 'reader'
-  loadingDocId = docId
+  loadingDocId.value = docId
   detailLoading.value = true
   detailError.value = ''
   detail.value = null
   if (route.query.doc !== String(docId)) {
-    // 阅读模式不再保留对比参数，避免缓存页激活时误触发对比。
+    // 阅读模式不再保留对比参数，切换文档时清除上一篇的条款定位，避免误高亮。
     const query: LocationQuery = { ...route.query, doc: String(docId) }
     delete query.old
     delete query.new
+    delete query.clause
     void router.replace({ path: route.path, query })
   }
   try {
@@ -527,8 +574,8 @@ async function openDetail(
     detailError.value = errorMessage(error, '政策详情加载失败')
   } finally {
     if (requestId === detailRequestSeq) {
-      if (loadingDocId === docId) {
-        loadingDocId = null
+      if (loadingDocId.value === docId) {
+        loadingDocId.value = null
       }
       detailLoading.value = false
     }
@@ -647,7 +694,7 @@ function askAboutPolicy(): void {
         :error="listError"
         :page="result.page"
         :pages="result.pages"
-        :selected-id="detail?.document.id ?? null"
+        :selected-id="selectedDocId"
         :is-admin="auth.isAdmin"
         @open="openDetail"
         @page-change="goToPage"

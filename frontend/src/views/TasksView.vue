@@ -28,6 +28,7 @@ import CitationEvidence from '@/components/assistance/CitationEvidence.vue'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
+import { useAssistanceStore } from '@/stores/assistance'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage, formatDate, formatDateTime } from '@/utils/display'
@@ -46,6 +47,7 @@ const OVERALL_BADGE_LABELS: Record<OverallStatus, string> = {
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const assistance = useAssistanceStore()
 const freshness = useFreshnessStore()
 const seenTasksVersion = ref(freshness.tasksVersion)
 const seenRulesVersion = ref(freshness.assistanceRulesVersion)
@@ -85,9 +87,17 @@ const creatingTaskFromEval = ref(false)
 
 const recheckDrawerVisible = ref(false)
 const recheckRuleKey = ref<string | null>(null)
+const recheckQaRecordId = ref<number | null>(null)
 const recheckInitialInputs = ref<Record<string, unknown> | null>(null)
 
 let evalDetailSeq = 0
+
+const isEvalIncomplete = computed(
+  () =>
+    Boolean(evalDetail.value) &&
+    (evalDetail.value!.overall_status === 'incomplete' ||
+      evalDetail.value!.missing_fields.length > 0),
+)
 
 const tabOptions = computed(() => [
   { value: 'tasks', label: '我的办理清单', count: tasks.value.length },
@@ -122,6 +132,16 @@ onMounted(() => {
 onActivated(() => {
   if (!auth.isAuthenticated || auth.loggingOut) {
     return
+  }
+  if (route.name === 'tasks') {
+    const pending = assistance.consumePendingRestore('tasks')
+    if (pending) {
+      activeSection.value = 'evaluations'
+      recheckRuleKey.value = pending.ruleKey
+      recheckQaRecordId.value = pending.qaRecordId
+      recheckInitialInputs.value = null
+      recheckDrawerVisible.value = true
+    }
   }
   const targetTaskId = routeTaskId()
   if (targetTaskId !== null) {
@@ -433,15 +453,45 @@ async function handleDeleteEvaluation(): Promise<void> {
 }
 
 function openRecheck(detail: EvaluationDetailResponse): void {
+  assistance.clearPendingRestore()
   recheckRuleKey.value = detail.rule_key
-  recheckInitialInputs.value = detail.input_json
+  recheckInitialInputs.value = { ...detail.input_json }
+  recheckQaRecordId.value = detail.qa_record_id ?? null
   recheckDrawerVisible.value = true
 }
 
-function handleRecheckSaved(detail: EvaluationDetailResponse): void {
-  void loadEvaluations(true).then(() => {
-    activeEvalId.value = detail.id
+async function handleRecheckSaved(detail: EvaluationDetailResponse): Promise<void> {
+  activeEvalId.value = detail.id
+  evalDetail.value = detail
+  await loadEvaluations(true)
+}
+
+function handleRecheckNavigateSource(): void {
+  if (!recheckRuleKey.value) {
+    return
+  }
+  assistance.markPendingRestore({
+    fromRoute: 'tasks',
+    ruleKey: recheckRuleKey.value,
+    qaRecordId: recheckQaRecordId.value,
+    initialInputs: null,
   })
+}
+
+async function openLinkedEvaluation(evalId: number): Promise<void> {
+  activeSection.value = 'evaluations'
+  if (!evaluations.value.some((item) => item.id === evalId)) {
+    await loadEvaluations(true)
+  }
+  if (activeEvalId.value === evalId) {
+    await loadEvaluationDetail(evalId)
+  } else {
+    activeEvalId.value = evalId
+  }
+  if (window.matchMedia('(max-width: 860px)').matches) {
+    await nextTick()
+    evalDetailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 }
 
 function selectTask(taskId: number): void {
@@ -539,6 +589,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   replaceTaskInList(task)
   activeTaskId.value = task.id
   activeSection.value = 'tasks'
+  void loadEvaluations(true)
 }
 </script>
 
@@ -634,6 +685,14 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
             </div>
 
             <div class="detail-actions">
+              <el-button
+                v-if="activeTask.source_evaluation_id"
+                size="small"
+                plain
+                @click="openLinkedEvaluation(activeTask.source_evaluation_id)"
+              >
+                查看/重新核对
+              </el-button>
               <el-select
                 :model-value="activeTask.status"
                 size="small"
@@ -818,12 +877,28 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
               <div class="detail-actions">
                 <el-button
                   size="small"
-                  type="primary"
-                  :loading="creatingTaskFromEval"
-                  @click="handleCreateTaskFromEval"
+                  :type="isEvalIncomplete ? 'primary' : 'default'"
+                  @click="openRecheck(evalDetail)"
                 >
-                  生成/查看办理清单
+                  {{ isEvalIncomplete ? '继续补填' : '重新核对' }}
                 </el-button>
+                <el-tooltip
+                  content="请先补全必填条件后再生成办理清单"
+                  placement="top"
+                  :disabled="!isEvalIncomplete"
+                >
+                  <span class="action-btn-wrap">
+                    <el-button
+                      size="small"
+                      :type="isEvalIncomplete ? 'default' : 'primary'"
+                      :loading="creatingTaskFromEval"
+                      :disabled="isEvalIncomplete"
+                      @click="handleCreateTaskFromEval"
+                    >
+                      生成/查看办理清单
+                    </el-button>
+                  </span>
+                </el-tooltip>
                 <button type="button" class="danger-link" @click="handleDeleteEvaluation">
                   删除
                 </button>
@@ -831,6 +906,10 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
             </header>
 
             <div class="detail-body">
+              <div v-if="isEvalIncomplete" class="incomplete-banner">
+                <span>当前核对进度尚未填完，请点击「继续补填」补全必填条件后再生成办理清单。</span>
+              </div>
+
               <div v-if="evalDetail.source_changed" class="drift-banner">
                 <div class="drift-copy">
                   <strong>{{ evalDetail.source_change_notice || '依据已变更，请重新核对' }}</strong>
@@ -919,9 +998,11 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
     <AssistanceDrawer
       v-model="recheckDrawerVisible"
       :rule-key="recheckRuleKey"
+      :qa-record-id="recheckQaRecordId"
       :initial-inputs="recheckInitialInputs"
       @saved="handleRecheckSaved"
       @task-created="handleRecheckTaskCreated"
+      @navigate-source="handleRecheckNavigateSource"
     />
   </section>
 </template>
@@ -1168,8 +1249,23 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
 
 .detail-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: center;
+}
+
+.action-btn-wrap {
+  display: inline-flex;
+}
+
+.incomplete-banner {
+  padding: 10px 14px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.16);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .danger-link {

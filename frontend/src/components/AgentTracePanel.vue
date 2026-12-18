@@ -8,20 +8,12 @@ const props = withDefaults(
     steps: TraceStepView[]
     fallbackReason?: string | null
     live?: boolean
-    isAdmin?: boolean
-    citationCount?: number
   }>(),
   {
     fallbackReason: null,
     live: false,
-    isAdmin: false,
-    citationCount: 0,
   },
 )
-
-const emit = defineEmits<{
-  'open-sources': []
-}>()
 
 const open = ref(false)
 const fallbackActive = computed(
@@ -38,15 +30,6 @@ const cleanedFallbackReason = computed(() => {
 const totalElapsed = computed(() =>
   props.steps.reduce((total, step) => total + (step.elapsedMs ?? 0), 0),
 )
-
-const showStudentBar = computed(() => props.live || props.citationCount > 0)
-
-const studentLabel = computed(() => {
-  if (props.live) {
-    return '正在查阅政策依据…'
-  }
-  return `已查阅 ${props.citationCount} 条依据`
-})
 
 const summary = computed(() => {
   if (props.live) {
@@ -134,16 +117,28 @@ function statusLabel(status: TraceStepView['status']): string {
 
 function cleanSummary(text: string): string {
   return text
+    .replace(/Planner\s*判断证据已足够，准备生成回答/g, '已收集足够依据，准备生成回答')
+    .replace(/Planner\s*模型调用失败/g, '分析规划服务调用失败')
+    .replace(/Planner\s*模型不可用/g, '规划服务暂不可用')
+    .replace(/Planner\s*JSON\s*或\s*Schema\s*校验失败（连续\s*(\d+)\s*次）/g, '规划结果校验未通过（连续 $1 次）')
+    .replace(/Planner\s*连续\s*\d+\s*次输出非法\s*JSON/g, '规划输出格式异常')
+    .replace(/Agent\s*未收集到可用于回答的证据/g, '未收集到可用于回答的依据')
+    .replace(/生成服务不可用，\s*G0\s*已停止生成/g, '生成服务暂不可用，已停止生成')
+    .replace(/\bG[0-3]\s*模式已返回结果/g, '已完成检索并生成回答')
     .replace(/Agent\s*回退\s*G2[：:]?/g, '检索回退：')
-    .replace(/Planner/g, '规划')
-    .replace(/JSON/g, '结构化结果')
+    .replace(/\bPlanner\s*/gi, '规划')
+    .replace(/\bAgent\s*/gi, '深度检索')
+    .replace(/\bJSON\s*/gi, '结构化结果')
+    .replace(/\bSchema\s*/gi, '结构格式')
+    .replace(/\bDeepSeek\s*/gi, '')
+    .replace(/\bG[0-3]\s*模式/g, '当前模式')
     .replace(/\s{2,}/g, ' ')
     .trim()
 }
 </script>
 
 <template>
-  <section v-if="isAdmin" class="trace" :class="{ 'is-live': live, 'is-open': open }">
+  <section class="trace" :class="{ 'is-live': live, 'is-open': open }">
     <button
       class="trace-bar"
       type="button"
@@ -194,30 +189,6 @@ function cleanSummary(text: string): string {
       </ol>
     </div>
   </section>
-
-  <section v-else-if="showStudentBar" class="trace is-student" :class="{ 'is-live': live }">
-    <div v-if="live" class="trace-bar is-static">
-      <svg class="trace-icon" viewBox="0 0 20 20" aria-hidden="true">
-        <circle cx="9" cy="9" r="5.2" fill="none" stroke="currentColor" stroke-width="1.4" />
-        <path d="m13 13 3.4 3.4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
-      </svg>
-      <span class="live-dot" aria-hidden="true"></span>
-      <span class="trace-summary">{{ studentLabel }}</span>
-    </div>
-    <button
-      v-else
-      class="trace-bar is-clickable"
-      type="button"
-      @click.stop="emit('open-sources')"
-    >
-      <svg class="trace-icon" viewBox="0 0 20 20" aria-hidden="true">
-        <circle cx="9" cy="9" r="5.2" fill="none" stroke="currentColor" stroke-width="1.4" />
-        <path d="m13 13 3.4 3.4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" />
-      </svg>
-      <span class="trace-summary">{{ studentLabel }}</span>
-      <span class="trace-action">查看依据</span>
-    </button>
-  </section>
 </template>
 
 <style scoped>
@@ -249,24 +220,6 @@ function cleanSummary(text: string): string {
   background: var(--surface);
   border-color: rgba(30, 58, 95, 0.14);
   box-shadow: 0 4px 12px -10px rgba(30, 58, 95, 0.35);
-}
-
-.trace-bar.is-static {
-  cursor: default;
-}
-
-.trace-bar.is-static:hover {
-  color: var(--ink-faint);
-  background: linear-gradient(180deg, #fbfaf6, #f5f3ed);
-  border-color: var(--line);
-  box-shadow: none;
-}
-
-.trace-action {
-  flex: 0 0 auto;
-  color: var(--indigo);
-  font-size: 12px;
-  font-weight: 500;
 }
 
 .trace.is-open .trace-bar {

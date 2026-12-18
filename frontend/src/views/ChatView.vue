@@ -26,6 +26,7 @@ import FeedbackDialog from '@/components/FeedbackDialog.vue'
 import RichAnswer from '@/components/RichAnswer.vue'
 import SessionSidebar from '@/components/SessionSidebar.vue'
 import SourcePanel from '@/components/SourcePanel.vue'
+import { useAssistanceStore } from '@/stores/assistance'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import type { ChatMessage } from '@/stores/chat'
@@ -42,6 +43,7 @@ defineOptions({ name: 'ChatView' })
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const assistance = useAssistanceStore()
 const chat = useChatStore()
 const freshness = useFreshnessStore()
 
@@ -211,9 +213,20 @@ onBeforeUnmount(() => {
 })
 
 onActivated(() => {
-  // 缓存页重新激活时补处理带 draft/q 进入的场景，并同步管理端改动后的概览计数。
+  // 缓存页重新激活时补处理带 draft/q 进入的场景，并在从政策库返回时自动恢复核对抽屉。
   if (route.name === 'chat') {
-    void consumeRouteDraft()
+    const hasDraftQuery = Boolean(route.query.draft ?? route.query.q)
+    if (hasDraftQuery) {
+      assistance.clearPendingRestore()
+      void consumeRouteDraft()
+    } else {
+      const pending = assistance.consumePendingRestore('chat')
+      if (pending && auth.isAuthenticated) {
+        assistRuleKey.value = pending.ruleKey
+        assistQaRecordId.value = pending.qaRecordId
+        assistDrawerVisible.value = true
+      }
+    }
   }
   if (
     seenOverviewVersions.policies !== freshness.policiesVersion ||
@@ -307,9 +320,22 @@ async function openMessageAssistance(message: ChatMessage): Promise<void> {
   if (!(await requireLogin('登录后可按个人情况核对政策条件并保存核对报告。'))) {
     return
   }
+  assistance.clearPendingRestore()
   assistRuleKey.value = scenario.rule_key
   assistQaRecordId.value = message.recordId
   assistDrawerVisible.value = true
+}
+
+function handleAssistanceNavigateSource(): void {
+  if (!assistRuleKey.value) {
+    return
+  }
+  assistance.markPendingRestore({
+    fromRoute: 'chat',
+    ruleKey: assistRuleKey.value,
+    qaRecordId: assistQaRecordId.value,
+    initialInputs: null,
+  })
 }
 
 async function consumeRouteDraft(): Promise<void> {
@@ -729,18 +755,13 @@ function tokenTitle(message: ChatMessage): string {
                   <div class="assistant-main">
                     <AgentTracePanel
                       v-if="
-                        auth.isAdmin
-                          ? message.traceSteps.length ||
-                            message.status === 'streaming' ||
-                            message.fallbackReason
-                          : message.status === 'streaming' || message.citations.length > 0
+                        message.traceSteps.length ||
+                        message.status === 'streaming' ||
+                        message.fallbackReason
                       "
                       :steps="message.traceSteps"
                       :fallback-reason="message.fallbackReason"
                       :live="message.status === 'streaming'"
-                      :is-admin="auth.isAdmin"
-                      :citation-count="message.citations.length"
-                      @open-sources="openSourcePanel(message)"
                     />
 
                     <RichAnswer
@@ -751,7 +772,7 @@ function tokenTitle(message: ChatMessage): string {
                     />
 
                     <div
-                      v-if="auth.isAdmin && message.status === 'streaming' && !message.content"
+                      v-if="message.status === 'streaming' && !message.content"
                       class="streaming-line"
                     >
                       <i aria-hidden="true"></i>
@@ -1003,6 +1024,7 @@ function tokenTitle(message: ChatMessage): string {
       v-model="assistDrawerVisible"
       :rule-key="assistRuleKey"
       :qa-record-id="assistQaRecordId"
+      @navigate-source="handleAssistanceNavigateSource"
     />
   </section>
 </template>

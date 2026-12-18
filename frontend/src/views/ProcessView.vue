@@ -9,6 +9,7 @@ import type { ProcessChecklistItem } from '@/api/processes'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
+import { useAssistanceStore } from '@/stores/assistance'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage, formatDateTime, isMissingField } from '@/utils/display'
@@ -18,6 +19,7 @@ defineOptions({ name: 'ProcessView' })
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const assistance = useAssistanceStore()
 const freshness = useFreshnessStore()
 // 记录最近一次同步办事清单的版本，激活时据此判断是否需要静默刷新。
 const seenProcessesVersion = ref(freshness.processesVersion)
@@ -121,6 +123,13 @@ onMounted(() => {
 })
 
 onActivated(() => {
+  if (route.name === 'processes') {
+    const pending = assistance.consumePendingRestore('processes')
+    if (pending && auth.isAuthenticated) {
+      activeRuleKey.value = pending.ruleKey
+      drawerVisible.value = true
+    }
+  }
   // 缓存页重新激活时，管理端有改动则静默刷新并保留当前分类与选中事项。
   if (seenProcessesVersion.value !== freshness.processesVersion) {
     seenProcessesVersion.value = freshness.processesVersion
@@ -249,8 +258,21 @@ function openAssistanceCheck(): void {
     })
     return
   }
+  assistance.clearPendingRestore()
   activeRuleKey.value = matchedScenario.value.rule_key
   drawerVisible.value = true
+}
+
+function handleAssistanceNavigateSource(): void {
+  if (!activeRuleKey.value) {
+    return
+  }
+  assistance.markPendingRestore({
+    fromRoute: 'processes',
+    ruleKey: activeRuleKey.value,
+    qaRecordId: null,
+    initialInputs: null,
+  })
 }
 
 const missingDocSourceIds = computed(() => {
@@ -500,6 +522,7 @@ const missingNoticeSourceIds = computed(() => {
     <AssistanceDrawer
       v-model="drawerVisible"
       :rule-key="activeRuleKey"
+      @navigate-source="handleAssistanceNavigateSource"
     />
   </section>
 </template>

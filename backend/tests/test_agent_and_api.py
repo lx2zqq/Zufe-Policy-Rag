@@ -1179,6 +1179,122 @@ async def test_policy_meta_categories_and_compare_pairs(
         assert missing.status_code == 404
 
 
+@pytest.mark.asyncio
+async def test_list_policies_locate_doc_id(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    created_ids: list[tuple[int, str, str | None]] = []
+    async with api_db() as session:
+        # 构造 12 份不同状态与发文日期的政策（page_size=5 时共 3 页）
+        specs = [
+            ("effective", "奖学金", date(2026, 6, 10)),
+            ("effective", "奖学金", date(2026, 6, 9)),
+            ("effective", "学籍", date(2026, 6, 8)),
+            ("effective", "奖学金", date(2026, 6, 7)),
+            ("effective", "学籍", date(2026, 6, 6)),
+            ("effective", "奖学金", date(2026, 6, 5)),
+            ("effective", "奖学金", date(2026, 6, 4)),
+            ("pending_review", "奖学金", date(2026, 6, 12)),
+            ("pending_review", "学籍", date(2026, 6, 11)),
+            ("repealed", "奖学金", date(2025, 5, 2)),
+            ("repealed", "学籍", date(2025, 5, 1)),
+            ("repealed", "奖学金", None),
+        ]
+        docs: list[PolicyDocument] = []
+        for idx, (status, category, issue_date) in enumerate(specs, start=1):
+            doc = PolicyDocument(
+                title=f"定位测试政策 {idx}",
+                source_portal="open",
+                category=category,
+                status=status,
+                issue_date=issue_date,
+                raw_text=f"第{idx}条 内容",
+                content_hash=f"{idx:064x}",
+            )
+            docs.append(doc)
+        session.add_all(docs)
+        await session.commit()
+        for doc in docs:
+            created_ids.append((doc.id, doc.status, doc.category))
+
+    # 全局排序：effective (7份) -> pending_review (2份) -> repealed (3份)
+    # repealed 且 issue_date=None 的最后一份（index 11）位于第 12 条（第 3 页）
+    page3_doc_id = created_ids[11][0]
+    # effective + 奖学金 共 5 份：index 0, 1, 3, 5, 6；用 page_size=2 时 index 6 位于第 3 页
+    filtered_page3_doc_id = created_ids[6][0]
+    repealed_doc_id = created_ids[9][0]
+
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state) as client:
+        # 1. 传入位于第 3 页文档的 locate_doc_id（即使 page=1），自动定位到第 3 页
+        located = await client.get(
+            "/api/v1/policies",
+            params={"page": 1, "page_size": 5, "locate_doc_id": page3_doc_id},
+        )
+        assert located.status_code == 200
+        located_body = located.json()
+        assert located_body["page"] == 3
+        assert located_body["total"] == 12
+        assert located_body["pages"] == 3
+        assert page3_doc_id in [item["id"] for item in located_body["items"]]
+
+        # 2. 携带匹配筛选条件 + locate_doc_id 时，返回筛选结果中的正确页码
+        filtered_located = await client.get(
+            "/api/v1/policies",
+            params={
+                "page": 1,
+                "page_size": 2,
+                "status": "effective",
+                "category": "奖学金",
+                "locate_doc_id": filtered_page3_doc_id,
+            },
+        )
+        assert filtered_located.status_code == 200
+        filtered_body = filtered_located.json()
+        assert filtered_body["page"] == 3
+        assert filtered_body["total"] == 5
+        assert [item["id"] for item in filtered_body["items"]] == [filtered_page3_doc_id]
+
+        # 3. 筛选条件排除了目标文档时，保持默认 page=1 与正常筛选结果
+        excluded = await client.get(
+            "/api/v1/policies",
+            params={
+                "page": 1,
+                "page_size": 5,
+                "status": "effective",
+                "locate_doc_id": repealed_doc_id,
+            },
+        )
+        assert excluded.status_code == 200
+        excluded_body = excluded.json()
+        assert excluded_body["page"] == 1
+        assert excluded_body["total"] == 7
+        assert repealed_doc_id not in [item["id"] for item in excluded_body["items"]]
+
+        # 4. 不存在的 locate_doc_id 或空结果时保持正常默认行为
+        missing_doc = await client.get(
+            "/api/v1/policies",
+            params={"page": 1, "page_size": 5, "locate_doc_id": 999999},
+        )
+        assert missing_doc.status_code == 200
+        assert missing_doc.json()["page"] == 1
+        assert len(missing_doc.json()["items"]) == 5
+
+        empty_filtered = await client.get(
+            "/api/v1/policies",
+            params={
+                "page": 1,
+                "page_size": 5,
+                "keyword": "完全不存在的关键词xyz",
+                "locate_doc_id": page3_doc_id,
+            },
+        )
+        assert empty_filtered.status_code == 200
+        assert empty_filtered.json()["page"] == 1
+        assert empty_filtered.json()["total"] == 0
+        assert empty_filtered.json()["items"] == []
+
+
 def _parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
     events: list[tuple[str, dict[str, Any]]] = []
     for block in text.strip().split("\n\n"):

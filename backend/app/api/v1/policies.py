@@ -43,6 +43,11 @@ _STATUS_ORDER = case(
     (PolicyDocument.status == "repealed", 2),
     else_=3,
 )
+_POLICY_LIST_ORDER = (
+    _STATUS_ORDER,
+    PolicyDocument.issue_date.desc().nulls_last(),
+    PolicyDocument.id.desc(),
+)
 
 
 def _policy_item(document: PolicyDocument) -> PolicyListItem:
@@ -72,6 +77,7 @@ async def list_policies(
     status: PolicyStatus | None = Query(default=None),
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
+    locate_doc_id: int | None = Query(default=None, gt=0),
     db: AsyncSession = Depends(get_db),
     _current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyListResponse:
@@ -103,13 +109,24 @@ async def list_policies(
         base = base.where(*conditions)
         count_statement = count_statement.where(*conditions)
     total = int(await db.scalar(count_statement) or 0)
+
+    if locate_doc_id is not None and total > 0:
+        ranked_stmt = select(
+            PolicyDocument.id.label("doc_id"),
+            func.row_number().over(order_by=_POLICY_LIST_ORDER).label("rn"),
+        )
+        if conditions:
+            ranked_stmt = ranked_stmt.where(*conditions)
+        ranked_subq = ranked_stmt.subquery()
+        row_num = await db.scalar(
+            select(ranked_subq.c.rn).where(ranked_subq.c.doc_id == locate_doc_id)
+        )
+        if row_num is not None:
+            page = (int(row_num) - 1) // page_size + 1
+
     documents = list(
         await db.scalars(
-            base.order_by(
-                _STATUS_ORDER,
-                PolicyDocument.issue_date.desc().nulls_last(),
-                PolicyDocument.id.desc(),
-            )
+            base.order_by(*_POLICY_LIST_ORDER)
             .offset((page - 1) * page_size)
             .limit(page_size)
         )

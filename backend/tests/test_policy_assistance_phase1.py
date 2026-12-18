@@ -24,6 +24,7 @@ from app.main import create_app
 from app.models.assistance import (
     PersonalTask,
     PolicyEvaluation,
+    PolicyEvaluationItem,
     PolicyRule,
 )
 from app.models.base import Base
@@ -41,6 +42,7 @@ from app.services.policy_assistance.seed_loader import (
     load_seed_payloads,
     seed_policy_rules,
 )
+from app.services.policy_assistance.task_service import create_task_from_evaluation
 
 
 @pytest_asyncio.fixture
@@ -755,3 +757,135 @@ def test_alembic_0006_upgrade_and_downgrade_sqlite(tmp_path: Path) -> None:
     assert "policy_rules" not in tables_after_down
     assert "personal_task_items" not in tables_after_down
     sync_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_incomplete_evaluation_and_reuses_completed(
+    assistance_db: async_sessionmaker[AsyncSession],
+    assistance_client: AsyncClient,
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+    h1 = _auth_header(seeded["stu1_token"])
+
+    # 1. 暂存未填完的核对进度 -> 禁止生成办理事项（400），不得产生空壳事项
+    incomplete_eval_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+            },
+        },
+    )
+    assert incomplete_eval_resp.status_code == 200
+    incomplete_eval_data = incomplete_eval_resp.json()
+    assert incomplete_eval_data["overall_status"] == "incomplete"
+    assert incomplete_eval_data["missing_fields"] == ["exam_timing"]
+
+    rejected_incomplete = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": incomplete_eval_data["id"]},
+    )
+    assert rejected_incomplete.status_code == 400
+    rejected_body = rejected_incomplete.json()
+    assert rejected_body["code"] == "EVALUATION_INCOMPLETE"
+    assert "请先补全所有必填条件后再生成办理事项" in rejected_body["message"]
+
+    # 2. 即使 overall_status 非 incomplete，只要存在 status='missing' 子项也应拦截 400
+    async with assistance_db() as session:
+        rule_id = await session.scalar(
+            select(PolicyRule.id).where(PolicyRule.rule_key == "defer_exam")
+        )
+        assert rule_id is not None
+        partial_eval = PolicyEvaluation(
+            user_id=seeded["stu1_id"],
+            rule_id=rule_id,
+            overall_status="unsatisfied",
+            result_summary="前置不满足且存在未填项",
+            rule_snapshot_json={"rule_key": "defer_exam", "title": "缓考核对"},
+        )
+        session.add(partial_eval)
+        await session.flush()
+        session.add(
+            PolicyEvaluationItem(
+                evaluation_id=partial_eval.id,
+                condition_key="missing_cond",
+                label="未填项条件",
+                status="missing",
+                explanation="尚未填写",
+                sort_order=1,
+            )
+        )
+        await session.commit()
+        partial_eval_id = partial_eval.id
+
+    rejected_missing_item = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": partial_eval_id},
+    )
+    assert rejected_missing_item.status_code == 400
+    assert rejected_missing_item.json()["code"] == "EVALUATION_INCOMPLETE"
+
+    async with assistance_db() as session:
+        tasks_before = list(
+            await session.scalars(
+                select(PersonalTask).where(PersonalTask.user_id == seeded["stu1_id"])
+            )
+        )
+        assert tasks_before == []
+
+    # 3. 补全所有条件保存完整核对报告后，连续生成保持幂等防重
+    complete_eval_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "before_exam",
+                "defer_reason": "medical",
+                "medical_proof_level": "tertiary_hospital",
+            },
+        },
+    )
+    assert complete_eval_resp.status_code == 200
+    complete_eval_data = complete_eval_resp.json()
+    assert complete_eval_data["overall_status"] == "satisfied"
+    assert complete_eval_data["missing_fields"] == []
+    complete_eval_id = complete_eval_data["id"]
+
+    t1 = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": complete_eval_id},
+    )
+    t2 = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": complete_eval_id},
+    )
+    assert t1.status_code == 200
+    assert t2.status_code == 200
+    assert t1.json()["id"] == t2.json()["id"]
+
+    async with assistance_db() as session:
+        stu1 = await session.get(User, seeded["stu1_id"])
+        assert stu1 is not None
+        direct = await create_task_from_evaluation(
+            session, user=stu1, evaluation_id=complete_eval_id
+        )
+        assert direct["id"] == t1.json()["id"]
+        saved_tasks = list(
+            await session.scalars(
+                select(PersonalTask).where(
+                    PersonalTask.user_id == seeded["stu1_id"],
+                    PersonalTask.source_evaluation_id == complete_eval_id,
+                )
+            )
+        )
+        assert len(saved_tasks) == 1

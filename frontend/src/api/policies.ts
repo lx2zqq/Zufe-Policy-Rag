@@ -29,6 +29,7 @@ export interface PolicyListQuery extends PageQuery {
   status?: PolicyStatus
   source_portal?: PolicySourcePortal
   keyword?: string
+  locate_doc_id?: number
 }
 
 export type PolicyListResponse = PaginatedResponse<PolicyListItem>
