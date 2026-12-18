@@ -4,8 +4,10 @@ import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
+  getEvaluation,
   getScenarioSchema,
   isFieldVisible,
+  listEvaluations,
   previewAssistance,
   saveEvaluation,
 } from '@/api/assistance'
@@ -64,9 +66,11 @@ const previewedRevision = ref(-1)
 const saving = ref(false)
 const creatingTask = ref(false)
 const savedEvaluation = ref<EvaluationDetailResponse | null>(null)
+const restoringSaved = ref(false)
 
 let schemaSeq = 0
 let previewSeq = 0
+let savedCheckSeq = 0
 let debounceTimer: number | undefined
 
 const drawerVisible = computed({
@@ -79,6 +83,7 @@ const canSubmitPreview = computed(
     Boolean(previewResult.value) &&
     !previewLoading.value &&
     !previewError.value &&
+    !restoringSaved.value &&
     !ruleNeedsReview.value &&
     previewedRevision.value === currentInputRevision.value,
 )
@@ -133,6 +138,78 @@ function clearDebounce(): void {
   }
 }
 
+function cancelSavedRestore(): void {
+  savedCheckSeq += 1
+  restoringSaved.value = false
+}
+
+function stableSerialize(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableSerialize).join(',')}]`
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const entries = Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableSerialize(record[key])}`)
+    return `{${entries.join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+async function restoreSavedState(
+  schemaToken: number,
+  revision: number,
+  preview: AssistancePreviewResponse,
+): Promise<void> {
+  const checkToken = ++savedCheckSeq
+  restoringSaved.value = true
+  try {
+    const summaries = await listEvaluations()
+    if (
+      checkToken !== savedCheckSeq ||
+      schemaToken !== schemaSeq ||
+      currentInputRevision.value !== revision
+    ) {
+      return
+    }
+    // 与后端防重口径保持一致：未完成取最近一条 incomplete 暂存，其余取同规则最近一条记录
+    const latest =
+      preview.overall_status === 'incomplete'
+        ? summaries.find(
+            (item) =>
+              item.rule_key === preview.rule_key &&
+              item.overall_status === 'incomplete',
+          )
+        : summaries.find((item) => item.rule_key === preview.rule_key)
+    if (!latest) {
+      return
+    }
+    const detail = await getEvaluation(latest.id)
+    if (
+      checkToken !== savedCheckSeq ||
+      schemaToken !== schemaSeq ||
+      currentInputRevision.value !== revision ||
+      previewedRevision.value !== revision ||
+      detail.rule_key !== preview.rule_key ||
+      detail.overall_status !== preview.overall_status ||
+      (preview.overall_status !== 'incomplete' &&
+        detail.rule_id !== preview.rule_id) ||
+      stableSerialize(detail.input_json) !==
+        stableSerialize(preview.normalized_input)
+    ) {
+      return
+    }
+    savedEvaluation.value = detail
+  } catch {
+    // 已有记录查询失败不影响继续填写与保存
+  } finally {
+    if (checkToken === savedCheckSeq) {
+      restoringSaved.value = false
+    }
+  }
+}
+
 function resetToDefaults(schema: ScenarioSchemaResponse): void {
   for (const key of Object.keys(formValues)) {
     delete formValues[key]
@@ -183,6 +260,7 @@ function toggleFieldHelp(key: string): void {
 async function loadSchema(ruleKey: string): Promise<void> {
   const seq = ++schemaSeq
   clearDebounce()
+  cancelSavedRestore()
   schemaLoading.value = true
   schemaError.value = ''
   ruleNeedsReview.value = false
@@ -205,6 +283,14 @@ async function loadSchema(ruleKey: string): Promise<void> {
     previewResult.value = null
     previewError.value = ''
     await runPreviewNow()
+    if (
+      seq === schemaSeq &&
+      previewResult.value &&
+      !previewError.value &&
+      previewedRevision.value === currentInputRevision.value
+    ) {
+      void restoreSavedState(seq, currentInputRevision.value, previewResult.value)
+    }
   } catch (error) {
     if (seq !== schemaSeq) {
       return
@@ -247,6 +333,7 @@ function buildEffectiveInputs(): Record<string, unknown> {
 }
 
 function schedulePreview(): void {
+  cancelSavedRestore()
   currentInputRevision.value += 1
   savedEvaluation.value = null
   previewResult.value = null
@@ -359,6 +446,7 @@ function handleResetForm(): void {
   for (const key of Object.keys(expandedHelp)) {
     delete expandedHelp[key]
   }
+  cancelSavedRestore()
   savedEvaluation.value = null
   previewResult.value = null
   previewedRevision.value = -1
