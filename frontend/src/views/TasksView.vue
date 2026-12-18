@@ -401,9 +401,7 @@ async function handleToggleItem(item: PersonalTaskItem): Promise<void> {
       replaceTaskInList(updated)
     }
   } catch (error) {
-    if (isLatestTaskResponse(taskId, seq)) {
-      ElMessage.error(errorMessage(error, '保存清单进度失败'))
-    }
+    ElMessage.error(errorMessage(error, '保存清单进度失败'))
   } finally {
     const next = new Set(togglingItemIds.value)
     next.delete(item.id)
@@ -591,14 +589,18 @@ async function saveTaskDueAt(dateValue: string, input?: HTMLInputElement): Promi
     while (current) {
       const activeJob = current
       const nextDueAt = toDueAtIso(activeJob.dateValue)
+      const seq = nextTaskRequestSeq(activeJob.taskId)
       try {
         const updated = await updateTask(activeJob.taskId, { due_at: nextDueAt })
-        replaceTaskInList(updated)
+        if (isLatestTaskResponse(activeJob.taskId, seq)) {
+          replaceTaskInList(updated)
+        }
         ElMessage.success(nextDueAt ? '截止时间已更新' : '已清除截止时间')
       } catch (error) {
         const savedTask = tasks.value.find((item) => item.id === activeJob.taskId)
-        // 原生 input 的 DOM value 不会随绑定值重渲染，需手动复位为已保存的截止日期
-        if (activeJob.input) {
+        // 原生 input 的 DOM value 不会随绑定值重渲染，需手动复位为已保存的截止日期；
+        // 切换事项后旧输入框已脱离当前视图，不再复位。
+        if (activeJob.input && activeTaskId.value === activeJob.taskId) {
           activeJob.input.value = toDateInputValue(savedTask?.due_at)
         }
         ElMessage.error(errorMessage(error, '更新截止时间失败'))
@@ -785,6 +787,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
               <label class="due-editor">
                 <span>截止时间</span>
                 <input
+                  :key="activeTask.id"
                   type="date"
                   class="due-input"
                   :value="toDateInputValue(activeTask.due_at)"

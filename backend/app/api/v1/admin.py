@@ -85,7 +85,11 @@ from app.schemas.admin import (
     ProcessChecklistCreate,
     ProcessChecklistUpdate,
 )
-from app.schemas.notices import NoticeAttachment, NoticeListItem, ProcessChecklistItem
+from app.schemas.notices import (
+    NoticeAttachmentInput,
+    NoticeListItem,
+    ProcessChecklistItem,
+)
 from app.schemas.policies import PolicyListItem, PolicyRelationLink
 from app.services.admin.content_conversion import (
     convert_notice_to_policy,
@@ -1100,7 +1104,7 @@ async def patch_notice(
         if field_name == "attachment_links":
             # JSON 列只接受原生 dict/list，不能直接写入 Pydantic 模型对象。
             value = [
-                link.model_dump() if isinstance(link, NoticeAttachment) else link
+                link.model_dump() if isinstance(link, NoticeAttachmentInput) else link
                 for link in value
             ]
         if field_name == "is_expired":

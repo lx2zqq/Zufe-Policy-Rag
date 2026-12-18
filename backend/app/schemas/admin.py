@@ -11,8 +11,8 @@ from app.core.security import MAX_PASSWORD_BYTES
 from app.schemas.auth import UserPublic
 from app.schemas.feedback import AdminStatus, IssueTag, Rating
 from app.schemas.notices import (
-    AttachmentLink,
-    NoticeAttachment,
+    AttachmentInputLink,
+    NoticeAttachmentInput,
     NoticeListItem,
     validate_notice_attachment_url,
 )
@@ -391,7 +391,7 @@ class NoticeUpdateRequest(BaseModel):
     source_url: str | None = Field(default=None, min_length=1, max_length=2000)
     publish_date: date | None = None
     content: str | None = None
-    attachment_links: list[AttachmentLink] | None = None
+    attachment_links: list[AttachmentInputLink] | None = None
     is_expired: bool | None = None
     is_pinned: bool | None = None
 
@@ -408,13 +408,13 @@ class NoticeUpdateRequest(BaseModel):
     @classmethod
     def validate_attachment_links(
         cls,
-        value: list[AttachmentLink] | None,
-    ) -> list[AttachmentLink] | None:
+        value: list[AttachmentInputLink] | None,
+    ) -> list[AttachmentInputLink] | None:
         if value is None:
             return None
-        normalized: list[AttachmentLink] = []
+        normalized: list[AttachmentInputLink] = []
         for link in value:
-            if isinstance(link, NoticeAttachment):
+            if isinstance(link, NoticeAttachmentInput):
                 normalized.append(link)
             else:
                 normalized.append(validate_notice_attachment_url(link))

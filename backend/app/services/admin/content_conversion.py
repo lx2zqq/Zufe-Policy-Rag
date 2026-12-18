@@ -13,11 +13,17 @@ from typing import Any
 from urllib.parse import urlparse
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
-from app.models.policy import PolicyChunk, PolicyDocument, PolicyRelation
+from app.models.policy import (
+    PolicyChunk,
+    PolicyDocument,
+    PolicyRelation,
+    PolicyRelationTombstone,
+)
 from app.services.ingestion import notice_blocklist
 from app.services.ingestion.chunker import chunk_document
 from app.services.ingestion.metadata_extractor import extract_metadata, normalize_doc_number
@@ -214,6 +220,18 @@ async def convert_policy_to_notice(
     attachment_url = _text(policy.attachment_url)
     attachment_links = [attachment_url] if attachment_url else []
 
+    conflict_id = await session.scalar(
+        select(NoticeSnapshot.id)
+        .where(NoticeSnapshot.source_url == resolved_url)
+        .limit(1)
+    )
+    if conflict_id is not None:
+        raise AppError(
+            409,
+            "NOTICE_URL_CONFLICT",
+            "该来源 URL 已被其他通知使用",
+        )
+
     notice = NoticeSnapshot(
         title=policy.title,
         source_portal=target_portal,
@@ -232,7 +250,15 @@ async def convert_policy_to_notice(
         embedding=None,
     )
     session.add(notice)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise AppError(
+            409,
+            "NOTICE_URL_CONFLICT",
+            "该来源 URL 已被其他通知使用",
+        ) from exc
 
     chunk_count = await replace_notice_chunks(session, notice)
     migrated = await _migrate_checklists(
@@ -248,6 +274,12 @@ async def convert_policy_to_notice(
         delete(PolicyRelation).where(
             (PolicyRelation.new_doc_id == policy.id)
             | (PolicyRelation.old_doc_id == policy.id)
+        )
+    )
+    await session.execute(
+        delete(PolicyRelationTombstone).where(
+            (PolicyRelationTombstone.new_doc_id == policy.id)
+            | (PolicyRelationTombstone.old_doc_id == policy.id)
         )
     )
     await session.delete(policy)

@@ -380,6 +380,16 @@ async def create_evaluation(
             await db.refresh(draft)
             return await serialize_evaluation_detail(db, draft, items=db_items)
     else:
+        if qa_record_id is None:
+            # 草稿转正式报告前先继承原草稿的对话关联，否则删除草稿后关联丢失
+            draft = await _find_latest_user_evaluation(
+                db,
+                user_id=user.id,
+                rule_key=rule.rule_key,
+                is_draft=True,
+            )
+            if draft is not None:
+                qa_record_id = draft.qa_record_id
         # 相同输入重复保存正式报告时直接复用最近一条非草稿记录（幂等防重）
         latest = await _find_latest_user_evaluation(
             db,

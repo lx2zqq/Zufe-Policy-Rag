@@ -345,6 +345,8 @@ async def test_draft_flag_idempotency_cleanup_and_qa_link_preserved(
     complete = complete_resp.json()
     assert complete["is_draft"] is False
     assert complete["overall_status"] == "satisfied"
+    # 本次请求未传 qa_record_id，应继承被清理草稿上的原对话关联
+    assert complete["qa_record_id"] == seeded["qa_record_id"]
     formal_id = complete["id"]
 
     async with regression_db() as session:
@@ -367,6 +369,7 @@ async def test_draft_flag_idempotency_cleanup_and_qa_link_preserved(
         assert len(formal_rows) == 1
         assert formal_rows[0].is_draft is False
         assert formal_rows[0].overall_status == "satisfied"
+        assert formal_rows[0].qa_record_id == seeded["qa_record_id"]
 
     # 5. 报告 -> 草稿 -> 同输入报告：幂等命中正式报告，并清理新草稿
     after_formal_draft = await regression_client.post(
@@ -779,6 +782,15 @@ def test_scholarship_credit_bounds_and_decimal_422() -> None:
     assert credit_exc.value.status_code == 422
     assert credit_exc.value.code == "INVALID_CREDIT_INPUT"
 
+    # 非法 Decimal 字符串解析也要收敛为 422，不能抛未捕获异常
+    with pytest.raises(AppError) as parse_exc:
+        _evaluate_credit_floor(
+            {"C": "c", "T": "t", "P": "p", "L": "l", "K": "k"},
+            {"c": "not-a-decimal", "t": 160, "p": 0, "l": 4, "k": 2},
+        )
+    assert parse_exc.value.status_code == 422
+    assert parse_exc.value.code == "INVALID_CREDIT_INPUT"
+
 
 @pytest.mark.asyncio
 async def test_scholarship_preview_extreme_numbers_return_422(
@@ -862,6 +874,9 @@ def test_rule_engine_any_discards_unselected_branch_missing_and_conflicts() -> N
     assert output.overall_status == "satisfied"
     assert output.missing_fields == []
     assert output.conflicts == []
+    # 未选中分支的 missing 项也不得进入最终结果，避免生成个人事项时误报 400
+    assert [item.condition_key for item in output.items] == ["branch_ok"]
+    assert all(item.status != "missing" for item in output.items)
 
 
 @pytest.mark.asyncio

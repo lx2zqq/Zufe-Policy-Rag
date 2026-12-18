@@ -70,13 +70,12 @@ def _evaluate_credit_floor(
     if any(value is None for value in raw_values.values()):
         return "missing", raw_values, {"formula": "C * (L - K + 1) >= T - P"}, None
 
-    c_val = Decimal(str(raw_values["C"]))
-    t_val = Decimal(str(raw_values["T"]))
-    p_val = Decimal(str(raw_values["P"]))
-    l_val = Decimal(str(raw_values["L"]))
-    k_val = Decimal(str(raw_values["K"]))
-
     try:
+        c_val = Decimal(str(raw_values["C"]))
+        t_val = Decimal(str(raw_values["T"]))
+        p_val = Decimal(str(raw_values["P"]))
+        l_val = Decimal(str(raw_values["L"]))
+        k_val = Decimal(str(raw_values["K"]))
         if not all(
             value.is_finite() for value in (c_val, t_val, p_val, l_val, k_val)
         ):
@@ -232,19 +231,24 @@ def _eval_node(
         return status
 
     if node.op == "any":
-        branch_results: list[tuple[str, list[str], list[ConflictDetail]]] = []
+        branch_results: list[
+            tuple[str, list[EvaluatedConditionItem], list[str], list[ConflictDetail]]
+        ] = []
         for child in node.children:
+            branch_items: list[EvaluatedConditionItem] = []
             branch_missing: list[str] = []
             branch_conflicts: list[ConflictDetail] = []
             child_status = _eval_node(
                 child,
                 input_data,
                 sources_by_key,
-                collected_items,
+                branch_items,
                 branch_missing,
                 branch_conflicts,
             )
-            branch_results.append((child_status, branch_missing, branch_conflicts))
+            branch_results.append(
+                (child_status, branch_items, branch_missing, branch_conflicts)
+            )
         child_statuses = [item[0] for item in branch_results]
         status = _combine_any(child_statuses)
         selected = (
@@ -252,7 +256,8 @@ def _eval_node(
             if "satisfied" in child_statuses
             else branch_results
         )
-        for _, branch_missing, branch_conflicts in selected:
+        for _, branch_items, branch_missing, branch_conflicts in selected:
+            collected_items.extend(branch_items)
             for field_key in branch_missing:
                 if field_key not in missing_fields:
                     missing_fields.append(field_key)

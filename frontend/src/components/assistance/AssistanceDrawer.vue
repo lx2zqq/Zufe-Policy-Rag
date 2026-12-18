@@ -117,6 +117,7 @@ watch(
       void loadSchema(key)
     } else if (!open) {
       clearDebounce()
+      cancelSavedRestore()
     }
   },
   { immediate: true },
@@ -124,6 +125,7 @@ watch(
 
 onBeforeUnmount(() => {
   clearDebounce()
+  cancelSavedRestore()
 })
 
 function clearDebounce(): void {

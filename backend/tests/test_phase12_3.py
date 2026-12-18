@@ -26,6 +26,7 @@ from app.models import (
     PolicyChunk,
     PolicyDocument,
     PolicyRelation,
+    PolicyRelationTombstone,
     ProcessChecklist,
     User,
 )
@@ -290,6 +291,85 @@ async def test_convert_policy_to_notice_requires_source_url(
     async with full_db() as session:
         assert await session.get(PolicyDocument, policy_id) is not None
         assert await _count(session, NoticeSnapshot) == 0
+
+
+@pytest.mark.asyncio
+async def test_convert_policy_to_notice_rejects_duplicate_source_url(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    source_url = "https://open.zufe.edu.cn/info/dup-convert.htm"
+    async with full_db() as session:
+        policy = _policy(
+            "待转通知的重复链接政策",
+            source_url=source_url,
+            raw_text="第一条 待转通知正文。",
+        )
+        existing = _notice("已占用同链接的通知", content="已有通知正文。")
+        existing.source_url = source_url
+        session.add_all([policy, existing])
+        await session.commit()
+        policy_id = policy.id
+        existing_id = existing.id
+
+    async with _client(full_db) as client:
+        response = await client.post(
+            f"/api/v1/admin/policies/{policy_id}/convert-to-notice",
+            json={"notice_type": "notice"},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "NOTICE_URL_CONFLICT"
+    async with full_db() as session:
+        assert await session.get(PolicyDocument, policy_id) is not None
+        assert await session.get(NoticeSnapshot, existing_id) is not None
+        assert await _count(session, NoticeChunk) == 0
+
+
+@pytest.mark.asyncio
+async def test_convert_policy_to_notice_cleans_related_relation_tombstones(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with full_db() as session:
+        target = _policy(
+            "待转通知的墓碑清理政策",
+            source_url="https://open.zufe.edu.cn/info/tombstone-target.htm",
+            raw_text="第一条 待转通知正文。",
+        )
+        other = _policy(
+            "关联的另一份政策",
+            source_url="https://open.zufe.edu.cn/info/tombstone-other.htm",
+            raw_text="第一条 关联政策正文。",
+        )
+        session.add_all([target, other])
+        await session.flush()
+        session.add_all(
+            [
+                PolicyRelationTombstone(
+                    new_doc_id=target.id,
+                    old_doc_id=other.id,
+                    relation_type="supersedes",
+                ),
+                PolicyRelationTombstone(
+                    new_doc_id=other.id,
+                    old_doc_id=target.id,
+                    relation_type="repeals",
+                ),
+            ]
+        )
+        await session.commit()
+        target_id = target.id
+        other_id = other.id
+
+    async with _client(full_db) as client:
+        response = await client.post(
+            f"/api/v1/admin/policies/{target_id}/convert-to-notice",
+            json={"notice_type": "notice"},
+        )
+
+    assert response.status_code == 200, response.text
+    async with full_db() as session:
+        assert await session.scalar(select(PolicyRelationTombstone)) is None
+        assert await session.get(PolicyDocument, other_id) is not None
 
 
 @pytest.mark.asyncio

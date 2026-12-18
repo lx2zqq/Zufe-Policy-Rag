@@ -28,7 +28,14 @@ def validate_notice_attachment_url(value: str) -> str:
 
 
 class NoticeAttachment(BaseModel):
-    """附件新结构；历史数据仍可能是纯 URL 字符串。"""
+    """附件读模型；历史数据可能含相对路径或空格，读取时不做严格地址校验。"""
+
+    name: str = ""
+    url: str
+
+
+class NoticeAttachmentInput(BaseModel):
+    """附件写模型；管理端写入前严格校验地址，避免本地路径与路径穿越。"""
 
     name: str = ""
     url: str
@@ -40,6 +47,7 @@ class NoticeAttachment(BaseModel):
 
 
 AttachmentLink = str | NoticeAttachment
+AttachmentInputLink = str | NoticeAttachmentInput
 
 
 class NoticeListItem(BaseModel):

@@ -249,23 +249,33 @@ async def _download_remote_image(
     current = url
     for redirect_count in range(MAX_IMAGE_REDIRECTS + 1):
         current = await validate_remote_image_url(current)
-        response = await client.get(current, follow_redirects=False)
-        if response.status_code in REDIRECT_STATUS_CODES:
-            location = response.headers.get("location")
-            if not location:
-                raise ImageParseError(
-                    f"图片重定向缺少目标地址：HTTP {response.status_code}"
-                )
-            if redirect_count >= MAX_IMAGE_REDIRECTS:
-                raise ImageParseError("图片重定向次数过多")
-            current = urljoin(current, location)
-            continue
-        if response.status_code >= 400:
-            raise ImageParseError(f"图片下载失败：HTTP {response.status_code}")
-        content_length = response.headers.get("content-length")
-        if content_length and content_length.isdigit() and int(content_length) > MAX_IMAGE_BYTES:
-            raise ImageParseError("图片超过 15MB 限制")
-        return response.content, response.headers.get("Content-Type")
+        async with client.stream("GET", current, follow_redirects=False) as response:
+            if response.status_code in REDIRECT_STATUS_CODES:
+                location = response.headers.get("location")
+                if not location:
+                    raise ImageParseError(
+                        f"图片重定向缺少目标地址：HTTP {response.status_code}"
+                    )
+                if redirect_count >= MAX_IMAGE_REDIRECTS:
+                    raise ImageParseError("图片重定向次数过多")
+                current = urljoin(current, location)
+                continue
+            if response.status_code >= 400:
+                raise ImageParseError(f"图片下载失败：HTTP {response.status_code}")
+            content_length = response.headers.get("content-length")
+            if (
+                content_length
+                and content_length.isdigit()
+                and int(content_length) > MAX_IMAGE_BYTES
+            ):
+                raise ImageParseError("图片超过 15MB 限制")
+            # 流式读取并在超出上限时立即中止，避免异常大响应占满内存
+            chunks = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(chunks) + len(chunk) > MAX_IMAGE_BYTES:
+                    raise ImageParseError("图片超过 15MB 限制")
+                chunks.extend(chunk)
+            return bytes(chunks), response.headers.get("Content-Type")
     raise ImageParseError("图片重定向次数过多")
 
 
@@ -290,6 +300,7 @@ async def image_source_to_data_uri(
         http_client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(30.0),
             follow_redirects=False,
+            trust_env=False,
         )
         try:
             content, content_type = await _download_remote_image(

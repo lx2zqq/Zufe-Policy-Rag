@@ -53,7 +53,7 @@ from app.models.policy import (
 )
 from app.models.user import User
 from app.schemas.admin import NoticeUpdateRequest
-from app.schemas.notices import NoticeAttachment
+from app.schemas.notices import NoticeAttachment, NoticeAttachmentInput
 from app.services.admin import notice_lifecycle
 from app.services.admin.notice_lifecycle import execute_semester_rollover
 from app.services.admin.notice_refresh import NoticeRefreshService
@@ -870,6 +870,82 @@ async def test_image_local_path_requires_allowed_directory(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_image_remote_stream_aborts_over_size_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(host: str, _port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(image_notices, "_resolve_host_ips", fake_resolve)
+    monkeypatch.setattr(image_notices, "MAX_IMAGE_BYTES", 8)
+
+    class _CountingStream(httpx.AsyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
+            self.yielded = 0
+
+        async def __aiter__(self):
+            for chunk in self._chunks:
+                self.yielded += 1
+                yield chunk
+
+        async def aclose(self) -> None:
+            return None
+
+    stream = _CountingStream([b"1234"] * 5)
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(
+            200,
+            stream=stream,
+            headers={"Content-Type": "image/png"},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        with pytest.raises(image_notices.ImageParseError, match="15MB"):
+            await image_notices.image_source_to_data_uri(
+                "https://public.example/big.png",
+                client=http_client,
+            )
+    # 超出上限后立即中止，不继续读取剩余分片
+    assert seen == ["https://public.example/big.png"]
+    assert stream.yielded == 3
+
+
+@pytest.mark.asyncio
+async def test_image_internal_client_disables_trust_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(host: str, _port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(image_notices, "_resolve_host_ips", fake_resolve)
+    png = b"\x89PNG\r\n\x1a\nfake-image"
+    created_kwargs: dict[str, Any] = {}
+    original_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=png, headers={"Content-Type": "image/png"})
+
+    def factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        created_kwargs.update(kwargs)
+        return original_client(
+            *args,
+            transport=httpx.MockTransport(handler),
+            **kwargs,
+        )
+
+    monkeypatch.setattr(image_notices.httpx, "AsyncClient", factory)
+    data_uri = await image_notices.image_source_to_data_uri(
+        "https://public.example/ok.png"
+    )
+    assert created_kwargs.get("trust_env") is False
+    assert data_uri.startswith("data:image/png;base64,")
+
+
+@pytest.mark.asyncio
 async def test_image_remote_ssrf_blocks_private_and_redirect_targets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -944,23 +1020,61 @@ async def test_parse_image_api_rejects_local_attachment_paths(
     assert deepseek.calls == 0
 
 
-def test_notice_attachment_schema_rejects_local_and_traversal_urls() -> None:
+def test_notice_attachment_schema_validates_only_write_model() -> None:
     for bad_url in (
         "/etc/passwd.jpg",
         "../secret.jpg",
         "C:\\secret.jpg",
         "file:///etc/passwd.jpg",
         "javascript:alert(1)",
+        "/files/legacy file.pdf",
     ):
         with pytest.raises(ValidationError):
-            NoticeAttachment(url=bad_url)
+            NoticeAttachmentInput(url=bad_url)
         with pytest.raises(ValidationError):
             NoticeUpdateRequest(attachment_links=[bad_url])
+        with pytest.raises(ValidationError):
+            NoticeUpdateRequest(attachment_links=[{"name": "坏附件", "url": bad_url}])
 
-    accepted = NoticeAttachment(url="https://jwc.zufe.edu.cn/images/calendar.jpg")
+    accepted = NoticeAttachmentInput(url="https://jwc.zufe.edu.cn/images/calendar.jpg")
     assert accepted.url.endswith("calendar.jpg")
-    data_uri = NoticeAttachment(url="data:image/png;base64,AAAA")
+    data_uri = NoticeAttachmentInput(url="data:image/png;base64,AAAA")
     assert data_uri.url.startswith("data:image/png;base64,")
+
+    # 读模型必须放行历史通知里的相对路径与含空格地址，避免响应校验 500
+    assert NoticeAttachment(url="/etc/passwd.jpg").url == "/etc/passwd.jpg"
+    assert NoticeAttachment(url="legacy file.pdf").url == "legacy file.pdf"
+    assert NoticeAttachment(name="旧附件", url="../old file.pdf").name == "旧附件"
+
+
+@pytest.mark.asyncio
+async def test_notice_list_returns_legacy_attachment_links_without_500(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    legacy_links = [
+        {"name": "历史附件", "url": "/files/old file.pdf"},
+        "../relative file.pdf",
+    ]
+    async with db_factory() as session:
+        session.add(
+            _snapshot(
+                "含历史附件链接的通知",
+                "https://www.zufe.edu.cn/info/legacy-attachments.htm",
+                attachment_links=legacy_links,
+            )
+        )
+        await session.commit()
+
+    async with _api_client(db_factory) as client:
+        response = await client.get(
+            "/api/v1/notices",
+            params={"semester_only": "false"},
+        )
+
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert len(items) == 1
+    assert items[0]["attachment_links"] == legacy_links
 
 
 @pytest.mark.asyncio
@@ -1128,6 +1242,32 @@ async def test_login_rate_limit_by_ip(
     ]
     assert [response.status_code for response in responses] == [401, 401, 429]
     assert responses[-1].json()["code"] == "AUTH_RATE_LIMITED"
+
+
+@pytest.mark.asyncio
+async def test_auth_rate_limiter_reclaims_expired_empty_buckets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import auth_rate_limit
+
+    limiter = auth_rate_limit.AuthRateLimiter()
+    now = [1000.0]
+    monkeypatch.setattr(auth_rate_limit.time, "monotonic", lambda: now[0])
+
+    await limiter.check("login", "ip-1")
+    await limiter.check("login_account", "user-1")
+    assert set(limiter._requests) == {
+        ("login", "ip-1"),
+        ("login_account", "user-1"),
+    }
+
+    now[0] += auth_rate_limit.WINDOW_SECONDS + 1
+    await limiter.check("login", "ip-2")
+    assert set(limiter._requests) == {("login", "ip-2")}
+
+    now[0] += auth_rate_limit.WINDOW_SECONDS + 1
+    await limiter.check("login", "ip-2")
+    assert list(limiter._requests[("login", "ip-2")]) == [now[0]]
 
 
 def _load_migration(name: str, filename: str) -> Any:
