@@ -377,6 +377,9 @@ function handleNavigateSource(): void {
 async function handleSaveReport(
   options: { silent?: boolean } = {},
 ): Promise<EvaluationDetailResponse | null> {
+  if (savedEvaluation.value) {
+    return savedEvaluation.value
+  }
   if (!schemaData.value || saving.value || !canSubmitPreview.value) {
     return savedEvaluation.value
   }
@@ -669,7 +672,7 @@ function goTasks(): void {
           </el-button>
           <el-button
             :loading="saving"
-            :disabled="!canSubmitPreview"
+            :disabled="!canSubmitPreview || Boolean(savedEvaluation)"
             @click="handleSaveReport()"
           >
             {{ saveButtonLabel }}

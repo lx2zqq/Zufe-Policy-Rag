@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -238,6 +239,50 @@ async def _verify_qa_record_ownership(
     return record
 
 
+async def _find_latest_user_evaluation(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    rule_key: str,
+    overall_status: str | None = None,
+) -> PolicyEvaluation | None:
+    stmt = (
+        select(PolicyEvaluation)
+        .join(PolicyRule, PolicyEvaluation.rule_id == PolicyRule.id)
+        .where(
+            PolicyEvaluation.user_id == user_id,
+            PolicyRule.rule_key == rule_key,
+        )
+    )
+    if overall_status is not None:
+        stmt = stmt.where(PolicyEvaluation.overall_status == overall_status)
+    stmt = stmt.order_by(
+        PolicyEvaluation.created_at.desc(),
+        PolicyEvaluation.id.desc(),
+    ).limit(1)
+    return await db.scalar(stmt)
+
+
+def _build_evaluation_items(
+    evaluation_id: int,
+    items: list[EvaluatedConditionItem],
+) -> list[PolicyEvaluationItem]:
+    return [
+        PolicyEvaluationItem(
+            evaluation_id=evaluation_id,
+            condition_key=item.condition_key,
+            label=item.label,
+            status=item.status,
+            actual_value_json=item.actual_value,
+            expected_value_json=item.expected_value,
+            source_keys_json=item.source_keys,
+            explanation=item.explanation,
+            sort_order=item.sort_order,
+        )
+        for item in items
+    ]
+
+
 async def create_evaluation(
     db: AsyncSession,
     *,
@@ -272,6 +317,46 @@ async def create_evaluation(
         "disclaimer": DISCLAIMER_TEXT,
     }
 
+    if output.overall_status == "incomplete":
+        # 暂存草稿覆盖同用户同规则的最近一条未完成记录，避免反复点击产生重复草稿
+        draft = await _find_latest_user_evaluation(
+            db,
+            user_id=user.id,
+            rule_key=rule.rule_key,
+            overall_status="incomplete",
+        )
+        if draft is not None:
+            draft.rule_id = rule.id
+            draft.qa_record_id = qa_record_id
+            draft.input_json = output.normalized_input
+            draft.result_summary = output.result_summary
+            draft.rule_snapshot_json = snapshot_payload
+            draft.created_at = datetime.now(UTC)
+            await db.execute(
+                delete(PolicyEvaluationItem).where(
+                    PolicyEvaluationItem.evaluation_id == draft.id
+                )
+            )
+            db_items = _build_evaluation_items(draft.id, output.items)
+            db.add_all(db_items)
+            await db.commit()
+            await db.refresh(draft)
+            return await serialize_evaluation_detail(db, draft, items=db_items)
+    else:
+        # 相同输入重复保存已完成报告时直接复用最近一条记录（幂等防重）
+        latest = await _find_latest_user_evaluation(
+            db,
+            user_id=user.id,
+            rule_key=rule.rule_key,
+        )
+        if (
+            latest is not None
+            and latest.rule_id == rule.id
+            and dict(latest.input_json or {}) == output.normalized_input
+            and latest.overall_status == output.overall_status
+        ):
+            return await serialize_evaluation_detail(db, latest)
+
     evaluation = PolicyEvaluation(
         user_id=user.id,
         rule_id=rule.id,
@@ -280,24 +365,13 @@ async def create_evaluation(
         overall_status=output.overall_status,
         result_summary=output.result_summary,
         rule_snapshot_json=snapshot_payload,
+        # 与草稿覆盖时的时间戳精度保持一致，避免 SQLite 秒级默认值导致“最新记录”排序错乱
+        created_at=datetime.now(UTC),
     )
     db.add(evaluation)
     await db.flush()
 
-    db_items = [
-        PolicyEvaluationItem(
-            evaluation_id=evaluation.id,
-            condition_key=item.condition_key,
-            label=item.label,
-            status=item.status,
-            actual_value_json=item.actual_value,
-            expected_value_json=item.expected_value,
-            source_keys_json=item.source_keys,
-            explanation=item.explanation,
-            sort_order=item.sort_order,
-        )
-        for item in output.items
-    ]
+    db_items = _build_evaluation_items(evaluation.id, output.items)
     db.add_all(db_items)
     await db.commit()
     await db.refresh(evaluation)

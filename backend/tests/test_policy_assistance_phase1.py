@@ -889,3 +889,111 @@ async def test_create_task_rejects_incomplete_evaluation_and_reuses_completed(
             )
         )
         assert len(saved_tasks) == 1
+
+
+@pytest.mark.asyncio
+async def test_save_evaluation_reuses_incomplete_draft_and_dedupes_completed(
+    assistance_db: async_sessionmaker[AsyncSession],
+    assistance_client: AsyncClient,
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+    h1 = _auth_header(seeded["stu1_token"])
+
+    # 1. 连续两次暂存同一规则的未完成进度：只保留 1 条记录且内容原地更新
+    draft1_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+            },
+        },
+    )
+    assert draft1_resp.status_code == 200
+    draft1 = draft1_resp.json()
+    assert draft1["overall_status"] == "incomplete"
+    assert draft1["missing_fields"] == ["exam_timing"]
+
+    draft2_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "qa_record_id": seeded["qa_r1_id"],
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+                "exam_timing": "before_exam",
+            },
+        },
+    )
+    assert draft2_resp.status_code == 200
+    draft2 = draft2_resp.json()
+    assert draft2["overall_status"] == "incomplete"
+    assert draft2["id"] == draft1["id"]
+    assert draft2["missing_fields"] == ["defer_reason"]
+    assert draft2["qa_record_id"] == seeded["qa_r1_id"]
+    assert draft2["input_json"]["exam_timing"] == "before_exam"
+
+    async with assistance_db() as session:
+        drafts = list(
+            await session.scalars(
+                select(PolicyEvaluation).where(
+                    PolicyEvaluation.user_id == seeded["stu1_id"],
+                    PolicyEvaluation.overall_status == "incomplete",
+                )
+            )
+        )
+        assert len(drafts) == 1
+        draft_items = list(
+            await session.scalars(
+                select(PolicyEvaluationItem).where(
+                    PolicyEvaluationItem.evaluation_id == draft1["id"]
+                )
+            )
+        )
+        assert len(draft_items) == len(draft2["items"])
+        exam_item = next(
+            item for item in draft_items if item.condition_key == "exam_timing_valid"
+        )
+        assert exam_item.status == "satisfied"
+
+    # 2. 相同输入重复保存已完成核对报告：返回同一 id，不新增记录
+    complete_payload = {
+        "rule_key": "defer_exam",
+        "inputs": {
+            "student_type": "本科生",
+            "course_category": "normal_final",
+            "exam_timing": "before_exam",
+            "defer_reason": "medical",
+            "medical_proof_level": "tertiary_hospital",
+        },
+    }
+    done1_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json=complete_payload,
+    )
+    done2_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json=complete_payload,
+    )
+    assert done1_resp.status_code == 200
+    assert done2_resp.status_code == 200
+    assert done1_resp.json()["overall_status"] == "satisfied"
+    assert done1_resp.json()["id"] == done2_resp.json()["id"]
+    assert len(done1_resp.json()["items"]) == len(done2_resp.json()["items"])
+
+    async with assistance_db() as session:
+        completed = list(
+            await session.scalars(
+                select(PolicyEvaluation).where(
+                    PolicyEvaluation.user_id == seeded["stu1_id"],
+                    PolicyEvaluation.overall_status == "satisfied",
+                )
+            )
+        )
+        assert len(completed) == 1
