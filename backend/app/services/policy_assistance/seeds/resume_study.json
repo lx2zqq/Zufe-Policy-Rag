@@ -1,0 +1,1427 @@
+{
+  "rule_key": "resume_study",
+  "revision": 1,
+  "title": "休学期满复学时点与证明核对",
+  "scenario": "resume_study",
+  "process_name_hint": "复学办理",
+  "subject_scope": {
+    "student_types": ["本科生", "研究生"],
+    "note": "核休学期满申请，不代替复学通知或审批"
+  },
+  "input_schema": {
+    "fields": [
+      {
+        "key": "student_type",
+        "label": "学生类别",
+        "type": "select",
+        "required": true,
+        "default_from_user": "student_type",
+        "options": [
+          {"value": "undergraduate", "label": "全日制普通本科生"},
+          {"value": "graduate", "label": "研究生（硕士/博士）"},
+          {"value": "other", "label": "其他类别学生"}
+        ]
+      },
+      {
+        "key": "ug_scope",
+        "label": "本科适用学籍规定范围",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "options": [
+          {"value": "ug_2021_plus", "label": "2021级及以后本科生（含参照执行港澳台本科生）"},
+          {"value": "other_or_pending", "label": "其他年级或适用范围待核"}
+        ]
+      },
+      {
+        "key": "ug_state",
+        "label": "本科当前学籍与申请状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"}
+        ],
+        "options": [
+          {"value": "term_end_apply", "label": "休学期满申请复学（含按要求提前提出申请）"},
+          {"value": "status_retained_only", "label": "仅保留学籍（非休学）"},
+          {"value": "withdrawn", "label": "已退学"},
+          {"value": "other_pending", "label": "其他情况待核"}
+        ]
+      },
+      {
+        "key": "ug_cause",
+        "label": "本科原休学事由",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"}
+        ],
+        "options": [
+          {"value": "medical", "label": "因病休学"},
+          {"value": "venture", "label": "因创业休学（按本科第二十九条第3项其他原因办理）"},
+          {"value": "other", "label": "其他原因休学"},
+          {"value": "unclear", "label": "原休学事由待核"}
+        ]
+      },
+      {
+        "key": "before_start",
+        "label": "是否于学期开学前提出复学申请",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "options": [
+          {"value": "before_start", "label": "于学期开学前申请"},
+          {"value": "not_before_start", "label": "未在学期开学前申请"},
+          {"value": "unclear", "label": "申请时点待核"}
+        ],
+        "help_text": "第二十九条第 1 项：学生休学期满，应于学期开学前持有关证件向所在学院申请复学。"
+      },
+      {
+        "key": "documents",
+        "label": "是否备妥申请复学有关证件",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ]
+      },
+      {
+        "key": "serious",
+        "label": "休学期间严重违法乱纪核查状态（第二十九条第4项）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "options": [
+          {"value": "none_verified", "label": "无经校有关部门核查达到退学或开除学籍处分的情形"},
+          {"value": "verified_disqualified", "label": "经校有关部门核查已达到退学或开除学籍处分标准"},
+          {"value": "under_review", "label": "尚在校有关部门核查中"}
+        ]
+      },
+      {
+        "key": "recovery",
+        "label": "因病休学指定医院康复诊断证明状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "eq", "value": "medical"}
+        ],
+        "options": [
+          {"value": "recovered_cert", "label": "已取得学校指定医院诊断证明已恢复健康"},
+          {"value": "forged", "label": "伪造诊断证明"},
+          {"value": "not_obtained", "label": "尚未取得指定医院康复诊断证明"},
+          {"value": "unclear", "label": "证明状态待核实"}
+        ]
+      },
+      {
+        "key": "campus_check",
+        "label": "校医院复查结论（因病休学适用）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "eq", "value": "medical"}
+        ],
+        "options": [
+          {"value": "passed", "label": "经校医院复查合格"},
+          {"value": "failed", "label": "经校医院复查不合格"},
+          {"value": "pending", "label": "尚未复查或结果待定"}
+        ]
+      },
+      {
+        "key": "other_proof",
+        "label": "是否已备妥其他原因休学必要证明",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["venture", "other"]}
+        ],
+        "help_text": "本科第二十九条第 3 项要求提供必要的证明（不额外套用研究生完税证明要求）。"
+      },
+      {
+        "key": "grad_scope",
+        "label": "研究生学籍规定适用范围",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "options": [
+          {"value": "grad_standard", "label": "普通适用（含参照执行的港澳台侨及留学研究生）"},
+          {"value": "contract_or_pending", "label": "定向培养合同另有规定或适用范围待核"}
+        ]
+      },
+      {
+        "key": "grad_state",
+        "label": "研究生当前学籍与申请状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "options": [
+          {"value": "term_end_apply", "label": "休学期满申请复学（含按要求提前申请）"},
+          {"value": "status_retained_only", "label": "仅保留学籍（非休学）"},
+          {"value": "withdrawn", "label": "已退学"},
+          {"value": "other_pending", "label": "其他情况待核"}
+        ]
+      },
+      {
+        "key": "grad_cause",
+        "label": "研究生原休学事由",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"}
+        ],
+        "options": [
+          {"value": "medical", "label": "因病休学"},
+          {"value": "venture", "label": "因创业休学"},
+          {"value": "other", "label": "其他原因休学"},
+          {"value": "unclear", "label": "原休学事由待核"}
+        ]
+      },
+      {
+        "key": "month_ok",
+        "label": "是否达到休学期满提前一个月向所在学院申请复学（第二十七条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "options": [
+          {"value": "yes", "label": "是（已满足提前一个月申请）"},
+          {"value": "no", "label": "否（未达到提前一个月）"},
+          {"value": "unclear", "label": "待核实"}
+        ]
+      },
+      {
+        "key": "two_weeks_ok",
+        "label": "是否在新学期开学两周前提出复学申请（第三十条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "options": [
+          {"value": "yes", "label": "是（在新学期开学两周前申请）"},
+          {"value": "no", "label": "否（未在开学两周前提出）"},
+          {"value": "unclear", "label": "待核实"}
+        ]
+      },
+      {
+        "key": "grad_recovered",
+        "label": "因病休学经治疗是否确已康复",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "medical"}
+        ]
+      },
+      {
+        "key": "health_doc",
+        "label": "学校指定的二级甲等以上医院健康证明状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "medical"}
+        ],
+        "options": [
+          {"value": "compliant", "label": "已持学校指定的二级甲等以上医院开具的健康证明"},
+          {"value": "non_compliant_or_missing", "label": "未取得或证明不符合指定医院等级要求"},
+          {"value": "unclear", "label": "证明合规性待核实"}
+        ]
+      },
+      {
+        "key": "startup_doc",
+        "label": "因创业休学期满复学证明材料状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "venture"}
+        ],
+        "options": [
+          {"value": "tax_proof", "label": "创业公司的完税证明"},
+          {"value": "other_startup_proof", "label": "其他能证明其创业的相关材料"},
+          {"value": "missing_or_pending", "label": "尚未备妥或待核实"}
+        ],
+        "help_text": "第二十七条：因创业休学期满，原则上应持创业公司的完税证明或其他能证明其创业的相关材料办理复学。"
+      },
+      {
+        "key": "grad_recheck",
+        "label": "研究生复学复查情况核对（第三十条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "options": [
+          {"value": "no_known_failure", "label": "无已知复查不合格情形"},
+          {"value": "failed", "label": "申请复学经复查不合格"},
+          {"value": "unclear", "label": "复查结论存疑或待核"}
+        ]
+      }
+    ]
+  },
+  "sources": [
+    {
+      "source_key": "K7270",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第七条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第七条",
+      "excerpt": "第七条 凡休学或其他原因离校的学生，未经批准复学者，不准注册。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第七条"
+      }
+    },
+    {
+      "source_key": "K7292",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第二十九条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第二十九条",
+      "excerpt": "第二十九条 休学者复学按下列规定办理：1．学生休学期满，应于学期开学前持有关证件，向所在学院申请复学，经学院审核同意，教务处备案，发给复学通知书后方可复学。2．因病休学的学生，须由学校指定医院诊断证明已恢复健康，经校医院复查合格后方可复学。伪造诊断证明或复查不合格者不得复学。3．因其他原因休学者，须提供必要的证明，经所在学院审核同意，报教务处备案后方可办理复学手续。4．对要求复学的学生，在休学期间有严重违法乱纪行为的，经校有关部门核查，达到退学或开除学籍处分的，核实后取消复学资格。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第二十九条"
+      }
+    },
+    {
+      "source_key": "K7293",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第三十条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第三十条",
+      "excerpt": "第三十条 复学的学生一般编入原专业的下一年级学习，如该专业下一年级没有招生，则转入相近专业学习。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第三十条"
+      }
+    },
+    {
+      "source_key": "K7297",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第三十四条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第三十四条",
+      "excerpt": "3．休学、保留学籍期满，在学校规定期限内未提出复学申请或者申请复学经复查不合格的；",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第三十四条"
+      }
+    },
+    {
+      "source_key": "K7298",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第三十五条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第三十五条",
+      "excerpt": "第三十五条 对学生作出取消入学资格、取消学籍、退学、开除学籍或者其他涉及学生重大利益的处理或者处分决定的，由校长办公会议或校长授权的专门会议研究决定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第三十五条"
+      }
+    },
+    {
+      "source_key": "K7312",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第四十九条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第四十九条",
+      "excerpt": "第四十九条 本规定从2021 级开始执行，由教务处负责解释。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第四十九条"
+      }
+    },
+    {
+      "source_key": "K5475",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二条",
+      "excerpt": "第二条 本规定适用于我校接受普通高等学历教育的研究生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "K5500",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二十七条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二十七条",
+      "excerpt": "第二十七条 研究生休学期满，需提前一个月向所在学院申请复学，经导师和所在学院同意，研究生院批准后复学。因病休学，经治疗确已康复的研究生，须持学校指定的二级甲等以上医院开具的健康证明办理复学手续。因创业休学期满，原则上应持创业公司的完税证明或其他能证明其创业的相关材料办理复学。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二十七条"
+      }
+    },
+    {
+      "source_key": "K5501",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二十八条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二十八条",
+      "excerpt": "第二十八条 研究生申请复学时，如因学科专业调整、导师变动等原因，不能在原专业继续培养的，按照研究生转专业办法安排到其他相近专业学习。休学超过一个学期复学者，其学习、毕业等相关事宜原则上编入原专业的下一年级。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二十八条"
+      }
+    },
+    {
+      "source_key": "K5503",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第三十条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第三十条",
+      "excerpt": "（三）符合休学条件但不办理休学手续的或休学、保留学籍期满，在新学期开学两周前未提出复学申请的或申请复学经复查不合格的；",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第三十条"
+      }
+    },
+    {
+      "source_key": "K5504",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第三十一条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第三十一条",
+      "excerpt": "退学处理须经导师、学院同意，研究生院审核，报学校校长办公会议研究决定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第三十一条"
+      }
+    },
+    {
+      "source_key": "K5505",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第三十二条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第三十二条",
+      "excerpt": "（三）已退学的研究生不得申请复学。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第三十二条"
+      }
+    },
+    {
+      "source_key": "K5523",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十条",
+      "excerpt": "第五十条 对研究生作出取消入学资格、取消学籍、退学、开除学籍等处理或者处分决定的，由所在学院提出意见，研究生院审核，报校长办公会议或者校长授权的专门会议研究决定，并事先进行合法性审查。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十条"
+      }
+    },
+    {
+      "source_key": "K5526",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十三条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十三条",
+      "excerpt": "第五十三条 学校对港澳台侨研究生、留学研究生的学籍管理，参照本规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十三条"
+      }
+    },
+    {
+      "source_key": "K5527",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十四条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十四条",
+      "excerpt": "第五十四条 定向培养研究生是本校为委托单位培养的研究生，属本校在籍研究生。定向培养研究生的学籍管理，除培养合同另有规定外，均按本规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十四条"
+      }
+    },
+    {
+      "source_key": "K5528",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十五条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十五条",
+      "excerpt": "第五十五条 本规定自发布之日起施行，由研究生院负责解释。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十五条"
+      }
+    },
+    {
+      "source_key": "K7803",
+      "kind": "policy",
+      "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
+      "doc_number": "浙财大〔2017〕86号",
+      "clause_number": "第十七条",
+      "source_label": "正式政策 · 浙财大〔2017〕86号 第十七条",
+      "excerpt": "第十七条 根据有关规定，按时为港澳台学生注册学籍，统一管理学籍。港澳台学生转专业、转学、退学、休学、复学等事宜，参照我校相关规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕86号",
+        "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
+        "clause_number": "第十七条"
+      }
+    }
+  ],
+  "expression": {
+    "op": "all",
+    "children": [
+      {
+        "op": "in",
+        "condition_key": "rs_student_type_check",
+        "label": "学生类别入口",
+        "field": "student_type",
+        "value": ["undergraduate", "graduate", "other"],
+        "source_keys": ["K7312", "K5475"],
+        "sort_order": 5,
+        "explanations": {
+          "satisfied": "已确认学生类别。",
+          "missing": "请选择您的学生类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_other_student_review",
+        "label": "其他类别学生复学适用规定核实",
+        "field": "student_type",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "other"}
+        ],
+        "source_keys": ["K7803", "K5526"],
+        "sort_order": 8,
+        "explanations": {
+          "needs_review": "请向教务处或研究生院核实所适用的学籍管理规定（港澳台学生参照相关规定执行）。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_ug_scope_check",
+        "label": "本科 2021 级起学籍规定适用范围",
+        "field": "ug_scope",
+        "value": ["ug_2021_plus", "other_or_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "source_keys": ["K7312"],
+        "sort_order": 10,
+        "explanations": {
+          "satisfied": "已确认本科适用范围。",
+          "missing": "请选择本科适用范围。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_ug_scope_pending_review",
+        "label": "非 2021 级起本科生复学适用性核实",
+        "field": "ug_scope",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "other_or_pending"}
+        ],
+        "source_keys": ["K7312", "K7803"],
+        "sort_order": 12,
+        "explanations": {
+          "needs_review": "第四十九条规定本规定从 2021 级开始执行，由教务处负责解释；请联系学院或教务处确认适用口径。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_ug_state_check",
+        "label": "本科当前学籍与申请状态",
+        "field": "ug_state",
+        "value": ["term_end_apply", "status_retained_only", "withdrawn", "other_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 15,
+        "explanations": {
+          "satisfied": "已选择当前学籍与申请状态。",
+          "missing": "请选择当前学籍与申请状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_ug_non_term_end_review",
+        "label": "非普通休学期满复学情形专门核实",
+        "field": "ug_state",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "neq", "value": "term_end_apply"}
+        ],
+        "source_keys": ["K7292", "K7297", "K7298"],
+        "sort_order": 18,
+        "explanations": {
+          "needs_review": "仅保留学籍、已退学或其他非休学期满复学路径请直接向所在学院及教务处核实学籍处理状态与正式决定。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_ug_cause_check",
+        "label": "本科原休学事由确认",
+        "field": "ug_cause",
+        "value": ["medical", "venture", "other", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 20,
+        "explanations": {
+          "satisfied": "已确认原休学事由。",
+          "missing": "请选择原休学事由。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_ug_cause_unclear_review",
+        "label": "本科原休学事由待核实",
+        "field": "ug_cause",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 22,
+        "explanations": {
+          "needs_review": "请向所在学院核实原休学审批事由，以确定按因病或按其他原因提交对应证明材料。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_ug_before_start_check",
+        "label": "本科申请时点（应于学期开学前申请）",
+        "field": "before_start",
+        "value": ["before_start", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "source_keys": ["K7292", "K7297"],
+        "sort_order": 30,
+        "explanations": {
+          "satisfied": "符合第二十九条第 1 项“应于学期开学前”提出复学申请的时间要求。",
+          "unsatisfied": "不符合第二十九条第 1 项“应于学期开学前向所在学院申请复学”的办理要求；但是否超过学校规定期限及后续学籍处置须由学院与教务处核实，不直接认定为已退学。",
+          "missing": "请选择复学申请时点。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_ug_before_start_unclear",
+        "label": "本科复学申请时点待核实",
+        "field": "before_start",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["medical", "venture", "other"]},
+          {"field": "before_start", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K7292", "K7297"],
+        "sort_order": 32,
+        "explanations": {
+          "needs_review": "请联系所在学院教学办核实本学期开学前复学申请具体受理日期。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "rs_ug_documents_check",
+        "label": "持有关证件申请复学",
+        "field": "documents",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 35,
+        "explanations": {
+          "satisfied": "已备妥有关证件。",
+          "unsatisfied": "依据第二十九条第 1 项，休学期满须持有关证件向所在学院申请复学。",
+          "missing": "请确认是否已备妥有关证件。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_ug_serious_violation_check",
+        "label": "休学期间严重违法乱纪行为核查（第二十九条第4项）",
+        "field": "serious",
+        "value": ["none_verified", "under_review"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 40,
+        "explanations": {
+          "satisfied": "无经校有关部门核查达到退学或开除学籍处分的情形。",
+          "unsatisfied": "依据第二十九条第 4 项，在休学期间有严重违法乱纪行为，经校有关部门核查达到退学或开除学籍处分的，核实后取消复学资格。",
+          "missing": "请确认休学期间严重违法乱纪行为核查状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_ug_serious_under_review",
+        "label": "休学期间违法违纪情形核查中",
+        "field": "serious",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["medical", "venture", "other"]},
+          {"field": "serious", "op": "eq", "value": "under_review"}
+        ],
+        "source_keys": ["K7292", "K7298"],
+        "sort_order": 42,
+        "explanations": {
+          "needs_review": "需待校有关部门核查结论明确后再行确定是否具备复学资格。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_ug_recovery_check",
+        "label": "因病休学指定医院康复诊断证明（第二十九条第2项）",
+        "field": "recovery",
+        "value": ["recovered_cert", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "eq", "value": "medical"}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 50,
+        "explanations": {
+          "satisfied": "已取得学校指定医院诊断证明恢复健康。",
+          "unsatisfied": "依据第二十九条第 2 项，须由学校指定医院诊断证明已恢复健康；伪造诊断证明者不得复学，未取得证明前尚欠缺必要证明材料。",
+          "missing": "请选择指定医院康复诊断证明状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_ug_recovery_unclear",
+        "label": "指定医院康复诊断证明待核实",
+        "field": "recovery",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "eq", "value": "medical"},
+          {"field": "recovery", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 52,
+        "explanations": {
+          "needs_review": "请向所在学院及校医院确认所持康复诊断证明是否符合学校指定医院要求。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_ug_campus_check",
+        "label": "因病休学校医院复查合格（第二十九条第2项）",
+        "field": "campus_check",
+        "value": ["passed", "pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "eq", "value": "medical"}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 55,
+        "explanations": {
+          "satisfied": "校医院复查合格。",
+          "unsatisfied": "依据第二十九条第 2 项，经校医院复查不合格者不得复学。",
+          "missing": "请选择校医院复查结论。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_ug_campus_check_pending",
+        "label": "校医院复查结果待完成/待定",
+        "field": "campus_check",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "eq", "value": "medical"},
+          {"field": "campus_check", "op": "eq", "value": "pending"}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 58,
+        "explanations": {
+          "needs_review": "因病休学者须经校医院复查合格后方可复学，请先前往校医院完成复查并取得合格结论。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "rs_ug_other_proof_check",
+        "label": "其他原因休学必要证明（第二十九条第3项）",
+        "field": "other_proof",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "ug_cause", "op": "in", "value": ["venture", "other"]}
+        ],
+        "source_keys": ["K7292"],
+        "sort_order": 60,
+        "explanations": {
+          "satisfied": "已备妥必要的证明。",
+          "unsatisfied": "依据第二十九条第 3 项，因其他原因休学者须提供必要的证明。",
+          "missing": "请确认是否已备妥必要证明。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_grad_scope_check",
+        "label": "研究生学籍规定适用范围",
+        "field": "grad_scope",
+        "value": ["grad_standard", "contract_or_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "source_keys": ["K5475", "K5526", "K5527"],
+        "sort_order": 100,
+        "explanations": {
+          "satisfied": "已确认研究生适用范围。",
+          "missing": "请选择研究生适用范围。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_scope_contract_review",
+        "label": "定向培养合同另定或特殊身份适用核实",
+        "field": "grad_scope",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "contract_or_pending"}
+        ],
+        "source_keys": ["K5475", "K5526", "K5527"],
+        "sort_order": 102,
+        "explanations": {
+          "needs_review": "定向培养研究生除培养合同另有规定外按本规定执行，请向学院及研究生院确认适用口径。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_grad_state_check",
+        "label": "研究生复学申请资格（排除已退学）",
+        "field": "grad_state",
+        "value": ["term_end_apply", "status_retained_only", "other_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "source_keys": ["K5500", "K5505"],
+        "sort_order": 110,
+        "explanations": {
+          "satisfied": "未命中已退学禁止情形。",
+          "unsatisfied": "依据第三十二条第（三）项，已退学的研究生不得申请复学。",
+          "missing": "请选择研究生当前学籍与申请状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_non_term_end_review",
+        "label": "研究生仅保留学籍或其他状态核实",
+        "field": "grad_state",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "in", "value": ["status_retained_only", "other_pending"]}
+        ],
+        "source_keys": ["K5500", "K5503"],
+        "sort_order": 112,
+        "explanations": {
+          "needs_review": "仅保留学籍或其他非休学期满复学情况请向所在学院及研究生院核实具体办理路径。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_grad_cause_check",
+        "label": "研究生原休学事由确认",
+        "field": "grad_cause",
+        "value": ["medical", "venture", "other", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 115,
+        "explanations": {
+          "satisfied": "已确认研究生原休学事由。",
+          "missing": "请选择研究生原休学事由。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_cause_unclear_review",
+        "label": "研究生原休学事由待核实",
+        "field": "grad_cause",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 118,
+        "explanations": {
+          "needs_review": "请向所在学院及导师核实原休学事由以确定对应证明材料。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_grad_month_ok_present",
+        "label": "提前一个月申请复学时点核对（第二十七条）",
+        "field": "month_ok",
+        "value": ["yes", "no", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 120,
+        "explanations": {
+          "satisfied": "已记录提前一个月申请时点状态。",
+          "missing": "请确认是否满足提前一个月向所在学院申请复学。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_grad_two_weeks_ok_present",
+        "label": "新学期开学两周前申请时点核对（第三十条）",
+        "field": "two_weeks_ok",
+        "value": ["yes", "no", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "source_keys": ["K5503"],
+        "sort_order": 122,
+        "explanations": {
+          "satisfied": "已记录开学两周前申请时点状态。",
+          "missing": "请确认是否在新学期开学两周前提出复学申请。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "rs_grad_both_timings_failed",
+        "label": "研究生复学双时点均未满足",
+        "field": "month_ok",
+        "value": "yes",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]},
+          {"field": "month_ok", "op": "eq", "value": "no"},
+          {"field": "two_weeks_ok", "op": "eq", "value": "no"}
+        ],
+        "source_keys": ["K5500", "K5503"],
+        "sort_order": 124,
+        "explanations": {
+          "unsatisfied": "同时未达到第二十七条“休学期满需提前一个月申请复学”与第三十条“在新学期开学两周前提出复学申请”要求（第三十条列明逾期未提出属于应予退学情形，须立即联系学院与研究生院核实）。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_timing_mismatch_a",
+        "label": "研究生复学提前一个月与开学两周前两参照点不一致",
+        "field": "month_ok",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]},
+          {"field": "month_ok", "op": "eq", "value": "no"},
+          {"field": "two_weeks_ok", "op": "eq", "value": "yes"}
+        ],
+        "source_keys": ["K5500", "K5503"],
+        "conflict_source_keys": ["K5500", "K5503"],
+        "sort_order": 126,
+        "explanations": {
+          "needs_review": "第二十七条要求“休学期满，需提前一个月向所在学院申请复学”，第三十条将“休学、保留学籍期满，在新学期开学两周前未提出复学申请的”列为应予退学情形。当前未达提前一个月但在开学两周前提出，两个时间参照点结论不一致，请联系学院及研究生院核实是否仍予受理。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_timing_mismatch_b",
+        "label": "研究生复学提前一个月与开学两周前两参照点不一致（情形二）",
+        "field": "two_weeks_ok",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]},
+          {"field": "month_ok", "op": "eq", "value": "yes"},
+          {"field": "two_weeks_ok", "op": "eq", "value": "no"}
+        ],
+        "source_keys": ["K5500", "K5503"],
+        "conflict_source_keys": ["K5500", "K5503"],
+        "sort_order": 127,
+        "explanations": {
+          "needs_review": "当前已达休学期满提前一个月但未在新学期开学两周前提出，第二十七条与第三十条两个时间参照点结论不一致，请联系学院及研究生院核实办理窗口。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_timing_unclear_a",
+        "label": "研究生提前一个月时点待核实",
+        "field": "month_ok",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]},
+          {"field": "month_ok", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 128,
+        "explanations": {
+          "needs_review": "请向所在学院及研究生院核实是否满足提前一个月申请复学要求。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_timing_unclear_b",
+        "label": "研究生开学两周前时点待核实",
+        "field": "two_weeks_ok",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]},
+          {"field": "month_ok", "op": "neq", "value": "unclear"},
+          {"field": "two_weeks_ok", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5503"],
+        "sort_order": 129,
+        "explanations": {
+          "needs_review": "请向所在学院及研究生院核实新学期开学两周前申请截止节点。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "rs_grad_recovered_check",
+        "label": "研究生因病休学经治疗确已康复",
+        "field": "grad_recovered",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "medical"}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 140,
+        "explanations": {
+          "satisfied": "已确认经治疗确已康复。",
+          "unsatisfied": "依据第二十七条，因病休学须经治疗确已康复方可办理复学手续。",
+          "missing": "请确认经治疗是否确已康复。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_grad_health_doc_check",
+        "label": "指定二级甲等以上医院健康证明（第二十七条）",
+        "field": "health_doc",
+        "value": ["compliant", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "medical"}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 142,
+        "explanations": {
+          "satisfied": "已持学校指定的二级甲等以上医院健康证明。",
+          "unsatisfied": "依据第二十七条，须持学校指定的二级甲等以上医院开具的健康证明办理复学手续。",
+          "missing": "请选择二级甲等以上医院健康证明状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_health_doc_unclear",
+        "label": "二级甲等以上医院健康证明合规性待核实",
+        "field": "health_doc",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "medical"},
+          {"field": "health_doc", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 144,
+        "explanations": {
+          "needs_review": "请向所在学院及研究生院确认所持医院健康证明是否符合指定医院及二级甲等以上要求。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_grad_startup_doc_check",
+        "label": "研究生创业休学复学证明材料（第二十七条）",
+        "field": "startup_doc",
+        "value": ["tax_proof", "other_startup_proof", "missing_or_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "venture"}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 150,
+        "explanations": {
+          "satisfied": "已备妥创业公司完税证明或其他能证明创业的相关材料。",
+          "missing": "请选择创业复学证明材料状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_startup_doc_pending",
+        "label": "创业复学证明材料待备妥或待学院审核",
+        "field": "startup_doc",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "eq", "value": "venture"},
+          {"field": "startup_doc", "op": "eq", "value": "missing_or_pending"}
+        ],
+        "source_keys": ["K5500"],
+        "sort_order": 152,
+        "explanations": {
+          "needs_review": "依据第二十七条，因创业休学期满，原则上应持创业公司的完税证明或其他能证明其创业的相关材料办理复学；请先备妥并与学院及研究生院核实。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "rs_grad_recheck_check",
+        "label": "研究生复学复查合格状态（第三十条）",
+        "field": "grad_recheck",
+        "value": ["no_known_failure", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]}
+        ],
+        "source_keys": ["K5503"],
+        "sort_order": 160,
+        "explanations": {
+          "satisfied": "无已知复查不合格情形。",
+          "unsatisfied": "依据第三十条第（三）项，申请复学经复查不合格的属于应予退学情形。",
+          "missing": "请选择研究生复学复查情况。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "rs_grad_recheck_unclear",
+        "label": "研究生复学复查结论待核实",
+        "field": "grad_recheck",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_state", "op": "eq", "value": "term_end_apply"},
+          {"field": "grad_cause", "op": "in", "value": ["medical", "venture", "other"]},
+          {"field": "grad_recheck", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5503"],
+        "sort_order": 162,
+        "explanations": {
+          "needs_review": "请联系所在学院及研究生院核实复学复查结论。"
+        }
+      }
+    ]
+  },
+  "actions": {
+    "default_process_name": "复学办理",
+    "keywords": ["复学", "休学期满", "复学办理"],
+    "summary_templates": {
+      "satisfied": "休学期满复学申请时点与对应证明条件均已核对通过，请按所属学段向所在学院提交复学申请（最终以学院、教务处或研究生院批准结果为准）。",
+      "unsatisfied": "存在不得复学情形、时点未达、证明欠缺或已退学限制，请对照依据条款核对（不代替学校正式学籍决定）。",
+      "incomplete": "请继续补全对应学段的证明状态与申请时点后再查看核对结果。",
+      "needs_review": "存在双时点不一致、校医院复查待定、创业替代材料或范围待核情形，请先按核验清单确认。"
+    },
+    "advisory_notes": [
+      {
+        "note_key": "rs_ug_grade_placement",
+        "title": "本科编级与未经批准不准注册提示",
+        "content": "未经批准复学者不准注册（第七条）；复学学生一般编入原专业的下一年级学习，如该专业下一年级没有招生则转入相近专业学习（第三十条）。",
+        "source_keys": ["K7270", "K7293"]
+      },
+      {
+        "note_key": "rs_grad_grade_placement",
+        "title": "研究生复学编级与专业调整安排",
+        "content": "研究生休学超过一个学期复学者，学习、毕业等事宜原则上编入原专业下一年级；如因学科专业调整、导师变动等不能在原专业继续培养，按研究生转专业办法安排到其他相近专业学习。",
+        "source_keys": ["K5501"]
+      }
+    ],
+    "branches": [
+      {
+        "branch_key": "rs_ug_satisfied_base",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "items": [
+          {
+            "item_key": "rs_ug_mat_docs",
+            "item_type": "material",
+            "label": "申请复学有关证件",
+            "required": true,
+            "source_keys": ["K7292"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "rs_ug_step_apply",
+            "item_type": "step",
+            "label": "于学期开学前向所在学院申请复学，经学院审核同意、教务处备案并发给复学通知书后方可复学",
+            "required": true,
+            "source_keys": ["K7292"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "rs_ug_verify_register",
+            "item_type": "verify",
+            "label": "确认已获复学通知书后再办理注册（未经批准复学者不准注册），并核实下一年级编级安排",
+            "required": true,
+            "source_keys": ["K7270", "K7292", "K7293"],
+            "sort_order": 40
+          }
+        ]
+      },
+      {
+        "branch_key": "rs_ug_satisfied_medical",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_cause", "op": "eq", "value": "medical"}
+        ],
+        "items": [
+          {
+            "item_key": "rs_ug_mat_recovery_cert",
+            "item_type": "material",
+            "label": "学校指定医院出具的已恢复健康诊断证明及校医院复查合格结论",
+            "required": true,
+            "source_keys": ["K7292"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "rs_ug_satisfied_other",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_cause", "op": "in", "value": ["venture", "other"]}
+        ],
+        "items": [
+          {
+            "item_key": "rs_ug_mat_other_proof",
+            "item_type": "material",
+            "label": "与原休学事由对应的必要证明材料",
+            "required": true,
+            "source_keys": ["K7292"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "rs_grad_satisfied_base",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "items": [
+          {
+            "item_key": "rs_grad_step_apply",
+            "item_type": "step",
+            "label": "提前一个月向所在学院申请复学，经导师和所在学院同意、研究生院批准后复学",
+            "required": true,
+            "source_keys": ["K5500"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "rs_grad_verify_placement",
+            "item_type": "verify",
+            "label": "确认复学批准并核实编级与相近专业培养安排",
+            "required": true,
+            "source_keys": ["K5500", "K5501"],
+            "sort_order": 40
+          }
+        ]
+      },
+      {
+        "branch_key": "rs_grad_satisfied_medical",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_cause", "op": "eq", "value": "medical"}
+        ],
+        "items": [
+          {
+            "item_key": "rs_grad_mat_health",
+            "item_type": "material",
+            "label": "学校指定的二级甲等以上医院开具的健康证明",
+            "required": true,
+            "source_keys": ["K5500"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "rs_grad_satisfied_venture",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_cause", "op": "eq", "value": "venture"}
+        ],
+        "items": [
+          {
+            "item_key": "rs_grad_mat_startup",
+            "item_type": "material",
+            "label": "创业公司的完税证明或其他能证明其创业的相关材料",
+            "required": true,
+            "source_keys": ["K5500"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "rs_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "items": [
+          {
+            "item_key": "rs_verify_official_conclusion",
+            "item_type": "verify",
+            "label": "对照本科第二十九/三十四条或研究生第二十七/三十/三十二条，向学院及教务处/研究生院核实正式学籍结论及是否欠缺对应证明",
+            "required": true,
+            "source_keys": ["K7292", "K7297", "K5500", "K5503", "K5505"],
+            "sort_order": 10
+          }
+        ]
+      },
+      {
+        "branch_key": "rs_needs_review_actions",
+        "when_overall": ["needs_review"],
+        "items": [
+          {
+            "item_key": "rs_verify_timing_and_checks",
+            "item_type": "verify",
+            "label": "向所在学院及教务处/研究生院核实提前一个月与开学两周前两参照点、校医院复查或校方核查结果、或创业替代证明要求",
+            "required": true,
+            "source_keys": ["K7292", "K5500", "K5503"],
+            "sort_order": 10
+          }
+        ]
+      }
+    ]
+  }
+}

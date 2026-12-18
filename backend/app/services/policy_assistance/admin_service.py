@@ -272,7 +272,12 @@ async def validate_admin_rule(
     sample_preview: dict[str, Any] | None = None
     if definition_ok and parsed is not None and sample_inputs is not None:
         input_schema, expression, sources, actions = parsed
-        normalized = validate_user_input(input_schema, expression, sample_inputs)
+        normalized = validate_user_input(
+            input_schema,
+            expression,
+            sample_inputs,
+            rule_key=rule.rule_key,
+        )
         output = evaluate_rule(
             input_schema=input_schema,
             expression=expression,

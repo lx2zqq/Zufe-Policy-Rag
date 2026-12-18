@@ -1,0 +1,924 @@
+{
+  "rule_key": "discipline_appeal",
+  "revision": 1,
+  "title": "校内违纪处分书面申诉核对",
+  "scenario": "discipline_appeal",
+  "process_name_hint": "学生违纪申诉",
+  "subject_scope": {
+    "student_types": ["本科生", "研究生"],
+    "note": "两办法共同覆盖的全日制普通在校生，对本人学校违纪处分提出校内申诉"
+  },
+  "input_schema": {
+    "fields": [
+      {
+        "key": "student_type",
+        "label": "学生类别",
+        "type": "select",
+        "required": true,
+        "default_from_user": "student_type",
+        "options": [
+          {"value": "undergraduate", "label": "全日制普通本科生"},
+          {"value": "graduate", "label": "研究生（硕士/博士）"},
+          {"value": "other", "label": "其他类别学生"}
+        ],
+        "help_text": "《浙江财经大学学生申诉管理办法》第二条适用于全日制普通在校本科生和研究生。"
+      },
+      {
+        "key": "coverage",
+        "label": "两办法共同适用身份核对",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]}
+        ],
+        "options": [
+          {"value": "both_covered", "label": "全日制普通在校本科生或全日制研究生（两办法共同适用）"},
+          {"value": "preparatory", "label": "预科生"},
+          {"value": "part_time", "label": "非全日制研究生"},
+          {"value": "intl_or_other", "label": "国际学生或其他待核实身份"}
+        ],
+        "help_text": "违纪处分规定适用于全日制本科生、研究生和预科生，非全日制研究生及国际学生有参照条款，预科等身份不机械拒绝。"
+      },
+      {
+        "key": "matter",
+        "label": "拟申诉事项类别",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"}
+        ],
+        "options": [
+          {"value": "personal_discipline", "label": "对本人学校违纪处分决定有异议（首次校内申诉）"},
+          {"value": "student_dispute", "label": "学生个体之间的纠纷"},
+          {"value": "other_handling", "label": "非违纪处分的其他处理决定、权益争议或对复查决定的异议"}
+        ]
+      },
+      {
+        "key": "province_filed",
+        "label": "是否已向学校所在地省级教育行政部门申诉",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "help_text": "第十条：学生已向学校所在地省级教育行政部门申诉的不在受理范围。"
+      },
+      {
+        "key": "court_filed",
+        "label": "是否已向人民法院起诉",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "help_text": "第十条：已向法院起诉的不在受理范围。"
+      },
+      {
+        "key": "same_reason_event",
+        "label": "是否曾以同一理由就同一事件提出过校内申诉",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "help_text": "第三十三条：学生以同一理由就同一事件申诉以一次为限。"
+      },
+      {
+        "key": "receipt",
+        "label": "决定送达及起算日期核实状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "options": [
+          {"value": "confirmed", "label": "已接到决定书（决定）且起算日期明确"},
+          {"value": "date_dispute", "label": "接到处分通知与接到决定书日期存在差异或争议"},
+          {"value": "delivery_pending", "label": "涉及留置、邮寄、公告送达等起算时点待核"}
+        ]
+      },
+      {
+        "key": "day_index",
+        "label": "自接到学校处分决定（决定书）之日起第几日",
+        "type": "integer",
+        "required": true,
+        "min_value": 1,
+        "step": 1,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "receipt", "op": "eq", "value": "confirmed"}
+        ],
+        "help_text": "填写已核定的第几日（正整数）：须在接到处分决定（决定书）之日起 10 日内提出书面申诉。"
+      },
+      {
+        "key": "petition",
+        "label": "是否已备妥书面申诉申请书",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ]
+      },
+      {
+        "key": "petition_content_complete",
+        "label": "申诉申请书是否已载明全部三类必填内容",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "petition", "op": "eq", "value": true}
+        ],
+        "help_text": "第十二条要求载明：1.申诉人姓名、班级、学号及其它基本情况；2.申诉的事项、理由及要求；3.提出申诉的日期。"
+      },
+      {
+        "key": "decision_attached",
+        "label": "是否已附上学校作出的处理或处分决定",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "help_text": "第十二条要求附上学校作出的处理或处分决定；材料不齐备时按第十三条限期补正。"
+      },
+      {
+        "key": "extension_issue",
+        "label": "是否另涉复杂案件复查延长问题（可选）",
+        "type": "boolean",
+        "required": false,
+        "visible_when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "help_text": "仅涉及申委会复查答复期限口径对比，不改变学生 10 日内提出申诉的期限。"
+      }
+    ]
+  },
+  "sources": [
+    {
+      "source_key": "K5246",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第二条",
+      "excerpt": "第二条 本办法适用于我校全日制普通在校本科生和研究生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "K5247",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第三条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第三条",
+      "excerpt": "第三条 本办法所称的申诉，是指学生对学校作出的涉及本人合法权益的处理或处分决定不服，向学校提出意见和要求。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第三条"
+      }
+    },
+    {
+      "source_key": "K5250",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第六条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第六条",
+      "excerpt": "第六条 学校成立学生申诉处理委员会（以下简称申委会），其成员分别由分管校领导，校长办公室、学生处、监察处、教务处、团委、研究生院的相关负责人，教师代表，学生代表和法律顾问等组成。申委会办公室设在校长办公室。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第六条"
+      }
+    },
+    {
+      "source_key": "K5252",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第八条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第八条",
+      "excerpt": "第八条 申委会设办公室作为日常工作机构，负责申诉案件受理、调查收集相关证据、对重大申诉事件组织听证会、宣布申诉处理或处分决定等事宜。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第八条"
+      }
+    },
+    {
+      "source_key": "K5253",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第九条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第九条",
+      "excerpt": "第九条 学生对以下三种情况，可向申委会提出申诉申请：1．对学校给予的处理或处分决定有异议；2．对学校、教职员工侵犯其人身权、财产权等合法权益不服；3．法律、法规规定可以提出申诉的其它处理或处分决定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第九条"
+      }
+    },
+    {
+      "source_key": "K5254",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第十条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第十条",
+      "excerpt": "第十条 学生个体之间的纠纷、学生已向学校所在地省级教育行政部门申诉或已向法院起诉不在受理范围。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第十条"
+      }
+    },
+    {
+      "source_key": "K5255",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第十一条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第十一条",
+      "excerpt": "第十一条 学生对学校的处理或处分决定有异议的，可以在接到学校处理或处分决定书之日起10日内，向申委会提出书面申诉，逾期不予受理。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第十一条"
+      }
+    },
+    {
+      "source_key": "K5256",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第十二条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第十二条",
+      "excerpt": "第十二条 学生提出申诉时，须向申委会递交申诉申请书，并附上学校作出的处理或处分决定。申诉申请书应当载明下列内容：1．申诉人的姓名、班级、学号及其它基本情况；2．申诉的事项、理由及要求；3．提出申诉的日期。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第十二条"
+      }
+    },
+    {
+      "source_key": "K5257",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第十三条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第十三条",
+      "excerpt": "第十三条 对于学生提出的申诉，申委会应当在接到申诉书之日起5日内，区别不同情况作出如下处理：1．予以受理，同时告知申诉人；2．申诉材料不齐备，限期补正。过期不补正的视为不再申诉。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第十三条"
+      }
+    },
+    {
+      "source_key": "K5258",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第十四条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第十四条",
+      "excerpt": "第十四条 对决定予以受理的申诉，申委会应当在接到申诉申请书后的5日内启动申诉处理程序，除有申诉人撤回或中止申诉等情形外，申委会应在接到申诉申请书后的15日内作出复查结论并告知复查人。情况复杂不能在规定限期内作出复查结论的，经学校批准，可延长15日。申委会认为必要的，可以建议学校暂缓执行有关决定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第十四条"
+      }
+    },
+    {
+      "source_key": "K5264",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第二十条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第二十条",
+      "excerpt": "第二十条 在申诉期间，原处理或处分决定不停止执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第二十条"
+      }
+    },
+    {
+      "source_key": "K5277",
+      "kind": "policy",
+      "title": "浙江财经大学学生申诉管理办法",
+      "doc_number": "浙财大〔2017〕157号",
+      "clause_number": "第三十三条",
+      "source_label": "正式政策 · 浙财大〔2017〕157号 第三十三条",
+      "excerpt": "第三十三条 学生以同一理由就同一事件申诉以一次为限。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕157号",
+        "title": "浙江财经大学学生申诉管理办法",
+        "clause_number": "第三十三条"
+      }
+    },
+    {
+      "source_key": "K5551",
+      "kind": "policy",
+      "title": "浙江财经大学学生违纪处分规定",
+      "doc_number": "浙财大〔2025〕386号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2025〕386号 第二条",
+      "excerpt": "第二条 本规定适用于取得浙江财经大学学籍的全日制研究生、本科生和预科学生（以下简称学生） 。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕386号",
+        "title": "浙江财经大学学生违纪处分规定",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "K5589",
+      "kind": "policy",
+      "title": "浙江财经大学学生违纪处分规定",
+      "doc_number": "浙财大〔2025〕386号",
+      "clause_number": "第三十八条",
+      "source_label": "正式政策 · 浙财大〔2025〕386号 第三十八条",
+      "excerpt": "第三十八条 学校对学生作出处分，应当出具书面的处分决定书，决定书内容包括学生的姓名、性别、所在院系、年级等基本信息；违反法律法规或者学校规章制度的事实和证据；处分的种类、依据、期限；申诉的途径和期限；学校名称和处分日期；其他必要内容。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕386号",
+        "title": "浙江财经大学学生违纪处分规定",
+        "clause_number": "第三十八条"
+      }
+    },
+    {
+      "source_key": "K5596",
+      "kind": "policy",
+      "title": "浙江财经大学学生违纪处分规定",
+      "doc_number": "浙财大〔2025〕386号",
+      "clause_number": "第四十五条",
+      "source_label": "正式政策 · 浙财大〔2025〕386号 第四十五条",
+      "excerpt": "第四十五条 违纪学生在接到处分通知后，对处分决定有异议， 可以自接到处分决定之日起10日内， 向学生申诉处理委员会提出书面申诉，逾期不予受理。申诉处理委员会接到违纪学生书面申诉书起的15日内进行复查并向违纪学生作出答复。 需改变原处分决定的，由学生申诉处理委员会提交学校重新研究决定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕386号",
+        "title": "浙江财经大学学生违纪处分规定",
+        "clause_number": "第四十五条"
+      }
+    },
+    {
+      "source_key": "K5597",
+      "kind": "policy",
+      "title": "浙江财经大学学生违纪处分规定",
+      "doc_number": "浙财大〔2025〕386号",
+      "clause_number": "第四十六条",
+      "source_label": "正式政策 · 浙财大〔2025〕386号 第四十六条",
+      "excerpt": "第四十六条 违纪处分决定和申诉处理决定书由违纪学生所在学院直接送达学生本人，并告知学生家长；学生拒绝签收的，以留置方式送达，并由文件送达工作人员（二人以上）记录在案 ；已离校的，采取邮寄方式送达；难于联系的，利用学校网站、新闻媒体等以公告方式送达。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕386号",
+        "title": "浙江财经大学学生违纪处分规定",
+        "clause_number": "第四十六条"
+      }
+    },
+    {
+      "source_key": "K5601",
+      "kind": "policy",
+      "title": "浙江财经大学学生违纪处分规定",
+      "doc_number": "浙财大〔2025〕386号",
+      "clause_number": "第五十条",
+      "source_label": "正式政策 · 浙财大〔2025〕386号 第五十条",
+      "excerpt": "第五十条 非全日制研究生参照本规定执行，国际学生参照本办法另行制定相关规定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕386号",
+        "title": "浙江财经大学学生违纪处分规定",
+        "clause_number": "第五十条"
+      }
+    },
+    {
+      "source_key": "K5603",
+      "kind": "policy",
+      "title": "浙江财经大学学生违纪处分规定",
+      "doc_number": "浙财大〔2025〕386号",
+      "clause_number": "第五十二条",
+      "source_label": "正式政策 · 浙财大〔2025〕386号 第五十二条",
+      "excerpt": "第五十二条 本办法自发布之日起施行。原《浙江财经大学学生违纪处分规定（修订） 》 （浙财大〔2021〕152号）同时废止。其他相关文件规定与本规定不一致的，以本规定为准。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕386号",
+        "title": "浙江财经大学学生违纪处分规定",
+        "clause_number": "第五十二条"
+      }
+    }
+  ],
+  "expression": {
+    "op": "all",
+    "children": [
+      {
+        "op": "in",
+        "condition_key": "da_student_type_check",
+        "label": "学生类别入口",
+        "field": "student_type",
+        "value": ["undergraduate", "graduate", "other"],
+        "source_keys": ["K5246", "K5551"],
+        "sort_order": 5,
+        "explanations": {
+          "satisfied": "已确认学生类别。",
+          "missing": "请选择您的学生类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_other_student_review",
+        "label": "其他类别学生申诉适用性核实",
+        "field": "student_type",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "other"}
+        ],
+        "source_keys": ["K5246", "K5551", "K5601"],
+        "sort_order": 10,
+        "explanations": {
+          "needs_review": "《学生申诉管理办法》明列适用于全日制普通在校本科生和研究生；其他身份学生请向学生申诉处理委员会办公室（设在校长办公室）核实具体救济渠道，不据此否认申诉权利。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "da_coverage_check",
+        "label": "两办法共同适用范围核对",
+        "field": "coverage",
+        "value": ["both_covered", "preparatory", "part_time", "intl_or_other"],
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]}
+        ],
+        "source_keys": ["K5246", "K5551", "K5601"],
+        "sort_order": 15,
+        "explanations": {
+          "satisfied": "已确认适用范围类别。",
+          "missing": "请选择您是否属于两办法共同适用的全日制普通在校本科生或研究生。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_coverage_special_review",
+        "label": "预科/非全日制/国际学生申诉路径核实",
+        "field": "coverage",
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "neq", "value": "both_covered"}
+        ],
+        "source_keys": ["K5246", "K5551", "K5601"],
+        "sort_order": 18,
+        "explanations": {
+          "needs_review": "预科生适用《学生违纪处分规定》，非全日制研究生与国际学生另有参照规定；请向申委会办公室（设在校长办公室）或处分决定书所列申诉途径核实适用程序。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "da_matter_scope",
+        "label": "受理事项范围（排除学生个体间纠纷）",
+        "field": "matter",
+        "value": ["personal_discipline", "other_handling"],
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"}
+        ],
+        "source_keys": ["K5247", "K5253", "K5254", "K5596"],
+        "sort_order": 20,
+        "explanations": {
+          "satisfied": "所涉事项属于可核对的学校处理/处分异议范围。",
+          "unsatisfied": "依据《学生申诉管理办法》第十条，学生个体之间的纠纷不在申委会受理范围。",
+          "missing": "请选择拟申诉事项类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_other_handling_review",
+        "label": "非违纪处分处理或复查异议另行核实",
+        "field": "matter",
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "other_handling"}
+        ],
+        "source_keys": ["K5247", "K5253", "K5589"],
+        "sort_order": 22,
+        "explanations": {
+          "needs_review": "本核对重点覆盖本人学校违纪处分决定首次校内申诉；其他合法权益争议或对复查决定的异议，请核对相应专门规定或决定书载明的救济途径。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "da_not_province_filed",
+        "label": "排除项（一）：未向省级教育行政部门申诉",
+        "field": "province_filed",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "source_keys": ["K5254"],
+        "sort_order": 30,
+        "explanations": {
+          "satisfied": "未向学校所在地省级教育行政部门申诉。",
+          "unsatisfied": "依据第十条，已向学校所在地省级教育行政部门申诉的，不在校内申委会受理范围。",
+          "missing": "请确认是否已向学校所在地省级教育行政部门申诉。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "da_not_court_filed",
+        "label": "排除项（二）：未向人民法院起诉",
+        "field": "court_filed",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "source_keys": ["K5254"],
+        "sort_order": 35,
+        "explanations": {
+          "satisfied": "未向法院起诉。",
+          "unsatisfied": "依据第十条，已向法院起诉的，不在校内申委会受理范围。",
+          "missing": "请确认是否已向人民法院起诉。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "da_not_same_reason_repeat",
+        "label": "排除项（三）：非同一理由就同一事件重复申诉",
+        "field": "same_reason_event",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "source_keys": ["K5277"],
+        "sort_order": 40,
+        "explanations": {
+          "satisfied": "未曾以同一理由就同一事件提出过申诉。",
+          "unsatisfied": "依据第三十三条，学生以同一理由就同一事件申诉以一次为限。",
+          "missing": "请确认是否曾以同一理由就同一事件申诉。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "da_receipt_check",
+        "label": "处分决定送达及起算日期核实状态",
+        "field": "receipt",
+        "value": ["confirmed", "date_dispute", "delivery_pending"],
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "source_keys": ["K5255", "K5596", "K5597"],
+        "sort_order": 50,
+        "explanations": {
+          "satisfied": "已选择送达与起算日期核实状态。",
+          "missing": "请选择决定送达及起算日期的核实状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_receipt_date_conflict",
+        "label": "接到处分通知与决定书起算时点核实",
+        "field": "receipt",
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "receipt", "op": "eq", "value": "date_dispute"}
+        ],
+        "source_keys": ["K5255", "K5596"],
+        "conflict_source_keys": ["K5255", "K5596"],
+        "sort_order": 52,
+        "explanations": {
+          "needs_review": "《学生申诉管理办法》第十一条表述为“接到学校处理或处分决定书之日起10日内”，《学生违纪处分规定》第四十五条表述为“接到处分通知后……自接到处分决定之日起10日内”。通知与决定书日期不一致时，请立即联系申委会办公室（校长办公室）及所在学院核实起算日。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_receipt_delivery_review",
+        "label": "留置/邮寄/公告送达起算日期核实",
+        "field": "receipt",
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "receipt", "op": "eq", "value": "delivery_pending"}
+        ],
+        "source_keys": ["K5597", "K5589"],
+        "sort_order": 54,
+        "explanations": {
+          "needs_review": "第四十六条规定了直接送达、留置、邮寄及公告送达方式，未规定通用推定送达天数；请联系所在学院或申委会办公室核实正式送达签收/留置/公告记录。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "da_day_index_limit",
+        "label": "书面申诉期限（接到决定/决定书之日起 10 日内）",
+        "field": "day_index",
+        "value": 10,
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "receipt", "op": "eq", "value": "confirmed"}
+        ],
+        "source_keys": ["K5255", "K5596"],
+        "sort_order": 60,
+        "explanations": {
+          "satisfied": "处于接到学校处分决定（决定书）之日起 10 日内，符合申诉期限要求。",
+          "unsatisfied": "依据第十一条与第四十五条，须在接到学校处理或处分决定（决定书）之日起 10 日内提出书面申诉，逾期不予受理。",
+          "missing": "请填写自接到处分决定（决定书）之日起已核定的第几日。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "da_petition_present",
+        "label": "书面申诉申请书齐备状态",
+        "field": "petition",
+        "value": [true, false],
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "source_keys": ["K5256", "K5257"],
+        "sort_order": 70,
+        "explanations": {
+          "satisfied": "已确认书面申诉申请书状态。",
+          "missing": "请确认是否已备妥书面申诉申请书。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_petition_missing_review",
+        "label": "书面申诉申请书未备齐（需限期补正）",
+        "field": "petition",
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "petition", "op": "eq", "value": false}
+        ],
+        "source_keys": ["K5256", "K5257"],
+        "sort_order": 72,
+        "explanations": {
+          "needs_review": "尚未备妥书面申诉申请书；依据第十二条、第十三条，材料不齐备的应按申委会要求限期补正，过期不补正视为不再申诉。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "da_petition_content_present",
+        "label": "申诉申请书三类必填内容核对",
+        "field": "petition_content_complete",
+        "value": [true, false],
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "petition", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K5256", "K5257"],
+        "sort_order": 75,
+        "explanations": {
+          "satisfied": "已确认申诉申请书载明内容状态。",
+          "missing": "请确认申诉申请书是否载明姓名/班级/学号等基本情况、申诉事项/理由/要求及提出日期。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_petition_content_incomplete_review",
+        "label": "申诉申请书内容不齐备（需限期补正）",
+        "field": "petition_content_complete",
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "petition", "op": "eq", "value": true},
+          {"field": "petition_content_complete", "op": "eq", "value": false}
+        ],
+        "source_keys": ["K5256", "K5257"],
+        "sort_order": 78,
+        "explanations": {
+          "needs_review": "申诉申请书须载明姓名/班级/学号等基本情况、申诉事项/理由/要求及提出日期；内容不齐备须按申委会要求限期补正，过期不补正视为不再申诉。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "da_decision_attached_present",
+        "label": "学校处理或处分决定附件核对",
+        "field": "decision_attached",
+        "value": [true, false],
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"}
+        ],
+        "source_keys": ["K5256", "K5257"],
+        "sort_order": 80,
+        "explanations": {
+          "satisfied": "已确认学校处理或处分决定附件状态。",
+          "missing": "请确认是否已附上学校作出的处理或处分决定。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_decision_missing_review",
+        "label": "缺少处分决定附件（需限期补正）",
+        "field": "decision_attached",
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "decision_attached", "op": "eq", "value": false}
+        ],
+        "source_keys": ["K5256", "K5257"],
+        "sort_order": 82,
+        "explanations": {
+          "needs_review": "依据第十二条、第十三条，提出申诉须附上学校作出的处理或处分决定；当前材料不齐备，须按申委会要求限期补正，过期不补正的视为不再申诉。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "da_extension_conflict_review",
+        "label": "复杂案件复查延长口径对比核实",
+        "field": "extension_issue",
+        "when": [
+          {"field": "student_type", "op": "in", "value": ["undergraduate", "graduate"]},
+          {"field": "coverage", "op": "eq", "value": "both_covered"},
+          {"field": "matter", "op": "eq", "value": "personal_discipline"},
+          {"field": "extension_issue", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K5596", "K5258", "K5603"],
+        "conflict_source_keys": ["K5596", "K5258", "K5603"],
+        "sort_order": 90,
+        "explanations": {
+          "needs_review": "《学生申诉管理办法》第十四条写明 15 日内作出复查结论、情况复杂经学校批准可延长 15 日；《学生违纪处分规定》（2025年新规）第四十五条仅写明 15 日内进行复查并作出答复，且第五十二条规定其他文件与本规定不一致时以本规定为准。复查期限不可直接承诺延长至 30 日，亦不改变学生 10 日内提出申诉的要求。"
+        }
+      }
+    ]
+  },
+  "actions": {
+    "default_process_name": "学生违纪申诉",
+    "keywords": ["违纪申诉", "处分申诉", "书面申诉", "学生违纪申诉"],
+    "summary_templates": {
+      "satisfied": "校内违纪处分首次书面申诉受理条件、10日内期限及材料形式要件均已核对通过，请向学生申诉处理委员会办公室（设在校长办公室）递交书面申诉材料。",
+      "unsatisfied": "存在逾期、已进入外部救济程序、同一理由重复申诉或学生个体纠纷等不予受理情形，请对照条款核实事实（不生成再次提交步骤）。",
+      "incomplete": "请继续补全起算日期、材料状态或排除项后再查看完整核对结果。",
+      "needs_review": "存在材料不齐备需限期补正、起算时点待核或复杂案件复查口径差异情形，请先按提示核实或补正。"
+    },
+    "advisory_notes": [
+      {
+        "note_key": "da_no_stay_execution",
+        "title": "申诉期间原决定不停止执行",
+        "content": "依据《学生申诉管理办法》第二十条，在申诉期间，原处理或处分决定不停止执行（第十四条仅规定申委会认为必要时可建议学校暂缓执行）。",
+        "source_keys": ["K5264", "K5258"]
+      },
+      {
+        "note_key": "da_committee_handling_timeline",
+        "title": "申委会受理与复查答复时限",
+        "content": "申委会应当在接到申诉书之日起 5 日内作出受理或限期补正处理；对予以受理的违纪申诉，接到书面申诉书起 15 日内进行复查并作出答复。",
+        "source_keys": ["K5257", "K5258", "K5596"]
+      }
+    ],
+    "branches": [
+      {
+        "branch_key": "da_satisfied_actions",
+        "when_overall": ["satisfied"],
+        "items": [
+          {
+            "item_key": "da_mat_petition_and_decision",
+            "item_type": "material",
+            "label": "书面申诉申请书（载明姓名/班级/学号等基本情况、申诉事项/理由/要求、提出申诉日期）及学校处分决定附件",
+            "required": true,
+            "source_keys": ["K5256"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "da_step_submit_office",
+            "item_type": "step",
+            "label": "在接到处分决定（决定书）之日起 10 日内向学生申诉处理委员会提出书面申诉（申委会办公室设在校长办公室，负责受理）",
+            "required": true,
+            "source_keys": ["K5250", "K5252", "K5255", "K5596"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "da_verify_handling_and_stay",
+            "item_type": "verify",
+            "label": "跟踪申委会 5 日内受理/补正处理与 15 日内违纪复查答复，注意申诉期间原处理或处分决定不停止执行",
+            "required": true,
+            "source_keys": ["K5257", "K5258", "K5596", "K5264"],
+            "sort_order": 30
+          }
+        ]
+      },
+      {
+        "branch_key": "da_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "items": [
+          {
+            "item_key": "da_verify_exclusion_or_deadline",
+            "item_type": "verify",
+            "label": "对照《学生申诉管理办法》第十条/第十一条/第三十三条及《违纪处分规定》第四十五条核实逾期、外部程序或重复申诉事实",
+            "required": true,
+            "source_keys": ["K5254", "K5255", "K5277", "K5596"],
+            "sort_order": 10
+          }
+        ]
+      },
+      {
+        "branch_key": "da_incomplete_materials_when_u_or_r",
+        "when_overall": ["unsatisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "decision_attached", "op": "eq", "value": false}
+        ],
+        "items": [
+          {
+            "item_key": "da_mat_attach_decision_missing",
+            "item_type": "material",
+            "label": "补附学校作出的处理或处分决定书",
+            "required": true,
+            "source_keys": ["K5256", "K5257"],
+            "sort_order": 25
+          }
+        ]
+      },
+      {
+        "branch_key": "da_incomplete_petition_when_r",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "petition", "op": "eq", "value": false}
+        ],
+        "items": [
+          {
+            "item_key": "da_mat_petition_missing",
+            "item_type": "material",
+            "label": "补齐书面申诉申请书（载明基本情况、事项理由要求、提出日期）",
+            "required": true,
+            "source_keys": ["K5256", "K5257"],
+            "sort_order": 22
+          }
+        ]
+      },
+      {
+        "branch_key": "da_incomplete_petition_content_when_r",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "petition", "op": "eq", "value": true},
+          {"field": "petition_content_complete", "op": "eq", "value": false}
+        ],
+        "items": [
+          {
+            "item_key": "da_mat_petition_content_missing",
+            "item_type": "material",
+            "label": "补充完善申诉申请书载明的姓名/班级/学号、申诉事项/理由/要求及提出日期",
+            "required": true,
+            "source_keys": ["K5256", "K5257"],
+            "sort_order": 24
+          }
+        ]
+      },
+      {
+        "branch_key": "da_needs_review_correction_step",
+        "when_overall": ["needs_review"],
+        "items": [
+          {
+            "item_key": "da_step_cure_within_limit",
+            "item_type": "step",
+            "label": "如因申诉材料不齐备，须按申委会要求限期补正（过期不补正视为不再申诉）",
+            "required": false,
+            "source_keys": ["K5257"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "da_verify_delivery_or_extension",
+            "item_type": "verify",
+            "label": "向申委会办公室（校长办公室）及处分决定书所列途径核实送达起算日期、身份适用性或 15 日复查答复口径",
+            "required": true,
+            "source_keys": ["K5589", "K5597", "K5596", "K5258", "K5603"],
+            "sort_order": 40
+          }
+        ]
+      }
+    ]
+  }
+}

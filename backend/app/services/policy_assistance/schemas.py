@@ -9,7 +9,26 @@ from pydantic import BaseModel, ConfigDict, Field
 DISCLAIMER_TEXT = "仅作公开政策辅助核对，不代表学校最终审批"
 SELF_MANAGED_LABEL = "学生自主管理"
 
-SCENARIOS = ("defer_exam", "makeup_exam", "scholarship")
+SCENARIOS = (
+    "defer_exam",
+    "makeup_exam",
+    "scholarship",
+    "work_study",
+    "discipline_appeal",
+    "study_suspension",
+    "resume_study",
+    "major_transfer",
+)
+RuleScenarioLiteral = Literal[
+    "defer_exam",
+    "makeup_exam",
+    "scholarship",
+    "work_study",
+    "discipline_appeal",
+    "study_suspension",
+    "resume_study",
+    "major_transfer",
+]
 RULE_STATUSES = ("draft", "active", "archived", "needs_review")
 EVALUATION_OVERALL_STATUSES = ("satisfied", "unsatisfied", "incomplete", "needs_review")
 ITEM_STATUSES = ("satisfied", "unsatisfied", "missing", "needs_review", "not_applicable")

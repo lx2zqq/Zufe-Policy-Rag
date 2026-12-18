@@ -256,7 +256,8 @@ export function citationSourceClass(source: CitationSourceType): string {
 }
 
 export function isMissingField(value?: string | null): boolean {
-  return !value || value.includes('未在公开材料中找到')
+  const trimmed = value?.trim() ?? ''
+  return !trimmed || trimmed.includes('未在公开材料中找到')
 }
 
 /**

@@ -1,0 +1,1989 @@
+{
+  "rule_key": "study_suspension",
+  "revision": 1,
+  "title": "休学事由、期限与申请材料核对",
+  "scenario": "study_suspension",
+  "process_name_hint": "休学办理",
+  "subject_scope": {
+    "student_types": ["本科生", "研究生"],
+    "note": "本科2021级起及适用研究生，区分应办、申请准备与学校决定"
+  },
+  "input_schema": {
+    "fields": [
+      {
+        "key": "student_type",
+        "label": "学生类别",
+        "type": "select",
+        "required": true,
+        "default_from_user": "student_type",
+        "options": [
+          {"value": "undergraduate", "label": "全日制普通本科生"},
+          {"value": "graduate", "label": "研究生（硕士/博士）"},
+          {"value": "other", "label": "其他类别学生"}
+        ]
+      },
+      {
+        "key": "ug_scope",
+        "label": "本科适用学籍规定范围",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "options": [
+          {"value": "ug_2021_plus", "label": "2021级及以后本科生（含参照执行港澳台本科生）"},
+          {"value": "other_or_pending", "label": "其他年级或适用范围待核"}
+        ],
+        "help_text": "《浙江财经大学本科学生学籍管理规定》（浙财大〔2021〕154号）第四十九条规定从 2021 级开始执行。"
+      },
+      {
+        "key": "ug_reason",
+        "label": "本科休学事由类别",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"}
+        ],
+        "options": [
+          {"value": "treatment", "label": "因病经指定医院诊断，须停课治疗、休养"},
+          {"value": "infectious", "label": "患肝炎、肺结核等传染病"},
+          {"value": "leave_accumulated", "label": "一学期请病假、事假缺课累计"},
+          {"value": "venture", "label": "休学创业"},
+          {"value": "other_special", "label": "因其他特殊原因（出国留学、家庭特殊困难等）"},
+          {"value": "school_required", "label": "学校认为必须休学"},
+          {"value": "military", "label": "应征参加中国人民解放军（含武警部队）"},
+          {"value": "unpaid_unregistered", "label": "欠费未按时注册申请休学"},
+          {"value": "multi_pending", "label": "多种事由并行待核"}
+        ]
+      },
+      {
+        "key": "registration_overlap",
+        "label": "欠费未注册与两周以上不注册条款交叉核对",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "unpaid_unregistered"}
+        ],
+        "options": [
+          {"value": "both_matched", "label": "同时符合欠费第3-4周窗口与未请假/未获准两周以上不注册情形"},
+          {"value": "unconfirmed", "label": "是否已办理请假或暂缓注册尚未确认"},
+          {"value": "no", "label": "未触及两周以上不注册处理情形"}
+        ]
+      },
+      {
+        "key": "hour_share",
+        "label": "停课治疗休养或请假缺课占学期总学时比例",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "leave_accumulated"]}
+        ],
+        "options": [
+          {"value": "below_third", "label": "不足学期总学时三分之一"},
+          {"value": "exact_third", "label": "恰等于学期总学时三分之一"},
+          {"value": "over_third", "label": "超过学期总学时三分之一"},
+          {"value": "unclear", "label": "占学期总学时比例尚待核实"}
+        ],
+        "help_text": "第二十四条第1项为“三分之一以上”（含恰等），第2项病事假累计为“超过三分之一”。"
+      },
+      {
+        "key": "diagnosed",
+        "label": "是否经学校指定医院诊断须停课治疗、休养",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "treatment"}
+        ]
+      },
+      {
+        "key": "ug_medical",
+        "label": "本次事由是否因病休学",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]}
+        ],
+        "help_text": "因病休学须具备指定医院证明和校医院意见。"
+      },
+      {
+        "key": "written",
+        "label": "是否已准备本人书面休学申请",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "venture", "other_special"]}
+        ]
+      },
+      {
+        "key": "ug_period",
+        "label": "含本次申请在内的本科累计休学时长",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "venture", "other_special"]}
+        ],
+        "options": [
+          {"value": "within_2y", "label": "累计不超过 2 年"},
+          {"value": "between_2_and_3y", "label": "累计超过 2 年但不超过 3 年"},
+          {"value": "over_3y", "label": "累计超过 3 年"},
+          {"value": "unclear", "label": "混合休学或折算时长不清"}
+        ],
+        "help_text": "一般一次以一年为期（因病经批准可连续两年），学期中办理该学期按休学计算。"
+      },
+      {
+        "key": "ug_limit",
+        "label": "本科弹性学习年限核对（高中起点 6 年 / 专科起点 3 年）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "other_special"]},
+          {"field": "ug_period", "op": "in", "value": ["within_2y", "between_2_and_3y", "over_3y"]}
+        ],
+        "options": [
+          {"value": "within_limit", "label": "未超过最长在校学习年限"},
+          {"value": "over_limit", "label": "已超过最长在校学习年限"},
+          {"value": "unclear", "label": "待核实最长学习年限"}
+        ]
+      },
+      {
+        "key": "hospital_proof",
+        "label": "是否已备妥学校指定医院证明（因病休学适用）",
+        "type": "boolean",
+        "required": false,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "other_special"]}
+        ],
+        "help_text": "仅因病休学（治疗休养、传染病或病事假累计/特殊原因因病）必填；非因病情形可留空。"
+      },
+      {
+        "key": "campus_opinion",
+        "label": "是否已取得校医院意见（因病休学适用）",
+        "type": "boolean",
+        "required": false,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "other_special"]}
+        ],
+        "help_text": "仅因病休学必填；非因病情形可留空。"
+      },
+      {
+        "key": "venture_proof",
+        "label": "是否已备妥创业相关证明材料",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "venture"}
+        ],
+        "help_text": "休学创业须提供创业相关证明材料，并经所在学院及创业学院审核。"
+      },
+      {
+        "key": "grad_scope",
+        "label": "研究生学籍规定适用范围",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "options": [
+          {"value": "grad_standard", "label": "普通适用（含参照执行的港澳台侨及留学研究生）"},
+          {"value": "contract_or_pending", "label": "定向培养合同另有规定或适用范围待核"}
+        ]
+      },
+      {
+        "key": "grad_reason",
+        "label": "研究生休学事由类别",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "options": [
+          {"value": "sick_leave", "label": "一学期内请病假累计"},
+          {"value": "infectious", "label": "经医院诊断患传染性疾病"},
+          {"value": "personal_leave", "label": "一学期内事假累计"},
+          {"value": "maternity", "label": "已婚女研究生需生育"},
+          {"value": "hospital_advised", "label": "因病不能坚持学习，经学校指定医院诊断建议休学"},
+          {"value": "venture", "label": "因创业无法正常学习"},
+          {"value": "unit_need", "label": "定向培养研究生因单位工作需要中断学业"},
+          {"value": "other", "label": "其他特殊原因（含学校/学院认为必须休学）"},
+          {"value": "multi_pending", "label": "多种事由并行待核"}
+        ]
+      },
+      {
+        "key": "sick_weeks",
+        "label": "一学期病假累计是否超过规定学习周数三分之一",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "sick_leave"}
+        ],
+        "options": [
+          {"value": "not_over", "label": "未超过规定学习周数三分之一"},
+          {"value": "over", "label": "已超过规定学习周数三分之一"},
+          {"value": "unclear", "label": "尚不清楚"}
+        ]
+      },
+      {
+        "key": "sick_months",
+        "label": "一学期病假累计是否超过一个半月",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "sick_leave"}
+        ],
+        "options": [
+          {"value": "not_over", "label": "未超过一个半月（含恰等于）"},
+          {"value": "over", "label": "已超过一个半月"},
+          {"value": "unclear", "label": "尚不清楚"}
+        ]
+      },
+      {
+        "key": "over_month",
+        "label": "事假累计或传染病治疗及建议休养期是否超过一个月",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["personal_leave", "infectious"]}
+        ],
+        "options": [
+          {"value": "over", "label": "已超过一个月"},
+          {"value": "not_over", "label": "未超过一个月"},
+          {"value": "unclear", "label": "尚不清楚"}
+        ]
+      },
+      {
+        "key": "infect_diag",
+        "label": "是否已取得医院传染性疾病诊断",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "infectious"}
+        ]
+      },
+      {
+        "key": "advised",
+        "label": "是否因病不能坚持学习且经学校指定医院诊断建议休学",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "hospital_advised"}
+        ]
+      },
+      {
+        "key": "directed",
+        "label": "是否属于定向培养研究生",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "venture", "unit_need"]}
+        ]
+      },
+      {
+        "key": "unit_opinion",
+        "label": "是否已提交所在定向单位书面意见",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "venture", "unit_need"]},
+          {"field": "directed", "op": "eq", "value": true}
+        ]
+      },
+      {
+        "key": "count_dispute",
+        "label": "创业休学计入最长学习年限口径是否影响本次结论",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"}
+        ],
+        "help_text": "第二十四条写创业时间不计入学习年限，第三十七条规定最长期限为基本学制、保留学籍（休学）、延长期之和（硕士5年/博士8年）。"
+      },
+      {
+        "key": "grad_period",
+        "label": "研究生折算后累计休学时间",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "venture", "unit_need"]}
+        ],
+        "options": [
+          {"value": "within_1y", "label": "累计不超过 1 年"},
+          {"value": "between_1_and_3y", "label": "累计超过 1 年但不超过 3 年"},
+          {"value": "over_3y", "label": "累计超过 3 年"},
+          {"value": "unclear", "label": "折算时长或连续休学不清"}
+        ],
+        "help_text": "原则上以一学期或一学年为单位，不满一学期按一学期计算；一般累计不超 1 年，创业不超 3 年。"
+      },
+      {
+        "key": "degree",
+        "label": "研究生培养层次",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "unit_need"]}
+        ],
+        "options": [
+          {"value": "master", "label": "硕士研究生（最长学习年限 5 年）"},
+          {"value": "doctor", "label": "博士研究生（最长学习年限 8 年）"}
+        ]
+      },
+      {
+        "key": "total_limit",
+        "label": "研究生最长学习年限核对（含休学与延长期）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "unit_need"]}
+        ],
+        "options": [
+          {"value": "within_limit", "label": "未超过硕士 5 年 / 博士 8 年上限"},
+          {"value": "over_limit", "label": "已超过最长学习年限"},
+          {"value": "unclear", "label": "待核实最长学习年限"}
+        ]
+      },
+      {
+        "key": "venture_degree",
+        "label": "创业休学研究生培养层次",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"},
+          {"field": "count_dispute", "op": "eq", "value": false}
+        ],
+        "options": [
+          {"value": "master", "label": "硕士研究生（最长学习年限 5 年）"},
+          {"value": "doctor", "label": "博士研究生（最长学习年限 8 年）"}
+        ]
+      },
+      {
+        "key": "venture_total_limit",
+        "label": "创业休学研究生最长学习年限核对",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"},
+          {"field": "count_dispute", "op": "eq", "value": false}
+        ],
+        "options": [
+          {"value": "within_limit", "label": "未超过硕士 5 年 / 博士 8 年上限"},
+          {"value": "over_limit", "label": "已超过最长学习年限"},
+          {"value": "unclear", "label": "待核实最长学习年限"}
+        ]
+      },
+      {
+        "key": "grad_diagnosis",
+        "label": "是否已取得学校指定的二级甲等及以上医院诊断意见",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "hospital_advised"]}
+        ]
+      },
+      {
+        "key": "grad_venture",
+        "label": "是否已取得创业相关证明材料",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"}
+        ]
+      }
+    ]
+  },
+  "sources": [
+    {
+      "source_key": "K7268",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第五条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第五条",
+      "excerpt": "第五条 每学期开学时，学生应在学校规定日期内回校办理报到、注册手续，且在每学年第一学期开学报到时缴清本学年应缴费用后方能注册。因故不能如期注册者，必须事先向所在学院办理请假或暂缓注册手续。事假一般不得超过两周。未办理请假手续或请假未获准，两周以上（含两周）不注册者，作退学处理。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第五条"
+      }
+    },
+    {
+      "source_key": "K7271",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第八条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第八条",
+      "excerpt": "第八条 高中起点本科基本学制 4 年， 专科起点本科基本学制 2 年。学校实行弹性学习年限，高中起点本科学生在校学习时间为 3-6 年，专科起点本科学生在校学习时间为 2-3 年，超过最长年限者，予以退学。因创业申请休学者其休学时间不计入在校学习年限，最长 3 年。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第八条"
+      }
+    },
+    {
+      "source_key": "K7287",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第二十四条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第二十四条",
+      "excerpt": "第二十四条 学生可分阶段完成学业，有下列情况之一者，应办理休学手续：1．因病经指定医院诊断，须停课治疗、休养占一学期总学时三分之一以上者。肝炎、肺结核等传染病患者必须休学。2．一学期请病假、事假缺课累计超过学期总学时三分之一者。3、休学创业，经本人申请者（须提供创业相关证明材料，并经所在学院及创业学院审核）。4．因其他特殊原因（出国留学、家庭特殊困难等），经本人申请者。5．其他情况学校认为必须休学者。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第二十四条"
+      }
+    },
+    {
+      "source_key": "K7288",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第二十五条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第二十五条",
+      "excerpt": "第二十五条 在校学生应征参加中国人民解放军（含中国人民武装警察部队），应办理休学手续，学校保留其学籍至退役后 2年，其保留学籍时间不计入在校学习年限。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第二十五条"
+      }
+    },
+    {
+      "source_key": "K7289",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第二十六条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第二十六条",
+      "excerpt": "第二十六条 学生休学应由本人提出书面申请（因病休学者需有学校指定医院证明和校医院意见），经所在学院领导审核同意，报教务处批准后，发给休学通知。学校认为必须休学者，由教务处发给休学通知。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第二十六条"
+      }
+    },
+    {
+      "source_key": "K7290",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第二十七条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第二十七条",
+      "excerpt": "第二十七条 学生在校期间可申请休学，一般一次申请以一年为期（因病的经教务处批准，可连续休学两年）。休学时间计入在校学习年限（除创业休学），累计不得超过两年。学期中办理休学者，该学期按休学计算。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第二十七条"
+      }
+    },
+    {
+      "source_key": "K7291",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第二十八条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第二十八条",
+      "excerpt": "第二十八条 休学学生应在规定期限内办理手续离校。学生休学期间，学校为其保留学籍，但不享受在校学习学生待遇。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第二十八条"
+      }
+    },
+    {
+      "source_key": "K7312",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第四十九条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第四十九条",
+      "excerpt": "第四十九条 本规定从2021 级开始执行，由教务处负责解释。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第四十九条"
+      }
+    },
+    {
+      "source_key": "K6525",
+      "kind": "policy",
+      "title": "浙江财经大学本科生注册管理规定",
+      "doc_number": "浙财大〔2015〕155号",
+      "clause_number": "四",
+      "source_label": "正式政策 · 浙财大〔2015〕155号 第四部分第2项",
+      "excerpt": "2．从第3周开始至第4周内，对欠费学生进行口头警告，允许欠费学生申请办理休学（在最长学习年限内）。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2015〕155号",
+        "title": "浙江财经大学本科生注册管理规定",
+        "clause_number": "四"
+      }
+    },
+    {
+      "source_key": "K5475",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二条",
+      "excerpt": "第二条 本规定适用于我校接受普通高等学历教育的研究生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "K5484",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第十一条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第十一条",
+      "excerpt": "一学期内，事假累计超过一个月，或病假累计超过一个半月者，应当办理休学。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第十一条"
+      }
+    },
+    {
+      "source_key": "K5495",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二十二条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二十二条",
+      "excerpt": "第二十二条 研究生可以分阶段完成学业，但应在学校规定的最长学习年限内完成学业。研究生因生病治疗休养、创业或其他情况需中止一段学习时间者，经学校批准，可以休学。研究生有下列情况之一，应予休学：（一）一学期内请病假累计超过本学期规定学习周数三分之一（或一个半月）者；（二）经医院诊断患传染性疾病（如肝炎、肺结核等），治疗期及医生建议休养期超过一个月者；（三）在一个学期内事假累计超过一个月者；（四）已婚女研究生需生育者；（五）因病不能坚持学习，经学校指定医院诊断建议休学者；（六）因创业或其他原因无法进行正常学习者;（七）定向培养研究生因单位工作需要中断学业者；（八）因其他特殊原因所在学院或学校认为必须休学者。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二十二条"
+      }
+    },
+    {
+      "source_key": "K5496",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二十三条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二十三条",
+      "excerpt": "第二十三条 研究生申请休学，须由本人提出申请，经导师和所在学院审核同意、研究生院批准后生效。因病休学者需提供学校指定的二级甲等及以上医院诊断意见。因创业休学者，需要提供相关证明材料。定向培养研究生申请休学，需同时提交所在单位书面意见。休学学生应当及时办理手续并离校。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二十三条"
+      }
+    },
+    {
+      "source_key": "K5497",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二十四条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二十四条",
+      "excerpt": "第二十四条 研究生休学原则上以一学期或一学年为单位，不满一学期的，按一学期计算。休学后复学的研究生，未修满一学期又休学的，视为连续休学。休学时间累计不得超过 1 年，休学时间计入学习年限。休学创业者，休学时间累计不超过 3 年，休学创业时间不计入学习年限。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二十四条"
+      }
+    },
+    {
+      "source_key": "K5499",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二十六条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二十六条",
+      "excerpt": "第二十六条 研究生新生和在校研究生应征参加中国人民解放军（含中国人民武装警察部队），学校可以保留其入学资格或者学籍至退役后 2 年。因服兵役保留学籍的时间不计入学习年限。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二十六条"
+      }
+    },
+    {
+      "source_key": "K5503",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第三十条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第三十条",
+      "excerpt": "（三）符合休学条件但不办理休学手续的或休学、保留学籍期满，在新学期开学两周前未提出复学申请的或申请复学经复查不合格的；",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第三十条"
+      }
+    },
+    {
+      "source_key": "K5510",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第三十七条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第三十七条",
+      "excerpt": "第三十七条 研究生的最长学习年限为基本学习年限、保留学籍（休学）的年限、延长学习时间的年限之和。研究生可以按照规定申请休学或延长学习时间，但硕士研究生的最长学习年限不得超过 5 年，博士研究生的最长学习年限不得超过 8 年。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第三十七条"
+      }
+    },
+    {
+      "source_key": "K5526",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十三条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十三条",
+      "excerpt": "第五十三条 学校对港澳台侨研究生、留学研究生的学籍管理，参照本规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十三条"
+      }
+    },
+    {
+      "source_key": "K5527",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十四条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十四条",
+      "excerpt": "第五十四条 定向培养研究生是本校为委托单位培养的研究生，属本校在籍研究生。定向培养研究生的学籍管理，除培养合同另有规定外，均按本规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十四条"
+      }
+    },
+    {
+      "source_key": "K5528",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十五条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十五条",
+      "excerpt": "第五十五条 本规定自发布之日起施行，由研究生院负责解释。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十五条"
+      }
+    },
+    {
+      "source_key": "K7803",
+      "kind": "policy",
+      "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
+      "doc_number": "浙财大〔2017〕86号",
+      "clause_number": "第十七条",
+      "source_label": "正式政策 · 浙财大〔2017〕86号 第十七条",
+      "excerpt": "第十七条 根据有关规定，按时为港澳台学生注册学籍，统一管理学籍。港澳台学生转专业、转学、退学、休学、复学等事宜，参照我校相关规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕86号",
+        "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
+        "clause_number": "第十七条"
+      }
+    }
+  ],
+  "expression": {
+    "op": "all",
+    "children": [
+      {
+        "op": "in",
+        "condition_key": "ss_student_type_check",
+        "label": "学生类别入口",
+        "field": "student_type",
+        "value": ["undergraduate", "graduate", "other"],
+        "source_keys": ["K7312", "K5475"],
+        "sort_order": 5,
+        "explanations": {
+          "satisfied": "已确认学生类别。",
+          "missing": "请选择您的学生类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_other_student_review",
+        "label": "其他类别学生休学适用规定核实",
+        "field": "student_type",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "other"}
+        ],
+        "source_keys": ["K7803", "K5526"],
+        "sort_order": 8,
+        "explanations": {
+          "needs_review": "请向教务处或研究生院核实所适用的具体学籍管理规定（港澳台学生参照对应规定执行）。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_scope_check",
+        "label": "本科 2021 级起学籍规定适用范围",
+        "field": "ug_scope",
+        "value": ["ug_2021_plus", "other_or_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "source_keys": ["K7312"],
+        "sort_order": 10,
+        "explanations": {
+          "satisfied": "已确认本科适用范围。",
+          "missing": "请选择本科适用范围。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_scope_pending_review",
+        "label": "非 2021 级起或特殊身份本科生适用性核实",
+        "field": "ug_scope",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "other_or_pending"}
+        ],
+        "source_keys": ["K7312", "K7803"],
+        "sort_order": 12,
+        "explanations": {
+          "needs_review": "第四十九条规定本办法从 2021 级开始执行，由教务处负责解释；港澳台本科生参照相关规定执行，请先联系学院或教务处确认适用口径。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_reason_check",
+        "label": "本科休学事由分类",
+        "field": "ug_reason",
+        "value": ["treatment", "infectious", "leave_accumulated", "venture", "other_special", "school_required", "military", "unpaid_unregistered", "multi_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"}
+        ],
+        "source_keys": ["K7287", "K7288", "K7289", "K6525"],
+        "sort_order": 20,
+        "explanations": {
+          "satisfied": "已选择本科休学事由。",
+          "missing": "请选择本科休学事由。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_special_path_review",
+        "label": "学校决定休学/参军保留学籍/多因待核专门指引",
+        "field": "ug_reason",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["school_required", "military", "multi_pending"]}
+        ],
+        "source_keys": ["K7287", "K7288", "K7289"],
+        "sort_order": 22,
+        "explanations": {
+          "needs_review": "学校认为必须休学者由教务处发给休学通知；应征入伍办理休学并保留学籍至退役后 2 年（不计入在校学习年限）；多种事由并行请先向所在学院及教务处核实适用路径。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_reg_overlap_check",
+        "label": "欠费未注册休学与两周未注册情形核对",
+        "field": "registration_overlap",
+        "value": ["both_matched", "unconfirmed", "no"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "unpaid_unregistered"}
+        ],
+        "source_keys": ["K6525", "K7268"],
+        "sort_order": 24,
+        "explanations": {
+          "satisfied": "已确认欠费未注册核对状态。",
+          "missing": "请选择欠费未注册与两周未注册交叉情形。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_reg_overlap_conflict",
+        "label": "欠费未注册第3-4周休学窗口与两周以上不注册退学条款交叉",
+        "field": "registration_overlap",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "unpaid_unregistered"},
+          {"field": "registration_overlap", "op": "eq", "value": "both_matched"}
+        ],
+        "source_keys": ["K6525", "K7268"],
+        "conflict_source_keys": ["K6525", "K7268"],
+        "sort_order": 26,
+        "explanations": {
+          "needs_review": "《本科生注册管理规定》第四部分第 2 项允许第 3–4 周欠费学生在最长学习年限内申请休学，而《本科学生学籍管理规定》第五条规定未请假或请假未获准两周以上（含两周）不注册作退学处理。两项条款存在交叉，请立即联系所在学院及教务处核实。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_reg_non_conflict_review",
+        "label": "欠费未注册休学窗口专门核实",
+        "field": "registration_overlap",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "unpaid_unregistered"},
+          {"field": "registration_overlap", "op": "in", "value": ["unconfirmed", "no"]}
+        ],
+        "source_keys": ["K6525", "K7268"],
+        "sort_order": 28,
+        "explanations": {
+          "needs_review": "仅欠费未按时注册第 3–4 周休学窗口属于特定情形，请先向学院与教务处核实请假/暂缓注册及助学贷款学费缓缴手续情况。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_other_special_review",
+        "label": "其他特殊原因休学人工核实",
+        "field": "ug_reason",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "other_special"}
+        ],
+        "source_keys": ["K7287", "K7289"],
+        "sort_order": 30,
+        "explanations": {
+          "needs_review": "出国留学、家庭特殊困难等其他特殊原因休学需由所在学院领导审核同意并报教务处批准，请先向学院核实所需证明材料。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_treatment_share",
+        "label": "停课治疗休养学时比例（须达学期总学时三分之一以上）",
+        "field": "hour_share",
+        "value": ["exact_third", "over_third", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "treatment"}
+        ],
+        "source_keys": ["K7287"],
+        "sort_order": 32,
+        "explanations": {
+          "satisfied": "符合第二十四条第 1 项“占一学期总学时三分之一以上”要求（含恰等三分之一）。",
+          "unsatisfied": "停课治疗、休养未达到学期总学时三分之一以上（仅说明该项“应办休学”条件未触发，不代表否决其他合法申请事由）。",
+          "missing": "请选择停课治疗、休养占学期总学时的比例。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_leave_share",
+        "label": "病事假累计缺课学时比例（须超过学期总学时三分之一）",
+        "field": "hour_share",
+        "value": ["over_third", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "leave_accumulated"}
+        ],
+        "source_keys": ["K7287"],
+        "sort_order": 34,
+        "explanations": {
+          "satisfied": "符合第二十四条第 2 项“累计超过学期总学时三分之一”要求。",
+          "unsatisfied": "依据第二十四条第 2 项，病事假缺课累计须超过学期总学时三分之一（恰等或不足时该项“应办休学”条件未触发）。",
+          "missing": "请选择请病假、事假缺课累计占学期总学时的比例。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_hour_share_unclear",
+        "label": "学时比例待教务核实",
+        "field": "hour_share",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "leave_accumulated"]},
+          {"field": "hour_share", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K7287"],
+        "sort_order": 36,
+        "explanations": {
+          "needs_review": "请联系所在学院教学办核实一学期总学时及累计停课/缺课学时比例。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_ug_diagnosed",
+        "label": "经学校指定医院诊断须停课治疗、休养",
+        "field": "diagnosed",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "treatment"}
+        ],
+        "source_keys": ["K7287"],
+        "sort_order": 38,
+        "explanations": {
+          "satisfied": "已确认经指定医院诊断。",
+          "unsatisfied": "依据第二十四条第 1 项，须经指定医院诊断须停课治疗、休养。",
+          "missing": "请确认是否经学校指定医院诊断。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_medical_branch_check",
+        "label": "是否因病休学分流确认",
+        "field": "ug_medical",
+        "value": [true, false],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]}
+        ],
+        "source_keys": ["K7287", "K7289"],
+        "sort_order": 40,
+        "explanations": {
+          "satisfied": "已明确是否属于因病休学。",
+          "missing": "请明确本次事由是否因病休学。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_ug_written",
+        "label": "本人书面休学申请",
+        "field": "written",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "venture", "other_special"]}
+        ],
+        "source_keys": ["K7289"],
+        "sort_order": 45,
+        "explanations": {
+          "satisfied": "已备妥本人书面申请。",
+          "unsatisfied": "依据第二十六条，学生休学应由本人提出书面申请。",
+          "missing": "请确认是否已准备本人书面申请。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_non_venture_period",
+        "label": "本科非创业休学累计时长限制（≤ 2 年）",
+        "field": "ug_period",
+        "value": ["within_2y", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "other_special"]}
+        ],
+        "source_keys": ["K7290"],
+        "sort_order": 50,
+        "explanations": {
+          "satisfied": "非创业休学累计时长不超过 2 年，符合第二十七条要求。",
+          "unsatisfied": "依据第二十七条，除创业休学外，休学时间累计不得超过两年。",
+          "missing": "请选择含本次申请在内的本科累计休学时长。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_venture_period_cap",
+        "label": "本科创业休学累计时长上限（≤ 3 年）",
+        "field": "ug_period",
+        "value": ["within_2y", "between_2_and_3y", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "venture"}
+        ],
+        "source_keys": ["K7271", "K7290"],
+        "sort_order": 52,
+        "explanations": {
+          "satisfied": "本科创业休学时长处于 3 年上限以内。",
+          "unsatisfied": "依据第八条，因创业申请休学者最长 3 年（超过 3 年不符合上限规定）。",
+          "missing": "请选择含本次申请在内的本科累计休学时长。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_venture_period_conflict",
+        "label": "本科创业休学超过 2 至 3 年适用口径核实",
+        "field": "ug_period",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "venture"},
+          {"field": "ug_period", "op": "eq", "value": "between_2_and_3y"}
+        ],
+        "source_keys": ["K7271", "K7290"],
+        "conflict_source_keys": ["K7271", "K7290"],
+        "sort_order": 54,
+        "explanations": {
+          "needs_review": "第八条规定“因创业申请休学者其休学时间不计入在校学习年限，最长 3 年”，第二十七条规定“休学时间计入在校学习年限（除创业休学），累计不得超过两年”。创业休学超过 2 年至 3 年区间请向所在学院及教务处核实累计认定口径。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_period_unclear",
+        "label": "本科混合休学或折算时长待核实",
+        "field": "ug_period",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "venture", "other_special"]},
+          {"field": "ug_period", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K7290", "K7271"],
+        "sort_order": 56,
+        "explanations": {
+          "needs_review": "混合原因累计年限或学期中休学折算（学期中办理该学期按休学计算）存在疑义，请联系所在学院或教务处核实累计时长。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_ug_limit_check",
+        "label": "本科弹性学习年限核对",
+        "field": "ug_limit",
+        "value": ["within_limit", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "other_special"]},
+          {"field": "ug_period", "op": "in", "value": ["within_2y", "between_2_and_3y", "over_3y"]}
+        ],
+        "source_keys": ["K7271"],
+        "sort_order": 60,
+        "explanations": {
+          "satisfied": "未超过本科最长在校学习年限（高中起点 6 年 / 专科起点 3 年）。",
+          "unsatisfied": "依据第八条，超过最长学习年限者予以退学。",
+          "missing": "请确认是否未超过本科最长在校学习年限。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_ug_limit_unclear",
+        "label": "本科最长学习年限待教务核实",
+        "field": "ug_limit",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "other_special"]},
+          {"field": "ug_period", "op": "in", "value": ["within_2y", "between_2_and_3y", "over_3y"]},
+          {"field": "ug_limit", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K7271"],
+        "sort_order": 62,
+        "explanations": {
+          "needs_review": "请向所在学院教学办及教务处核对按入学起点计的最长学习年限。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_ug_hospital_proof_direct",
+        "label": "因病休学学校指定医院证明（治疗/传染病）",
+        "field": "hospital_proof",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious"]}
+        ],
+        "source_keys": ["K7289"],
+        "sort_order": 70,
+        "explanations": {
+          "satisfied": "已备妥学校指定医院证明。",
+          "unsatisfied": "依据第二十六条，因病休学者需有学校指定医院证明（材料未齐不代表无需办理休学）。",
+          "missing": "请确认是否已备妥学校指定医院证明。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_ug_campus_opinion_direct",
+        "label": "因病休学校医院意见（治疗/传染病）",
+        "field": "campus_opinion",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious"]}
+        ],
+        "source_keys": ["K7289"],
+        "sort_order": 72,
+        "explanations": {
+          "satisfied": "已取得校医院意见。",
+          "unsatisfied": "依据第二十六条，因病休学者需有校医院意见。",
+          "missing": "请确认是否已取得校医院意见。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_ug_hospital_proof_branch",
+        "label": "因病休学学校指定医院证明（病事假/特殊原因因病）",
+        "field": "hospital_proof",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]},
+          {"field": "ug_medical", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K7289"],
+        "sort_order": 74,
+        "explanations": {
+          "satisfied": "已备妥学校指定医院证明。",
+          "unsatisfied": "依据第二十六条，因病休学者需有学校指定医院证明。",
+          "missing": "请确认是否已备妥学校指定医院证明。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_ug_campus_opinion_branch",
+        "label": "因病休学校医院意见（病事假/特殊原因因病）",
+        "field": "campus_opinion",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]},
+          {"field": "ug_medical", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K7289"],
+        "sort_order": 76,
+        "explanations": {
+          "satisfied": "已取得校医院意见。",
+          "unsatisfied": "依据第二十六条，因病休学者需有校医院意见。",
+          "missing": "请确认是否已取得校医院意见。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_ug_venture_proof",
+        "label": "本科休学创业相关证明材料",
+        "field": "venture_proof",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "eq", "value": "venture"}
+        ],
+        "source_keys": ["K7287"],
+        "sort_order": 78,
+        "explanations": {
+          "satisfied": "已备妥创业相关证明材料。",
+          "unsatisfied": "依据第二十四条第 3 项，休学创业须提供创业相关证明材料，并经所在学院及创业学院审核。",
+          "missing": "请确认是否已备妥创业相关证明材料。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_scope_check",
+        "label": "研究生学籍规定适用范围",
+        "field": "grad_scope",
+        "value": ["grad_standard", "contract_or_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "source_keys": ["K5475", "K5526", "K5527"],
+        "sort_order": 100,
+        "explanations": {
+          "satisfied": "已确认研究生适用范围。",
+          "missing": "请选择研究生适用范围。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_scope_contract_review",
+        "label": "定向培养合同另定或特殊身份适用核实",
+        "field": "grad_scope",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "contract_or_pending"}
+        ],
+        "source_keys": ["K5475", "K5526", "K5527"],
+        "sort_order": 102,
+        "explanations": {
+          "needs_review": "定向培养研究生除培养合同另有规定外按《研究生学籍管理规定》执行；请核对培养合同并与所在学院及研究生院确认。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_reason_check",
+        "label": "研究生休学事由分类",
+        "field": "grad_reason",
+        "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "venture", "unit_need", "other", "multi_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "source_keys": ["K5495"],
+        "sort_order": 110,
+        "explanations": {
+          "satisfied": "已选择研究生休学事由。",
+          "missing": "请选择研究生休学事由。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_other_or_multi_review",
+        "label": "研究生其他或多种事由并行核实",
+        "field": "grad_reason",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["other", "multi_pending"]}
+        ],
+        "source_keys": ["K5495", "K5496", "K5528"],
+        "sort_order": 112,
+        "explanations": {
+          "needs_review": "其他特殊原因或多种事由并行需由导师、所在学院与研究生院核定是否属于批准休学或必须休学情形及对应材料。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_sick_weeks_present",
+        "label": "病假累计与学习周数三分之一比较",
+        "field": "sick_weeks",
+        "value": ["not_over", "over", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "sick_leave"}
+        ],
+        "source_keys": ["K5495"],
+        "sort_order": 120,
+        "explanations": {
+          "satisfied": "已记录学习周数三分之一比较状态。",
+          "missing": "请确认病假累计是否超过规定学习周数三分之一。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_sick_months_present",
+        "label": "病假累计与一个半月比较",
+        "field": "sick_months",
+        "value": ["not_over", "over", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "sick_leave"}
+        ],
+        "source_keys": ["K5484", "K5495"],
+        "sort_order": 122,
+        "explanations": {
+          "satisfied": "已记录一个半月比较状态。",
+          "missing": "请确认病假累计是否超过一个半月。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_grad_sick_both_not_over",
+        "label": "研究生病假应予休学触发门槛（须超过周数三分之一或一个半月）",
+        "field": "sick_weeks",
+        "value": "over",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "sick_leave"},
+          {"field": "sick_weeks", "op": "eq", "value": "not_over"},
+          {"field": "sick_months", "op": "eq", "value": "not_over"}
+        ],
+        "source_keys": ["K5484", "K5495"],
+        "sort_order": 124,
+        "explanations": {
+          "unsatisfied": "依据第二十二条第（一）项及第十一条，一学期内请病假累计须超过本学期规定学习周数三分之一或超过一个半月，方触发该项“应予休学”条件；恰等于一个半月且未超过三分之一周数时不触发该项应办条件。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_sick_weeks_unclear_review",
+        "label": "病假累计周数口径待核实",
+        "field": "sick_weeks",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "sick_leave"},
+          {"field": "sick_weeks", "op": "eq", "value": "unclear"},
+          {"field": "sick_months", "op": "neq", "value": "over"}
+        ],
+        "source_keys": ["K5484", "K5495"],
+        "sort_order": 126,
+        "explanations": {
+          "needs_review": "病假累计是否超过规定学习周数三分之一或一个半月尚不明确，请向导师及学院教学秘书核对考勤记录。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_sick_months_unclear_review",
+        "label": "病假累计月数口径待核实",
+        "field": "sick_months",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "sick_leave"},
+          {"field": "sick_weeks", "op": "eq", "value": "not_over"},
+          {"field": "sick_months", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5484", "K5495"],
+        "sort_order": 128,
+        "explanations": {
+          "needs_review": "病假累计是否超过一个半月尚不明确，请向导师及学院核对请假累计天数。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_over_month_check",
+        "label": "事假累计或传染病休养期超过一个月",
+        "field": "over_month",
+        "value": ["over", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["personal_leave", "infectious"]}
+        ],
+        "source_keys": ["K5484", "K5495"],
+        "sort_order": 130,
+        "explanations": {
+          "satisfied": "已超过一个月，符合相应应予休学时长门槛。",
+          "unsatisfied": "依据第二十二条，事假累计或传染病治疗及医生建议休养期未超过一个月时，不触发该项应予休学条件。",
+          "missing": "请确认是否超过一个月。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_over_month_unclear",
+        "label": "超过一个月时限待核实",
+        "field": "over_month",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["personal_leave", "infectious"]},
+          {"field": "over_month", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5484", "K5495"],
+        "sort_order": 132,
+        "explanations": {
+          "needs_review": "请向所在学院及导师核实请假累计天数或医院建议休养时长是否超过一个月。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_grad_infect_diag",
+        "label": "医院诊断患传染性疾病",
+        "field": "infect_diag",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "infectious"}
+        ],
+        "source_keys": ["K5495"],
+        "sort_order": 134,
+        "explanations": {
+          "satisfied": "已确认医院传染性疾病诊断。",
+          "unsatisfied": "依据第二十二条第（二）项，须经医院诊断患传染性疾病。",
+          "missing": "请确认是否已取得医院传染性疾病诊断。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_grad_advised",
+        "label": "因病不能坚持学习且经指定医院诊断建议休学",
+        "field": "advised",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "hospital_advised"}
+        ],
+        "source_keys": ["K5495"],
+        "sort_order": 136,
+        "explanations": {
+          "satisfied": "已确认指定医院诊断建议休学。",
+          "unsatisfied": "依据第二十二条第（五）项，须因病不能坚持学习且经学校指定医院诊断建议休学。",
+          "missing": "请确认是否因病不能坚持学习且经指定医院建议休学。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_directed_present",
+        "label": "定向培养研究生身份确认",
+        "field": "directed",
+        "value": [true, false],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "venture"]}
+        ],
+        "source_keys": ["K5496", "K5527"],
+        "sort_order": 140,
+        "explanations": {
+          "satisfied": "已确认是否属于定向培养研究生。",
+          "missing": "请确认是否属于定向培养研究生。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_grad_unit_need_must_directed",
+        "label": "单位工作需要分支须为定向培养研究生",
+        "field": "directed",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "unit_need"}
+        ],
+        "source_keys": ["K5495"],
+        "sort_order": 142,
+        "explanations": {
+          "satisfied": "已确认为定向培养研究生。",
+          "unsatisfied": "第二十二条第（七）项仅适用于定向培养研究生因单位工作需要中断学业。",
+          "missing": "请确认是否属于定向培养研究生。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_grad_unit_opinion",
+        "label": "定向培养研究生所在单位书面意见",
+        "field": "unit_opinion",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "venture", "unit_need"]},
+          {"field": "directed", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K5496"],
+        "sort_order": 145,
+        "explanations": {
+          "satisfied": "已确认同时提交所在单位书面意见。",
+          "unsatisfied": "依据第二十三条，定向培养研究生申请休学需同时提交所在单位书面意见。",
+          "missing": "请确认是否已准备所在单位书面意见。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_count_dispute_present",
+        "label": "研究生创业计年口径冲突判断",
+        "field": "count_dispute",
+        "value": [true, false],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"}
+        ],
+        "source_keys": ["K5497", "K5510"],
+        "sort_order": 150,
+        "explanations": {
+          "satisfied": "已确认创业休学计年口径是否影响结论。",
+          "missing": "请确认创业休学计入最长学习年限口径是否影响本次结论。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_venture_count_conflict",
+        "label": "研究生创业休学计入学习年限条款冲突核实",
+        "field": "count_dispute",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"},
+          {"field": "count_dispute", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K5497", "K5510"],
+        "conflict_source_keys": ["K5497", "K5510"],
+        "sort_order": 152,
+        "explanations": {
+          "needs_review": "第二十四条规定“休学创业时间不计入学习年限”，第三十七条规定“研究生的最长学习年限为基本学习年限、保留学籍（休学）的年限、延长学习时间的年限之和（硕士不超 5 年、博士不超 8 年）”。请向研究生院核实创业休学折算年限口径。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_non_venture_period",
+        "label": "研究生非创业累计休学期限（≤ 1 年）",
+        "field": "grad_period",
+        "value": ["within_1y", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "unit_need"]}
+        ],
+        "source_keys": ["K5497"],
+        "sort_order": 155,
+        "explanations": {
+          "satisfied": "累计休学时间不超过 1 年，符合第二十四条要求。",
+          "unsatisfied": "依据第二十四条，除休学创业外，研究生休学时间累计不得超过 1 年。",
+          "missing": "请选择研究生折算后累计休学时间。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_venture_period",
+        "label": "研究生创业休学累计期限（≤ 3 年）",
+        "field": "grad_period",
+        "value": ["within_1y", "between_1_and_3y", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"}
+        ],
+        "source_keys": ["K5497"],
+        "sort_order": 156,
+        "explanations": {
+          "satisfied": "休学创业累计时间不超过 3 年，符合第二十四条要求。",
+          "unsatisfied": "依据第二十四条，休学创业者休学时间累计不超过 3 年。",
+          "missing": "请选择研究生折算后累计休学时间。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_period_unclear",
+        "label": "研究生休学折算时长或连续休学待核实",
+        "field": "grad_period",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "venture", "unit_need"]},
+          {"field": "grad_period", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5497"],
+        "sort_order": 158,
+        "explanations": {
+          "needs_review": "不满一学期按一学期计算，复学未修满一学期又休学视为连续休学；请向学院及研究生院核实累计期限。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_degree_check",
+        "label": "研究生培养层次确认",
+        "field": "degree",
+        "value": ["master", "doctor"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "unit_need"]}
+        ],
+        "source_keys": ["K5510"],
+        "sort_order": 160,
+        "explanations": {
+          "satisfied": "已确认硕士/博士培养层次。",
+          "missing": "请选择研究生培养层次。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_total_limit_check",
+        "label": "研究生最长学习年限限制（硕士 5 年 / 博士 8 年）",
+        "field": "total_limit",
+        "value": ["within_limit", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "unit_need"]}
+        ],
+        "source_keys": ["K5510"],
+        "sort_order": 162,
+        "explanations": {
+          "satisfied": "未超过硕士 5 年 / 博士 8 年最长学习年限。",
+          "unsatisfied": "依据第三十七条，硕士研究生最长学习年限不得超过 5 年，博士研究生不得超过 8 年。",
+          "missing": "请确认是否未超过最长学习年限。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_total_limit_unclear",
+        "label": "研究生最长学习年限待核实",
+        "field": "total_limit",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "personal_leave", "maternity", "hospital_advised", "unit_need"]},
+          {"field": "total_limit", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5510"],
+        "sort_order": 164,
+        "explanations": {
+          "needs_review": "请向所在学院及研究生院核实剩余最长学习年限。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_venture_degree_check",
+        "label": "创业休学研究生培养层次确认",
+        "field": "venture_degree",
+        "value": ["master", "doctor"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"},
+          {"field": "count_dispute", "op": "eq", "value": false}
+        ],
+        "source_keys": ["K5510"],
+        "sort_order": 166,
+        "explanations": {
+          "satisfied": "已确认硕士/博士培养层次。",
+          "missing": "请选择研究生培养层次。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ss_grad_venture_limit_check",
+        "label": "创业休学研究生最长学习年限限制（未涉及计年疑义）",
+        "field": "venture_total_limit",
+        "value": ["within_limit", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"},
+          {"field": "count_dispute", "op": "eq", "value": false}
+        ],
+        "source_keys": ["K5510"],
+        "sort_order": 168,
+        "explanations": {
+          "satisfied": "未超过硕士 5 年 / 博士 8 年最长学习年限。",
+          "unsatisfied": "依据第三十七条，已超过硕士 5 年 / 博士 8 年最长学习年限。",
+          "missing": "请确认是否未超过最长学习年限。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ss_grad_venture_limit_unclear",
+        "label": "创业休学研究生最长学习年限待核实",
+        "field": "venture_total_limit",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"},
+          {"field": "count_dispute", "op": "eq", "value": false},
+          {"field": "venture_total_limit", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5510"],
+        "sort_order": 170,
+        "explanations": {
+          "needs_review": "请向所在学院及研究生院核实剩余最长学习年限。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_grad_diagnosis",
+        "label": "研究生因病休学二级甲等及以上医院诊断意见",
+        "field": "grad_diagnosis",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "hospital_advised"]}
+        ],
+        "source_keys": ["K5496"],
+        "sort_order": 175,
+        "explanations": {
+          "satisfied": "已备妥学校指定的二级甲等及以上医院诊断意见。",
+          "unsatisfied": "依据第二十三条，因病休学者需提供学校指定的二级甲等及以上医院诊断意见。",
+          "missing": "请确认是否已取得学校指定的二级甲等及以上医院诊断意见。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "ss_grad_venture_proof",
+        "label": "研究生因创业休学相关证明材料",
+        "field": "grad_venture",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"}
+        ],
+        "source_keys": ["K5496"],
+        "sort_order": 178,
+        "explanations": {
+          "satisfied": "已备妥创业相关证明材料。",
+          "unsatisfied": "依据第二十三条，因创业休学者需要提供相关证明材料。",
+          "missing": "请确认是否已备妥创业相关证明材料。"
+        }
+      }
+    ]
+  },
+  "actions": {
+    "default_process_name": "休学办理",
+    "keywords": ["休学", "申请休学", "休学办理"],
+    "summary_templates": {
+      "satisfied": "已触发应办或符合申请路径，且所核材料与期限条件已备齐，请按所属学段办理审批与离校手续。",
+      "unsatisfied": "存在触发条件未达、休学/学习年限超限或材料尚未备齐情形（注意：材料未齐不代表无需办理休学），请对照条款核对。",
+      "incomplete": "请继续补全事由、比例或证明材料状态（例如校医院意见或单位书面意见）后再查看核对结果。",
+      "needs_review": "涉及条款交叉、创业计年口径差异、定向合同或学校/参军等专门路径，请先联系学院或教务处/研究生院核实。"
+    },
+    "advisory_notes": [
+      {
+        "note_key": "ss_ug_duration_and_leave",
+        "title": "本科休学时长折算与离校要求",
+        "content": "本科一般一次申请以一年为期（因病经教务处批准可连续休学两年），学期中办理该学期按休学计算；休学学生应在规定期限内办理手续离校。",
+        "source_keys": ["K7290", "K7291"]
+      },
+      {
+        "note_key": "ss_grad_conversion_and_withdrawal_risk",
+        "title": "研究生折算规则与应予休学风险",
+        "content": "研究生休学原则上以一学期或一学年为单位，不满一学期按一学期计算；复学后未修满一学期又休学视为连续休学。符合休学条件但不办理休学手续属于第三十条应予退学情形。",
+        "source_keys": ["K5497", "K5503"]
+      }
+    ],
+    "branches": [
+      {
+        "branch_key": "ss_ug_satisfied_base",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "items": [
+          {
+            "item_key": "ss_ug_mat_written",
+            "item_type": "material",
+            "label": "本人书面休学申请",
+            "required": true,
+            "source_keys": ["K7289"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "ss_ug_step_approve",
+            "item_type": "step",
+            "label": "经所在学院领导审核同意，报教务处批准后发给休学通知（创业另须经所在学院及创业学院审核）",
+            "required": true,
+            "source_keys": ["K7287", "K7289"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "ss_ug_verify_leave",
+            "item_type": "verify",
+            "label": "核对累计休学年限及“休学学生应在规定期限内办理手续离校”要求",
+            "required": true,
+            "source_keys": ["K7290", "K7291"],
+            "sort_order": 40
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_ug_satisfied_medical_mats",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious"]}
+        ],
+        "items": [
+          {
+            "item_key": "ss_ug_mat_hospital_and_campus",
+            "item_type": "material",
+            "label": "学校指定医院证明和校医院意见",
+            "required": true,
+            "source_keys": ["K7289"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_ug_satisfied_leave_medical_mats",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_reason", "op": "eq", "value": "leave_accumulated"},
+          {"field": "ug_medical", "op": "eq", "value": true}
+        ],
+        "items": [
+          {
+            "item_key": "ss_ug_mat_hospital_and_campus",
+            "item_type": "material",
+            "label": "学校指定医院证明和校医院意见",
+            "required": true,
+            "source_keys": ["K7289"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_ug_satisfied_venture_mats",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_reason", "op": "eq", "value": "venture"}
+        ],
+        "items": [
+          {
+            "item_key": "ss_ug_mat_venture_proof",
+            "item_type": "material",
+            "label": "创业相关证明材料",
+            "required": true,
+            "source_keys": ["K7287"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_grad_satisfied_base",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "items": [
+          {
+            "item_key": "ss_grad_step_approve",
+            "item_type": "step",
+            "label": "由本人提出申请，经导师和所在学院审核同意、研究生院批准后生效，并及时办理手续离校",
+            "required": true,
+            "source_keys": ["K5496"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "ss_grad_verify_limits",
+            "item_type": "verify",
+            "label": "核对休学折算年限（不满一学期按一学期计）与“应当及时办理手续并离校”要求",
+            "required": true,
+            "source_keys": ["K5496", "K5497", "K5510"],
+            "sort_order": 40
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_grad_satisfied_medical_mats",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_reason", "op": "in", "value": ["sick_leave", "infectious", "hospital_advised"]}
+        ],
+        "items": [
+          {
+            "item_key": "ss_grad_mat_diagnosis",
+            "item_type": "material",
+            "label": "学校指定的二级甲等及以上医院诊断意见",
+            "required": true,
+            "source_keys": ["K5496"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_grad_satisfied_venture_mats",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_reason", "op": "eq", "value": "venture"}
+        ],
+        "items": [
+          {
+            "item_key": "ss_grad_mat_venture",
+            "item_type": "material",
+            "label": "创业相关证明材料",
+            "required": true,
+            "source_keys": ["K5496"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_grad_satisfied_directed_mats",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "directed", "op": "eq", "value": true}
+        ],
+        "items": [
+          {
+            "item_key": "ss_grad_mat_unit_opinion",
+            "item_type": "material",
+            "label": "定向培养研究生所在单位书面意见",
+            "required": true,
+            "source_keys": ["K5496"],
+            "sort_order": 25
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "items": [
+          {
+            "item_key": "ss_verify_unmet_items",
+            "item_type": "verify",
+            "label": "对照本科第二十四/二十六/二十七条或研究生第十一/二十二/二十三/二十四/三十七条核对学时比例、累计年限或所欠证明材料（材料未齐不等于无需办理休学）",
+            "required": true,
+            "source_keys": ["K7287", "K7289", "K5495", "K5496", "K5503"],
+            "sort_order": 10
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_needs_review_ug_school_required",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_reason", "op": "eq", "value": "school_required"}
+        ],
+        "items": [
+          {
+            "item_key": "ss_verify_school_notice",
+            "item_type": "verify",
+            "label": "学校认为必须休学者，由教务处发给休学通知并按规定办理手续离校",
+            "required": true,
+            "source_keys": ["K7289", "K7291"],
+            "sort_order": 10
+          }
+        ]
+      },
+      {
+        "branch_key": "ss_needs_review_general",
+        "when_overall": ["needs_review"],
+        "items": [
+          {
+            "item_key": "ss_verify_conflict_or_special",
+            "item_type": "verify",
+            "label": "联系所在学院及教务处/研究生院核实条款解释口径（第四十九条/第五十五条）、注册交叉、创业计年、定向合同、参军保留学籍或多因并行问题",
+            "required": true,
+            "source_keys": ["K7312", "K5528", "K7288", "K5499", "K6525", "K5497"],
+            "sort_order": 20
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -157,13 +157,14 @@ async def _seed_all_p0_corpus(
         await session.commit()
 
         res = await seed_policy_rules(session, dry_run=False, activate=True)
-        assert not res.has_unbound
-        assert {item.rule_key for item in res.items} == {
+        p0_keys = {
             "defer_exam",
             "makeup_exam",
             "scholarship_excellent_student",
         }
-        assert all(item.status == "active" for item in res.items)
+        p0_reports = [item for item in res.items if item.rule_key in p0_keys]
+        assert {item.rule_key for item in p0_reports} == p0_keys
+        assert all(not item.unbound_sources and item.status == "active" for item in p0_reports)
 
         return {
             "admin_token": create_access_token(str(admin.id), admin.role)[0],

@@ -1,0 +1,1673 @@
+{
+  "rule_key": "major_transfer",
+  "revision": 1,
+  "title": "转专业与专业准入基本条件核对",
+  "scenario": "major_transfer",
+  "process_name_hint": "转专业申请",
+  "subject_scope": {
+    "student_types": ["本科生", "研究生"],
+    "note": "本科2025、2026级常规准入，研究生转专业，排除分流、准出和转学"
+  },
+  "input_schema": {
+    "fields": [
+      {
+        "key": "student_type",
+        "label": "学生类别",
+        "type": "select",
+        "required": true,
+        "default_from_user": "student_type",
+        "options": [
+          {"value": "undergraduate", "label": "全日制普通本科生"},
+          {"value": "graduate", "label": "研究生（硕士/博士）"},
+          {"value": "other", "label": "其他类别学生"}
+        ]
+      },
+      {
+        "key": "route",
+        "label": "本科专业变动路径类别",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "options": [
+          {"value": "admission", "label": "专业（类）或项目准入（常规转专业）"},
+          {"value": "streaming", "label": "大类分流"},
+          {"value": "exit_intent", "label": "准出意向或准出课程选课"},
+          {"value": "same_major_program", "label": "2026级同专业项目之间的转换"},
+          {"value": "other", "label": "转学或其他途径"}
+        ],
+        "help_text": "大类分流不视为准入；2026 级同专业项目间转换不视作准入，但具体时间和次数参照准入执行。"
+      },
+      {
+        "key": "cohort",
+        "label": "本科入学年级（届别）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"}
+        ],
+        "options": [
+          {"value": "cohort_2025", "label": "2025级及以前本科生（适用浙财大〔2025〕347号）"},
+          {"value": "cohort_2026", "label": "2026级本科生（适用浙财大〔2026〕218号）"},
+          {"value": "other", "label": "其他届别或入学年级待核"}
+        ],
+        "help_text": "浙财大〔2026〕218号第二十七条明确 2025 级及之前年级学生按原办法执行，不以当前学年推算届别。"
+      },
+      {
+        "key": "excluded",
+        "label": "是否属于不适用常规准入规则的招生/培养类别",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]}
+        ],
+        "options": [
+          {"value": "none", "label": "无上述不适用情形（属于普通准入覆盖对象）"},
+          {"value": "special_enrollment", "label": "中外合作办学、体育类等特殊招生形式"},
+          {"value": "art_cross", "label": "艺术类与非艺术类招生专业（类/项目）之间申请"},
+          {"value": "external_transfer", "label": "从外校转入的学生"},
+          {"value": "special_agreement", "label": "定向生、委培生、国家/高校专项、高水平运动员等国家规定或招生约定限制情形"},
+          {"value": "second_degree_or_upgrade", "label": "第二学士学位或专升本学生"},
+          {"value": "intl_or_continuing", "label": "2026级国际本科生或继续教育本科生"},
+          {"value": "pending", "label": "招生/培养类别待核实"}
+        ]
+      },
+      {
+        "key": "status_block",
+        "label": "学籍及选拔约定禁止情形核对",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "options": [
+          {"value": "none", "label": "无下列禁止情形"},
+          {"value": "suspending", "label": "正在休学"},
+          {"value": "status_retained", "label": "保留学籍"},
+          {"value": "transferring_school", "label": "转学学生"},
+          {"value": "subject_to_withdrawal", "label": "应予退学学生"},
+          {"value": "selection_prohibited", "label": "学院选拔时约定不能准入的学生"},
+          {"value": "pending", "label": "学籍或选拔约定状态待核"}
+        ]
+      },
+      {
+        "key": "count_clear",
+        "label": "既往专业（类/项目）转换记录口径是否明确",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "help_text": "大类分流及 2026 级未成功开班的二次选择均不计入准入/转换次数，存在疑义请选“否”核实。"
+      },
+      {
+        "key": "changes",
+        "label": "已发生专业（类/项目）转换记录次数",
+        "type": "integer",
+        "required": true,
+        "min_value": 0,
+        "step": 1,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "count_clear", "op": "eq", "value": true}
+        ],
+        "help_text": "2025 级已有一次转换记录不得申请（即须为 0）；2026 级已有二次转换记录不得申请（即须 ≤ 1）。"
+      },
+      {
+        "key": "semester",
+        "label": "拟申请准入的学期序号",
+        "type": "integer",
+        "required": true,
+        "min_value": 1,
+        "step": 1,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "help_text": "2025 级为第 2–4 学期；2026 级办法第十一条写第 2、3 学期申请（第 3、4 学期进入）。"
+      },
+      {
+        "key": "senior",
+        "label": "是否已属于大三以上年级",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "help_text": "2025 级办法第十三条第 1 项：大三以上年级者不得申请专业（类）准入。"
+      },
+      {
+        "key": "wishes",
+        "label": "本次拟同时申报志愿数（2025级）",
+        "type": "integer",
+        "required": true,
+        "min_value": 1,
+        "step": 1,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "help_text": "2025 级办法第十一条：每次最多可同时申报两个志愿，按志愿顺序审核录取。"
+      },
+      {
+        "key": "path",
+        "label": "准入申请路径",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "options": [
+          {"value": "regular", "label": "常规准入（达到目标专业/类/项目准入条件）"},
+          {"value": "exception", "label": "特殊/例外准入（发表二级A以上论文、竞赛获奖、指定医疗单位证明疾病、复学无班可跟/有班可跟或特殊困难）"},
+          {"value": "pending", "label": "路径待确定"}
+        ]
+      },
+      {
+        "key": "old_target",
+        "label": "2025级第十一条兴趣与名额条件核对",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "path", "op": "eq", "value": "regular"}
+        ],
+        "options": [
+          {"value": "interested_with_quota", "label": "对目标有名额的专业（类）有学习兴趣"},
+          {"value": "not_met", "label": "目标专业（类）无名额或不满足"},
+          {"value": "pending", "label": "名额情况待核实"}
+        ]
+      },
+      {
+        "key": "target",
+        "label": "目标专业/类/项目准入实施方案对应行条件核对",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "path", "op": "eq", "value": "regular"}
+        ],
+        "options": [
+          {"value": "verified_met", "label": "已对照相应届别实施方案对应专业行确认全部条件符合"},
+          {"value": "not_met", "label": "已对照对应行，存在未达到的条件"},
+          {"value": "system_only_or_unverified", "label": "仅在教务系统查看初步条件，或尚未逐项对照正式实施方案"}
+        ],
+        "help_text": "不同学院、院内外与专业对绩点、必修课及单科成绩要求各异，且系统设置条件仅作初步参考。"
+      },
+      {
+        "key": "grad_scope",
+        "label": "研究生学籍规定适用范围",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "options": [
+          {"value": "grad_standard", "label": "普通适用（含参照执行的港澳台侨及留学研究生）"},
+          {"value": "contract_or_pending", "label": "定向培养合同另有规定或适用范围待核"}
+        ]
+      },
+      {
+        "key": "reason",
+        "label": "研究生申请转专业事由（第十八条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "options": [
+          {"value": "major_adjustment", "label": "专业调整"},
+          {"value": "advisor_change", "label": "导师变动"},
+          {"value": "other_special", "label": "其他特殊情况必须转专业"},
+          {"value": "pending", "label": "事由待核实"}
+        ]
+      },
+      {
+        "key": "restricted",
+        "label": "是否属于特殊招生录取且国家规定或录取前明确约定不得转专业",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "options": [
+          {"value": "no", "label": "否（无国家规定或录取前约定禁止转专业）"},
+          {"value": "yes", "label": "是（属于不得转专业约定情形）"},
+          {"value": "pending", "label": "待核实"}
+        ]
+      },
+      {
+        "key": "prior_applications",
+        "label": "研究生在校期间既往已申请转专业次数",
+        "type": "integer",
+        "required": true,
+        "min_value": 0,
+        "step": 1,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "help_text": "第十八条第（一）项：研究生在校期间至多可申请一次转专业（本次申请前须为 0 次）。"
+      },
+      {
+        "key": "same_type",
+        "label": "转出与转入专业是否属同一培养类型（学术型与专业学位）",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ]
+      },
+      {
+        "key": "same_mode",
+        "label": "转出与转入专业是否属同一学习形式（全日制与非全日制）",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ]
+      },
+      {
+        "key": "exam_subjects",
+        "label": "全国研究生统一入学考试初试科目与转入专业对照情况",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "options": [
+          {"value": "same_or_similar", "label": "相同或相近"},
+          {"value": "not_matched", "label": "不相同或不相近"},
+          {"value": "unverified_or_na", "label": "未核对或属非统考等不适用情形"}
+        ]
+      }
+    ]
+  },
+  "sources": [
+    {
+      "source_key": "K7284",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第二十一条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第二十一条",
+      "excerpt": "第二十一条 学生在学习期间对其他专业有兴趣和专长的，休学创业或退役后复学的，符合学校要求可以申请转换专业，具体按学校专业转换相关办法执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第二十一条"
+      }
+    },
+    {
+      "source_key": "K7312",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生学籍管理规定",
+      "doc_number": "浙财大〔2021〕154号",
+      "clause_number": "第四十九条",
+      "source_label": "正式政策 · 浙财大〔2021〕154号 第四十九条",
+      "excerpt": "第四十九条 本规定从2021 级开始执行，由教务处负责解释。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕154号",
+        "title": "浙江财经大学本科学生学籍管理规定",
+        "clause_number": "第四十九条"
+      }
+    },
+    {
+      "source_key": "K5412",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第七条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第七条",
+      "excerpt": "完成大类分流的学生如未曾转换专业（类）的，仍可按照专业（类）准入规则申请其他专业（类）的准入。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第七条"
+      }
+    },
+    {
+      "source_key": "K5413",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第八条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第八条",
+      "excerpt": "第八条 专业（类）准入是指学生达到准入专业（类）设定的条件后，可申请转入该专业（类）修读。各专业（类）的准入条件在学生入学后由学校统一公布。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第八条"
+      }
+    },
+    {
+      "source_key": "K5415",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第十条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第十条",
+      "excerpt": "超过名额的在限额内择优录取；学生应根据目标专业（类）的准入条件提前做好准备。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第十条"
+      }
+    },
+    {
+      "source_key": "K5416",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第十一条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第十一条",
+      "excerpt": "第十一条 对其他有名额的专业（类）有学习兴趣且达到目标专业 （类） 准入条件的， 可在第二至四学期在全校所有专业 （类）范围内提出专业（类）准入申请，每次最多可同时申报两个志愿，按志愿顺序审核录取。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第十一条"
+      }
+    },
+    {
+      "source_key": "K5417",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第十二条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第十二条",
+      "excerpt": "第十二条 未达到专业（类）准入条件，有下列情况之一的，也可提出申请：1.在《浙江财经大学学术期刊定级标准》规定的国家二级A（含）以上学术期刊（不含增刊）上，独立公开发表论文1篇，字数不少于4000字，论文检测复制比不超过20%，作者单位为浙江财经大学，文章的选题与内容与准入专业密切相关。2.学生入学后发现某种疾病或生理缺陷，经学校指定医疗单位检查证明，不能在原专业（类）学习，但尚能在本校其它专业（类）学习者；3.学生休学（保留学籍）期满复学后，如原专业（类）无行政班可跟读，可申请相近专业（类）准入；4.学生确有某种特殊困难，不转换专业（类）则无法继续学习者。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第十二条"
+      }
+    },
+    {
+      "source_key": "K5418",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第十三条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第十三条",
+      "excerpt": "第十三条 有下列情况之一的，不得申请专业（类）准入：1.大三以上年级者；2.已有一次转换专业（类）记录者；3.正在休学或保留学籍的学生，转学的学生，应予以退学的学生；4.学院选拔时约定不能准入的。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第十三条"
+      }
+    },
+    {
+      "source_key": "K5419",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第十四条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第十四条",
+      "excerpt": "第十四条 准入时间原则上安排在第二、三、四学期的开学左右进行。符合第十一条的学生在规定时间内提出专业 （类） 准入申请，准入专业（类）所属学院审核同意后将学生材料报教务处，教务处汇总报分管校长批准。符合第十二条的，学生提出申请，并附相关证明材料，经准入专业（类）所属学院及有关部门审核并签署意见后，由教务处报分管校长批准。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第十四条"
+      }
+    },
+    {
+      "source_key": "K5425",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第二十条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第二十条",
+      "excerpt": "第二十条 以下情况不适用专业准入准出规则：1.中外合作办学、体育类等特殊招生形式的学生；2.艺术类与非艺术类招生专业（类）之间申请专业准入准出 ；3.从外校转入的学生；4.招生时国家明确规定不能转换专业的定向、委培学生；国家专项、高校专项、定向生、委培生、高水平运动员等，按招生章程、招生简章或相关约定执行。5.第二学士学位、专升本的学生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第二十条"
+      }
+    },
+    {
+      "source_key": "K5427",
+      "kind": "policy",
+      "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+      "doc_number": "浙财大〔2025〕347号",
+      "clause_number": "第二十二条",
+      "source_label": "正式政策 · 浙财大〔2025〕347号 第二十二条",
+      "excerpt": "第二十二条 大类分流和专业准入准出工作由各学院负责具体实施，各学院可按照本办法制定相应的实施细则。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕347号",
+        "title": "浙江财经大学本科生大类分流及专业准入准出实施办法",
+        "clause_number": "第二十二条"
+      }
+    },
+    {
+      "source_key": "K7429",
+      "kind": "policy",
+      "title": "浙江财经大学2025级本科生大类培养分流及专业（类）准入实施方案",
+      "doc_number": "浙财大〔2025〕315号",
+      "clause_number": null,
+      "source_label": "正式方案 · 浙财大〔2025〕315号 本科生准入实施方案表",
+      "excerpt": "| 学院 | 准入时间 | 专业/类 | 准入条件 | 超额筛选依据 |",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕315号",
+        "title": "浙江财经大学2025级本科生大类培养分流及专业（类）准入实施方案"
+      }
+    },
+    {
+      "source_key": "K5362",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第四条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第四条",
+      "excerpt": "第四条 大类分流是指学生在其招生所属大类的专业范围内，选择具体专业、项目的过程。各大类原则上应在第三学期前完成分流。大类分流不视为准入。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第四条"
+      }
+    },
+    {
+      "source_key": "K5369",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第十一条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第十一条",
+      "excerpt": "第十一条 准入是指学生达到各大类、专业、项目设定的条件后，申请转入该大类、专业、项目学习的过程。学生有两次准入机会，分别在第二、第三学期申请，在第三、第四学期进入新的大类、专业、项目学习。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第十一条"
+      }
+    },
+    {
+      "source_key": "K5370",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第十二条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第十二条",
+      "excerpt": "第十二条 准入分为以下两种类别：1.院内准入：实施“一生一方案”个性化人才培养模式改革的学院，学生原则上可在本院内任选项目。鼓励其他学院参照实施。同专业项目之间的转换不视作准入，具体时间和次数参照准入执行。2.院外准入：跨学院申请准入的，根据准入条件实行双向选择，在名额限额内择优录取。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第十二条"
+      }
+    },
+    {
+      "source_key": "K5372",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第十四条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第十四条",
+      "excerpt": "第十四条 各大类、专业、项目应根据需要提前确定准入条件、考核内容及方式，经学校审核后统一公布。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第十四条"
+      }
+    },
+    {
+      "source_key": "K5373",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第十五条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第十五条",
+      "excerpt": "第十五条 未达到准入条件，但符合下列情形之一者，也可提出申请，经学院初审、教务处复核后报分管校长审批：1.在《浙江财经大学学术期刊定级标准》规定的国家二级A（含）以上学术期刊（不含增刊）上，独立发表与准入大类、专业、项目密切相关的学术论文，字数不少于4000字，论文检测复制比不超过20%，作者单位为浙江财经大学。2.以排名前三代表我校参加《浙江财经大学学生科技竞赛管理办法》中的国家级A类赛事并获奖者。3.入学后发现某种疾病或生理缺陷，经学校指定医疗单位检查证明，不宜在原大类、专业、项目学习，但尚可在本校其他大类、专业、项目学习者。4.休学（保留学籍）期满复学后，原大类、专业、项目行政班可跟读者。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第十五条"
+      }
+    },
+    {
+      "source_key": "K5374",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第十六条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第十六条",
+      "excerpt": "第十六条 有下列情况之一者，不得申请准入：1. 已有二次转换大类、专业、项目记录的学生。2. 正在休学或保留学籍的学生，以及转学或应予退学的学生。3. 学院在选拔时约定不能准入的学生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第十六条"
+      }
+    },
+    {
+      "source_key": "K5375",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第十七条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第十七条",
+      "excerpt": "第十七条 根据确认结果，原则上少于20人的专业、项目暂停开班。未成功开班的专业、项目学生在已开班的专业、项目中进行二次选择，该二次选择不计为一次准入。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第十七条"
+      }
+    },
+    {
+      "source_key": "K5376",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第十八条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第十八条",
+      "excerpt": "第十八条 学生应按通知时间提出准入申请。录取结果经教务处报分管校长批准后公布生效。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第十八条"
+      }
+    },
+    {
+      "source_key": "K5382",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第二十四条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第二十四条",
+      "excerpt": "第二十四条 以下情况不适用本办法中的准入准出规则：1. 中外合作办学、体育类等特殊招生形式的学生。2. 艺术类与非艺术类招生类、专业、项目之间的申请。3. 从外校转入的学生。4.招生时国家明确规定不能转换专业的定向生、委培生，以及国家专项、高校专项、高水平运动员等，按招生章程、招生简章或相关约定执行。5.第二学士学位学生、专升本学生、国际本科生、继续教育本科生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第二十四条"
+      }
+    },
+    {
+      "source_key": "K5384",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第二十六条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第二十六条",
+      "excerpt": "第二十六条 大类分流及专业、项目准入准出工作由各学院负责具体实施。各学院应依据本办法制定相应的实施方案，明确专业、项目选择的具体操作流程。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第二十六条"
+      }
+    },
+    {
+      "source_key": "K5385",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+      "doc_number": "浙财大〔2026〕218号",
+      "clause_number": "第二十七条",
+      "source_label": "正式政策 · 浙财大〔2026〕218号 第二十七条",
+      "excerpt": "第二十七条 本办法由教务处负责解释，2025 级及之前年级学生按原办法执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕218号",
+        "title": "浙江财经大学2026级本科生大类分流及准入准出实施办法",
+        "clause_number": "第二十七条"
+      }
+    },
+    {
+      "source_key": "K7368",
+      "kind": "policy",
+      "title": "浙江财经大学2026级本科生大类分流与准入实施方案",
+      "doc_number": "浙财大〔2026〕342号",
+      "clause_number": null,
+      "source_label": "正式方案 · 浙财大〔2026〕342号 本科生准入实施方案表",
+      "excerpt": "| 学院 | 申请时间 | 转入时间 | 大类/专业/项目 | 准入对象 | 准入比例 | 准入条件 | 超额筛选依据 |",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕342号",
+        "title": "浙江财经大学2026级本科生大类分流与准入实施方案"
+      }
+    },
+    {
+      "source_key": "K7565",
+      "kind": "policy",
+      "title": "浙江财经大学本科生学分制实施办法",
+      "doc_number": "浙财大〔2021〕153号",
+      "clause_number": "第十二条",
+      "source_label": "正式政策 · 浙财大〔2021〕153号 第十二条",
+      "excerpt": "第十二条 专业（类）准入是指学生达到准入专业（类）设定的条件后，可申请转入该专业（类）修读。为进一步发挥学生专长，允许学生在二、三、四学期申请专业准入。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕153号",
+        "title": "浙江财经大学本科生学分制实施办法",
+        "clause_number": "第十二条"
+      }
+    },
+    {
+      "source_key": "K7567",
+      "kind": "policy",
+      "title": "浙江财经大学本科生学分制实施办法",
+      "doc_number": "浙财大〔2021〕153号",
+      "clause_number": "第十四条",
+      "source_label": "正式政策 · 浙财大〔2021〕153号 第十四条",
+      "excerpt": "专业准入准出与学位授予的具体办法详见《浙江财经大学本科生大类分流及专业准入准出实施办法》和《浙江财经大学关于授予学士学位的工作细则》等相关规定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕153号",
+        "title": "浙江财经大学本科生学分制实施办法",
+        "clause_number": "第十四条"
+      }
+    },
+    {
+      "source_key": "K7568",
+      "kind": "policy",
+      "title": "浙江财经大学本科生学分制实施办法",
+      "doc_number": "浙财大〔2021〕153号",
+      "clause_number": "第十五条",
+      "source_label": "正式政策 · 浙财大〔2021〕153号 第十五条",
+      "excerpt": "4.专升本学生原则上不得转换专业。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕153号",
+        "title": "浙江财经大学本科生学分制实施办法",
+        "clause_number": "第十五条"
+      }
+    },
+    {
+      "source_key": "K5475",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第二条",
+      "excerpt": "第二条 本规定适用于我校接受普通高等学历教育的研究生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "K5491",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第十八条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第十八条",
+      "excerpt": "第十八条 研究生在学习期间因专业调整、导师变动或其他特殊情况必须转专业者，可以申请转专业。以特殊招生形式录取的研究生,国家有相关规定或者录取前与学校有明确约定的，不得转专业。研究生申请转专业须同时遵循以下原则：（一）研究生在校期间至多可申请一次转专业；（二）申请转出专业和申请转入专业应属同一培养类型（学术型与专业学位）和同一学习形式（全日制与非全日制）；（三）申请者参加全国研究生统一入学考试的初试科目原则上应与申请转入专业初试科目相同或相近。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第十八条"
+      }
+    },
+    {
+      "source_key": "K5492",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第十九条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第十九条",
+      "excerpt": "第十九条 研究生转专业，由本人申请，经转出、转入专业双方导师及所在学院同意，报研究生院审核、分管校领导审批。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第十九条"
+      }
+    },
+    {
+      "source_key": "K5526",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十三条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十三条",
+      "excerpt": "第五十三条 学校对港澳台侨研究生、留学研究生的学籍管理，参照本规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十三条"
+      }
+    },
+    {
+      "source_key": "K5527",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学籍管理规定",
+      "doc_number": "浙财大〔2026〕226号",
+      "clause_number": "第五十四条",
+      "source_label": "正式政策 · 浙财大〔2026〕226号 第五十四条",
+      "excerpt": "第五十四条 定向培养研究生是本校为委托单位培养的研究生，属本校在籍研究生。定向培养研究生的学籍管理，除培养合同另有规定外，均按本规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕226号",
+        "title": "浙江财经大学研究生学籍管理规定",
+        "clause_number": "第五十四条"
+      }
+    },
+    {
+      "source_key": "K7803",
+      "kind": "policy",
+      "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
+      "doc_number": "浙财大〔2017〕86号",
+      "clause_number": "第十七条",
+      "source_label": "正式政策 · 浙财大〔2017〕86号 第十七条",
+      "excerpt": "第十七条 根据有关规定，按时为港澳台学生注册学籍，统一管理学籍。港澳台学生转专业、转学、退学、休学、复学等事宜，参照我校相关规定执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕86号",
+        "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
+        "clause_number": "第十七条"
+      }
+    },
+    {
+      "source_key": "N25",
+      "kind": "notice",
+      "title": "关于核对与报送2026-2027学年第二学期初专业（类）准入计划的通知",
+      "clause_number": "2026-11-16 通知 · 教务系统初筛提示",
+      "source_label": "时效通知 · 教务处 2026-11-16（仅作系统初筛说明）",
+      "excerpt": "（三）知悉和核对教务系统中已设置的准入条件（系统设置条件只是初步条件，非完整的准入条件，学院在准入操作时须对报名学生进行逐个审核）",
+      "bind_hint": {
+        "source_url_contains": "wbnewsid=8347",
+        "title": "关于核对与报送2026-2027学年第二学期初专业（类）准入计划的通知",
+        "notice_type": "notice"
+      }
+    },
+    {
+      "source_key": "N28",
+      "kind": "notice",
+      "title": "关于2026-2027学年第一学期填报“准出意向”的通知",
+      "clause_number": "2026-11-09 通知 · 准出意向区分说明",
+      "source_label": "时效通知 · 教务处 2026-11-09（仅作路径区分说明）",
+      "excerpt": "1.“准出意向”只用于学生参与下一学期意向专业“准出课程”的选课，不是主修或辅修专业填报，请做好区分。",
+      "bind_hint": {
+        "source_url_contains": "wbnewsid=8327",
+        "title": "关于2026-2027学年第一学期填报“准出意向”的通知",
+        "notice_type": "notice"
+      }
+    }
+  ],
+  "expression": {
+    "op": "all",
+    "children": [
+      {
+        "op": "in",
+        "condition_key": "mt_student_type_check",
+        "label": "学生类别入口",
+        "field": "student_type",
+        "value": ["undergraduate", "graduate", "other"],
+        "source_keys": ["K7284", "K5475"],
+        "sort_order": 5,
+        "explanations": {
+          "satisfied": "已确认学生类别。",
+          "missing": "请选择您的学生类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_other_student_review",
+        "label": "其他类别学生转专业适用规定核实",
+        "field": "student_type",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "other"}
+        ],
+        "source_keys": ["K7803", "K5526"],
+        "sort_order": 8,
+        "explanations": {
+          "needs_review": "请向教务处或研究生院核实所适用的具体专业转换办法（港澳台学生参照相关规定执行）。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_route_check",
+        "label": "本科专业变动路径确认",
+        "field": "route",
+        "value": ["admission", "streaming", "exit_intent", "same_major_program", "other"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "source_keys": ["K5362", "K5370", "K5412", "N28"],
+        "sort_order": 10,
+        "explanations": {
+          "satisfied": "已选择专业变动路径类别。",
+          "missing": "请选择本科专业变动路径类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_non_admission_review",
+        "label": "非专业准入路径专门分流指引",
+        "field": "route",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "neq", "value": "admission"}
+        ],
+        "source_keys": ["K5362", "K5370", "K5412", "N28"],
+        "sort_order": 12,
+        "explanations": {
+          "needs_review": "大类分流不视为准入；“准出意向”仅用于准出课程选课；2026级同专业项目间转换不视作准入（但时间和次数参照准入执行）；转学等其他路径请向学院及教务处核实。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_cohort_check",
+        "label": "本科入学年级（届别）确认",
+        "field": "cohort",
+        "value": ["cohort_2025", "cohort_2026", "other"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"}
+        ],
+        "source_keys": ["K5385"],
+        "sort_order": 15,
+        "explanations": {
+          "satisfied": "已确认入学年级。",
+          "missing": "请选择本科入学年级（届别）。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_other_cohort_review",
+        "label": "其他届别本科生准入适用办法核实",
+        "field": "cohort",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "other"}
+        ],
+        "source_keys": ["K5385", "K7284"],
+        "sort_order": 18,
+        "explanations": {
+          "needs_review": "浙财大〔2026〕218号第二十七条仅覆盖 2026 级，2025 级及以前按原办法执行；其他届别（如 2027 级）请以学校届时发布的有效文件为准。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_excluded_check",
+        "label": "准入规则适用对象排查（第二十条 / 第二十四条）",
+        "field": "excluded",
+        "value": ["none", "special_enrollment", "art_cross", "external_transfer", "special_agreement", "second_degree_or_upgrade", "intl_or_continuing", "pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]}
+        ],
+        "source_keys": ["K5425", "K5382", "K7568"],
+        "sort_order": 20,
+        "explanations": {
+          "satisfied": "已选择招生与培养类别核对状态。",
+          "missing": "请选择是否属于不适用常规准入规则的招生/培养类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_excluded_special_review",
+        "label": "不适用常规准入规则的专门类别核实",
+        "field": "excluded",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "neq", "value": "none"}
+        ],
+        "source_keys": ["K5425", "K5382", "K7568"],
+        "sort_order": 22,
+        "explanations": {
+          "needs_review": "中外合作办学、艺术跨类、外校转入、定向/委培/专项及高水平运动员、第二学士学位、专升本、国际或继续教育本科等情形不适用普通准入准出规则，请对照招生章程、招生简章、相关约定或学分制规定向教务处核实。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_status_block_check",
+        "label": "不得申请准入的学籍及选拔约定情形排查",
+        "field": "status_block",
+        "value": ["none", "pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "source_keys": ["K5418", "K5374"],
+        "sort_order": 30,
+        "explanations": {
+          "satisfied": "无正在休学、保留学籍、转学、应予退学或选拔约定禁止准入情形。",
+          "unsatisfied": "依据2025级第十三条或2026级第十六条，正在休学或保留学籍、转学、应予退学或学院选拔时约定不能准入的学生，不得申请专业准入。",
+          "missing": "请选择是否存在不得申请准入的学籍或选拔约定情形。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_status_block_pending",
+        "label": "学籍或选拔约定状态待核实",
+        "field": "status_block",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "status_block", "op": "eq", "value": "pending"}
+        ],
+        "source_keys": ["K5418", "K5374"],
+        "sort_order": 32,
+        "explanations": {
+          "needs_review": "请向所在学院及教务处核实当前学籍状态或入学选拔约定限制。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_count_clear_check",
+        "label": "既往专业转换记录口径确认",
+        "field": "count_clear",
+        "value": [true, false],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "source_keys": ["K5418", "K5374", "K5362", "K5375"],
+        "sort_order": 35,
+        "explanations": {
+          "satisfied": "已明确既往转换记录统计口径。",
+          "missing": "请确认既往专业转换记录口径是否明确。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_count_unclear_review",
+        "label": "既往专业转换记录计次疑义待核",
+        "field": "count_clear",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "count_clear", "op": "eq", "value": false}
+        ],
+        "source_keys": ["K5418", "K5374", "K5362", "K5375"],
+        "sort_order": 38,
+        "explanations": {
+          "needs_review": "大类分流及 2026 级未成功开班二次选择不计入准入次数；请向教务处核实系统内已登记的正式转换记录次数后再作核对。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "mt_ug_2025_changes_limit",
+        "label": "2025级既往转换专业（类）记录上限（= 0 次）",
+        "field": "changes",
+        "value": 0,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "count_clear", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K5418"],
+        "sort_order": 40,
+        "explanations": {
+          "satisfied": "2025 级无既往转换专业（类）记录，符合第十三条第 2 项要求。",
+          "unsatisfied": "依据2025级办法第十三条第 2 项，已有一次转换专业（类）记录者不得申请专业（类）准入。",
+          "missing": "请填写已发生专业（类）转换记录次数。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "mt_ug_2026_changes_limit",
+        "label": "2026级既往转换大类/专业/项目记录上限（≤ 1 次）",
+        "field": "changes",
+        "value": 1,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2026"},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "count_clear", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K5374"],
+        "sort_order": 42,
+        "explanations": {
+          "satisfied": "2026 级既往转换记录未满两次，符合第十六条第 1 项要求。",
+          "unsatisfied": "依据2026级办法第十六条第 1 项，已有二次转换大类、专业、项目记录的学生不得申请准入。",
+          "missing": "请填写已发生大类、专业、项目转换记录次数。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_2025_semester_range",
+        "label": "2025级申请学期范围（第 2–4 学期）",
+        "field": "semester",
+        "value": [2, 3, 4],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "source_keys": ["K5416", "K5419"],
+        "sort_order": 50,
+        "explanations": {
+          "satisfied": "处于 2025 级办法规定的第二至四学期申请窗口内。",
+          "unsatisfied": "依据2025级办法第十一条、第十四条，专业（类）准入申请在第二至四学期提出。",
+          "missing": "请填写拟申请准入的学期序号。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_2026_semester_range",
+        "label": "2026级申请学期范围（第 2–3 学期申请，第 4 学期口径待核）",
+        "field": "semester",
+        "value": [2, 3, 4],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2026"},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "source_keys": ["K5369", "K7565"],
+        "sort_order": 52,
+        "explanations": {
+          "satisfied": "处于第二或第三学期申请范围（第4学期触发专门口径核对）。",
+          "unsatisfied": "依据2026级办法第十一条及学分制规定第十二条，第 1 学期或第 5 学期及以上不在准入申请学期范围内。",
+          "missing": "请填写拟申请准入的学期序号。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_2026_sem4_conflict",
+        "label": "2026级第四学期能否申请准入口径差异核实",
+        "field": "semester",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2026"},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "semester", "op": "eq", "value": 4}
+        ],
+        "source_keys": ["K5369", "K7565", "K7567"],
+        "conflict_source_keys": ["K5369", "K7565"],
+        "sort_order": 54,
+        "explanations": {
+          "needs_review": "《2026级本科生大类分流及准入准出实施办法》第十一条规定“分别在第二、第三学期申请，在第三、第四学期进入新的大类、专业、项目学习”，而《学分制实施办法》第十二条一般规定允许在二、三、四学期申请（第十四条指明具体办法见专门实施办法）。不能将“第四学期进入”直接等同于“第四学期可申请”，请向所在学院及教务处核实。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "mt_ug_2025_not_senior",
+        "label": "2025级年级限制（大三以上年级者不得申请）",
+        "field": "senior",
+        "value": false,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "source_keys": ["K5418"],
+        "sort_order": 60,
+        "explanations": {
+          "satisfied": "未属于大三以上年级。",
+          "unsatisfied": "依据2025级办法第十三条第 1 项，大三以上年级者不得申请专业（类）准入。",
+          "missing": "请确认是否已属于大三以上年级。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "mt_ug_2025_wishes_limit",
+        "label": "2025级每次申报志愿数上限（≤ 2 个志愿）",
+        "field": "wishes",
+        "value": 2,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "source_keys": ["K5416"],
+        "sort_order": 65,
+        "explanations": {
+          "satisfied": "申报志愿数不超过 2 个，符合第十一条规定。",
+          "unsatisfied": "依据2025级办法第十一条，每次最多可同时申报两个志愿。",
+          "missing": "请填写本次拟同时申报的志愿数。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_path_check",
+        "label": "准入申请路径选择（常规／例外）",
+        "field": "path",
+        "value": ["regular", "exception", "pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"}
+        ],
+        "source_keys": ["K5416", "K5417", "K5369", "K5373"],
+        "sort_order": 70,
+        "explanations": {
+          "satisfied": "已选择准入申请路径。",
+          "missing": "请选择常规准入或特殊/例外准入路径。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_exception_path_review",
+        "label": "特殊／例外准入情形人工审核",
+        "field": "path",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "path", "op": "in", "value": ["exception", "pending"]}
+        ],
+        "source_keys": ["K5417", "K5419", "K5373"],
+        "sort_order": 72,
+        "explanations": {
+          "needs_review": "特殊/例外准入（发表二级A以上学术论文、疾病或生理缺陷指定医疗单位证明、复学跟读情形及 2026 级国家级 A 类竞赛获奖或 2025 级特殊困难）须提交相关证明材料，由学院初审/审核并经教务处复核报分管校长审批，不能绕开禁止情形。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_2025_old_target_check",
+        "label": "2025级第十一条兴趣与名额条件",
+        "field": "old_target",
+        "value": ["interested_with_quota", "pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "path", "op": "eq", "value": "regular"}
+        ],
+        "source_keys": ["K5416", "K5415"],
+        "sort_order": 75,
+        "explanations": {
+          "satisfied": "符合对有名额专业（类）有学习兴趣的条件。",
+          "unsatisfied": "常规准入须向有名额的专业（类）申请；目标专业（类）无名额或不满足时普通路径不通过（可核实是否符合第十二条特殊情形）。",
+          "missing": "请确认2025级第十一条兴趣与名额条件。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_2025_old_target_pending",
+        "label": "2025级目标专业名额情况待核实",
+        "field": "old_target",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "path", "op": "eq", "value": "regular"},
+          {"field": "old_target", "op": "eq", "value": "pending"}
+        ],
+        "source_keys": ["K5415", "K5416"],
+        "sort_order": 77,
+        "explanations": {
+          "needs_review": "请查阅准入工作开展前公布的可接纳人数及筛选办法。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_ug_target_row_check",
+        "label": "目标专业/类/项目对应实施方案条件核对",
+        "field": "target",
+        "value": ["verified_met", "system_only_or_unverified"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "path", "op": "eq", "value": "regular"}
+        ],
+        "source_keys": ["K5413", "K5415", "K5369", "K5372", "K7429", "K7368"],
+        "sort_order": 80,
+        "explanations": {
+          "satisfied": "已对照目标专业对应行确认符合准入条件。",
+          "unsatisfied": "常规准入须达到目标专业（类/项目）设定的准入条件；未达到普通条件时，请核实是否符合第十二条/第十五条特殊例外情形。",
+          "missing": "请选择目标专业/类/项目实施方案对应行条件核对结果。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_ug_target_system_only_review",
+        "label": "仅参考系统初步条件尚未核对完整实施方案",
+        "field": "target",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "route", "op": "eq", "value": "admission"},
+          {"field": "cohort", "op": "in", "value": ["cohort_2025", "cohort_2026"]},
+          {"field": "excluded", "op": "eq", "value": "none"},
+          {"field": "path", "op": "eq", "value": "regular"},
+          {"field": "target", "op": "eq", "value": "system_only_or_unverified"}
+        ],
+        "source_keys": ["K5413", "K5372", "K7429", "K7368", "N25"],
+        "sort_order": 82,
+        "explanations": {
+          "needs_review": "教务系统中设置的准入条件只是初步条件，非完整的准入条件，学院在准入操作时须对报名学生逐个审核；请对照对应届别正式实施方案表及学院细则逐项核对。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_grad_scope_check",
+        "label": "研究生学籍规定适用范围",
+        "field": "grad_scope",
+        "value": ["grad_standard", "contract_or_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "source_keys": ["K5475", "K5526", "K5527"],
+        "sort_order": 100,
+        "explanations": {
+          "satisfied": "已确认研究生适用范围。",
+          "missing": "请选择研究生适用范围。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_grad_scope_contract_review",
+        "label": "定向培养合同另定或特殊身份适用核实",
+        "field": "grad_scope",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "contract_or_pending"}
+        ],
+        "source_keys": ["K5475", "K5526", "K5527"],
+        "sort_order": 102,
+        "explanations": {
+          "needs_review": "定向培养研究生除培养合同另有规定外按《研究生学籍管理规定》执行；请核对培养协议并与所在学院及研究生院确认。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_grad_reason_check",
+        "label": "研究生转专业必要事由核对（第十八条）",
+        "field": "reason",
+        "value": ["major_adjustment", "advisor_change", "other_special", "pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "source_keys": ["K5491"],
+        "sort_order": 110,
+        "explanations": {
+          "satisfied": "属于第十八条列明的专业调整或导师变动等转专业事由。",
+          "missing": "请选择研究生转专业事由。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_grad_reason_special_review",
+        "label": "研究生其他特殊情况或待核事由认定",
+        "field": "reason",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "reason", "op": "in", "value": ["other_special", "pending"]}
+        ],
+        "source_keys": ["K5491", "K5492"],
+        "sort_order": 112,
+        "explanations": {
+          "needs_review": "其他特殊情况是否构成“必须转专业”须由双方导师、所在学院、研究生院及分管校领导审核认定。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_grad_restricted_check",
+        "label": "特殊招生规定或录取前禁止转专业约定核查",
+        "field": "restricted",
+        "value": ["no", "pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "source_keys": ["K5491"],
+        "sort_order": 120,
+        "explanations": {
+          "satisfied": "未命中特殊招生国家规定或录取前明确约定不得转专业限制。",
+          "unsatisfied": "依据第十八条，以特殊招生形式录取的研究生，国家有相关规定或者录取前与学校有明确约定的，不得转专业。",
+          "missing": "请确认是否存在不得转专业的国家规定或录取前约定。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_grad_restricted_pending",
+        "label": "研究生特殊招生转专业限制待核实",
+        "field": "restricted",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "restricted", "op": "eq", "value": "pending"}
+        ],
+        "source_keys": ["K5491"],
+        "sort_order": 122,
+        "explanations": {
+          "needs_review": "请核查录取协议及研究生招生简章中是否存在不得转专业约定。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "mt_grad_prior_applications_limit",
+        "label": "研究生转专业申请次数限制（在校期间至多 1 次）",
+        "field": "prior_applications",
+        "value": 0,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "source_keys": ["K5491"],
+        "sort_order": 130,
+        "explanations": {
+          "satisfied": "此前无转专业申请记录，符合第十八条第（一）项“至多可申请一次”原则。",
+          "unsatisfied": "依据第十八条第（一）项，研究生在校期间至多可申请一次转专业（既往已有申请记录时不得再次申请）。",
+          "missing": "请填写在校期间既往已申请转专业次数。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "mt_grad_same_type_check",
+        "label": "转出与转入专业属同一培养类型（学术型/专业学位）",
+        "field": "same_type",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "source_keys": ["K5491"],
+        "sort_order": 140,
+        "explanations": {
+          "satisfied": "属于同一培养类型。",
+          "unsatisfied": "依据第十八条第（二）项，申请转出和转入专业应属同一培养类型（学术型与专业学位之间不得跨转）。",
+          "missing": "请确认是否属于同一培养类型。"
+        }
+      },
+      {
+        "op": "eq",
+        "condition_key": "mt_grad_same_mode_check",
+        "label": "转出与转入专业属同一学习形式（全日制/非全日制）",
+        "field": "same_mode",
+        "value": true,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "source_keys": ["K5491"],
+        "sort_order": 145,
+        "explanations": {
+          "satisfied": "属于同一学习形式。",
+          "unsatisfied": "依据第十八条第（二）项，申请转出和转入专业应属同一学习形式（全日制与非全日制之间不得跨转）。",
+          "missing": "请确认是否属于同一学习形式。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "mt_grad_exam_subjects_present",
+        "label": "初试科目原则上相同或相近核对",
+        "field": "exam_subjects",
+        "value": ["same_or_similar", "not_matched", "unverified_or_na"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"}
+        ],
+        "source_keys": ["K5491"],
+        "sort_order": 150,
+        "explanations": {
+          "satisfied": "已记录初试科目对照状态。",
+          "missing": "请选择初试科目与转入专业的对照情况。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "mt_grad_exam_subjects_review",
+        "label": "研究生初试科目原则性要求人工核实",
+        "field": "exam_subjects",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_scope", "op": "eq", "value": "grad_standard"},
+          {"field": "exam_subjects", "op": "neq", "value": "same_or_similar"}
+        ],
+        "source_keys": ["K5491", "K5492"],
+        "sort_order": 152,
+        "explanations": {
+          "needs_review": "第十八条第（三）项规定“原则上应与申请转入专业初试科目相同或相近”；若不符或未核，请联系双方导师、所在学院及研究生院确认是否符合例外审定条件。"
+        }
+      }
+    ]
+  },
+  "actions": {
+    "default_process_name": "转专业申请",
+    "keywords": ["转专业", "专业准入", "转换专业", "转专业申请"],
+    "summary_templates": {
+      "satisfied": "转专业/专业准入基本条件初筛已通过；本核对不代表自动录取，最终录取受目标专业名额、筛选考核、学院审核及学校批准结果约束。",
+      "unsatisfied": "命中禁止申请情形、学期/计次限制、培养类型/学习形式不符或未达常规目标条件，请对照依据条款核实（若仅目标条件不符，可核查特殊/例外路径）。",
+      "incomplete": "请继续补全届别、转换记录或目标专业条件等缺项后再查看核对结果。",
+      "needs_review": "存在需核对年级、计次口径、目标细则、第四学期申请差异或特殊例外路径的情形，请先按核验清单确认。"
+    },
+    "advisory_notes": [
+      {
+        "note_key": "mt_screening_not_admission",
+        "title": "初筛通过不保证最终录取",
+        "content": "本科专业准入按公布的可接纳名额与筛选办法择优录取，且各专业具体绩点、必修课及单科成绩要求各异（如部分学院院外要求平均学分绩点 3.8 或 4.0、院内无条件），系统初步条件亦非完整准入条件。",
+        "source_keys": ["K5415", "K5370", "K7368", "K7429", "N25"]
+      },
+      {
+        "note_key": "mt_cohort_isolation",
+        "title": "2025级与2026级按入学届别分别适用",
+        "content": "《2026级本科生大类分流及准入准出实施办法》第二十七条明确 2025 级及之前年级学生按原办法（浙财大〔2025〕347号）执行，不同届别条件与志愿限制不互相套用。",
+        "source_keys": ["K5385", "K5416", "K5369"]
+      }
+    ],
+    "branches": [
+      {
+        "branch_key": "mt_ug_2025_satisfied",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"}
+        ],
+        "items": [
+          {
+            "item_key": "mt_ug_2025_step_apply",
+            "item_type": "step",
+            "label": "第二至四学期开学左右在规定时间内按志愿顺序（最多两个志愿）提出准入申请，经准入专业所属学院审核同意报教务处汇总、分管校长批准",
+            "required": true,
+            "source_keys": ["K5416", "K5419"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "mt_ug_2025_verify_quota",
+            "item_type": "verify",
+            "label": "核对目标专业（类）准入实施方案对应行具体条件、当期时间与可接纳名额（一般于第二周到准入专业就读）",
+            "required": true,
+            "source_keys": ["K5415", "K5419", "K7429"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "mt_ug_2026_satisfied",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2026"}
+        ],
+        "items": [
+          {
+            "item_key": "mt_ug_2026_step_apply",
+            "item_type": "step",
+            "label": "按通知时间向目标专业所属学院提出准入申请（操作流程见各学院实施方案），录取结果经教务处报分管校长批准后公布生效",
+            "required": true,
+            "source_keys": ["K5376", "K5384"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "mt_ug_2026_verify_quota",
+            "item_type": "verify",
+            "label": "核对目标专业（类/项目）当期准入实施方案对应行具体条件、名额与时间安排",
+            "required": true,
+            "source_keys": ["K5372", "K7368", "N25"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "mt_grad_satisfied",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "items": [
+          {
+            "item_key": "mt_grad_step_apply",
+            "item_type": "step",
+            "label": "由本人申请，经转出、转入专业双方导师及所在学院同意，报研究生院审核、分管校领导审批",
+            "required": true,
+            "source_keys": ["K5492"],
+            "sort_order": 10
+          }
+        ]
+      },
+      {
+        "branch_key": "mt_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "items": [
+          {
+            "item_key": "mt_verify_failed_items",
+            "item_type": "verify",
+            "label": "对照命中条款复核学期范围、既往转换/申请次数、学籍及约定限制或培养类型/学习形式",
+            "required": true,
+            "source_keys": ["K5416", "K5418", "K5369", "K5374", "K5491"],
+            "sort_order": 10
+          }
+        ]
+      },
+      {
+        "branch_key": "mt_unsatisfied_target_only_hint",
+        "when_overall": ["unsatisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "path", "op": "eq", "value": "regular"},
+          {"field": "target", "op": "eq", "value": "not_met"}
+        ],
+        "items": [
+          {
+            "item_key": "mt_verify_exception_entry",
+            "item_type": "verify",
+            "label": "若仅未达到常规目标条件，可对照第十二条（2025级）或第十五条（2026级）核查是否符合特殊/例外准入入口",
+            "required": false,
+            "source_keys": ["K5417", "K5373"],
+            "sort_order": 20
+          }
+        ]
+      },
+      {
+        "branch_key": "mt_needs_review_2025_exception",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2025"},
+          {"field": "path", "op": "eq", "value": "exception"}
+        ],
+        "items": [
+          {
+            "item_key": "mt_2025_mat_exception",
+            "item_type": "material",
+            "label": "2025级第十二条特殊申请相关证明材料（疾病或生理缺陷须附学校指定医疗单位检查证明）",
+            "required": true,
+            "source_keys": ["K5417", "K5419"],
+            "sort_order": 15
+          },
+          {
+            "item_key": "mt_2025_step_exception",
+            "item_type": "step",
+            "label": "向准入专业（类）所属学院提出第十二条特殊申请并附证明，经学院及有关部门审核签署意见后由教务处报分管校长批准",
+            "required": true,
+            "source_keys": ["K5417", "K5419"],
+            "sort_order": 25
+          }
+        ]
+      },
+      {
+        "branch_key": "mt_needs_review_2026_exception",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "cohort", "op": "eq", "value": "cohort_2026"},
+          {"field": "path", "op": "eq", "value": "exception"}
+        ],
+        "items": [
+          {
+            "item_key": "mt_2026_mat_disease",
+            "item_type": "material",
+            "label": "如因疾病或生理缺陷申请第十五条例外准入，须备妥学校指定医疗单位检查证明（其他例外情形按学院与教务处要求提交佐证）",
+            "required": false,
+            "source_keys": ["K5373"],
+            "sort_order": 15
+          },
+          {
+            "item_key": "mt_2026_step_exception",
+            "item_type": "step",
+            "label": "2026级第十五条例外申请经学院初审、教务处复核后报分管校长审批",
+            "required": true,
+            "source_keys": ["K5373"],
+            "sort_order": 25
+          }
+        ]
+      },
+      {
+        "branch_key": "mt_needs_review_ug_general",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "items": [
+          {
+            "item_key": "mt_ug_verify_details",
+            "item_type": "verify",
+            "label": "联系所在学院教学办及教务处核实入学届别、转换计次、专门招生/学籍限制或目标专业实施方案细则",
+            "required": true,
+            "source_keys": ["K5369", "K7565", "K5385", "K5427", "N25"],
+            "sort_order": 30
+          }
+        ]
+      },
+      {
+        "branch_key": "mt_needs_review_grad_general",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "items": [
+          {
+            "item_key": "mt_grad_verify_details",
+            "item_type": "verify",
+            "label": "向双方导师、所在学院及研究生院核实初试科目相同相近要求、特殊事由认定或定向培养协议条款",
+            "required": true,
+            "source_keys": ["K5491", "K5492", "K5527"],
+            "sort_order": 30
+          }
+        ]
+      }
+    ]
+  }
+}

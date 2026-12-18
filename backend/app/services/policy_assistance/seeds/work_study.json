@@ -1,0 +1,752 @@
+{
+  "rule_key": "work_study",
+  "revision": 1,
+  "title": "本科校内勤工助学申请条件核对",
+  "scenario": "work_study",
+  "process_name_hint": "勤工助学申请",
+  "subject_scope": {
+    "student_types": ["本科生"],
+    "note": "在校全日制普通本科生，学校组织的校内岗位"
+  },
+  "input_schema": {
+    "fields": [
+      {
+        "key": "student_type",
+        "label": "学生类别",
+        "type": "select",
+        "required": true,
+        "default_from_user": "student_type",
+        "options": [
+          {"value": "undergraduate", "label": "全日制普通本科生"},
+          {"value": "graduate", "label": "研究生（硕士/博士）"},
+          {"value": "other", "label": "其他类别学生"}
+        ],
+        "help_text": "《浙江财经大学本科学生勤工助学管理办法》适用于在校全日制普通本科生。"
+      },
+      {
+        "key": "profile",
+        "label": "学籍与培养身份确认",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "options": [
+          {"value": "full_time_ug", "label": "在校全日制普通本科生（含按内地学生参照执行的港澳台本科生）"},
+          {"value": "other_pending", "label": "其他身份或待核实"}
+        ]
+      },
+      {
+        "key": "post_type",
+        "label": "拟申请岗位类别",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"}
+        ],
+        "options": [
+          {"value": "campus_organized", "label": "学校组织的校内勤工助学岗位"},
+          {"value": "off_campus_organized", "label": "学校组织的校外勤工助学岗位"},
+          {"value": "self_part_time", "label": "学生自行在校外兼职"},
+          {"value": "other", "label": "其他岗位或待核实"}
+        ],
+        "help_text": "学生自行在校外兼职行为不在《浙江财经大学本科学生勤工助学管理办法》之列。"
+      },
+      {
+        "key": "aid",
+        "label": "受资助身份状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"}
+        ],
+        "options": [
+          {"value": "aided", "label": "学校认定为资助对象（受资助学生）"},
+          {"value": "non_aided", "label": "非受资助学生"},
+          {"value": "unclear", "label": "暂不确定或待核实"}
+        ],
+        "help_text": "第十条：原则上为我校受资助的在校全日制普通本科生，优先安排重点资助对象。"
+      },
+      {
+        "key": "exception",
+        "label": "非受资助学生特殊选聘审批状态",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "aid", "op": "eq", "value": "non_aided"}
+        ],
+        "options": [
+          {"value": "approved", "label": "已确认经学生资助管理中心审批同意特殊选聘"},
+          {"value": "unapproved_or_unclear", "label": "尚未获批或不清楚是否批准"}
+        ],
+        "help_text": "因特殊原因选聘非受资助学生上岗，须经学生资助管理中心审批同意。"
+      },
+      {
+        "key": "aid_bar",
+        "label": "是否存在不予资助情形（资助办法第五条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "aid", "op": "eq", "value": "aided"}
+        ],
+        "options": [
+          {"value": "none", "label": "无学习不努力、生活挥霍浪费或学校行政及党团处分情形"},
+          {"value": "confirmed_bar", "label": "已确认存在学习不努力、生活挥霍浪费或受学校行政/党团组织处分情形"},
+          {"value": "unclear", "label": "存在疑义或待核实"}
+        ]
+      },
+      {
+        "key": "count_verified",
+        "label": "是否已核实确认在校不及格课程门数统计口径",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"}
+        ],
+        "help_text": "需明确单学期最大不及格门数与在校期间累计不及格门数（含 0 门）。"
+      },
+      {
+        "key": "semester_max",
+        "label": "在校期间单学期最高不及格课程门数",
+        "type": "integer",
+        "required": true,
+        "min_value": 0,
+        "step": 1,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "count_verified", "op": "eq", "value": true}
+        ],
+        "help_text": "第十一条：在校期间一学期不及格课程在 3 门以上（含 3 门）的无权申请（即须 ≤ 2 门）。"
+      },
+      {
+        "key": "total_failed",
+        "label": "在校期间累计不及格课程总门数",
+        "type": "integer",
+        "required": true,
+        "min_value": 0,
+        "step": 1,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "count_verified", "op": "eq", "value": true}
+        ],
+        "help_text": "第十一条：在校期间累计不及格课程达到 5 门以上（含 5 门）的无权申请（即须 ≤ 4 门，且不能小于单学期最高门数）。"
+      },
+      {
+        "key": "posts",
+        "label": "含本次拟应聘的校内勤工助学岗位总数",
+        "type": "integer",
+        "required": true,
+        "min_value": 1,
+        "step": 1,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"}
+        ],
+        "help_text": "第十二条：一名学生只能应聘一个校内勤工助学岗位。"
+      },
+      {
+        "key": "basic_conduct_met",
+        "label": "第十一条定性基本条件综合自核",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"}
+        ],
+        "options": [
+          {"value": "yes", "label": "均符合（家庭经济确实困难、守法守规无违纪、品行良好、学习努力积极上进、有课余时间能按时参加）"},
+          {"value": "no", "label": "存在明确不符合上述任一基本条件的情形"},
+          {"value": "unclear", "label": "部分情形尚待学院或资助中心核实"}
+        ],
+        "help_text": "第十一条定性条件最终以学院审核与用工部门考察为准。"
+      }
+    ]
+  },
+  "sources": [
+    {
+      "source_key": "K5208",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生勤工助学管理办法",
+      "doc_number": null,
+      "clause_number": "第一条",
+      "source_label": "正式政策 · 《浙江财经大学本科学生勤工助学管理办法》 第一条",
+      "excerpt": "本办法所称的勤工助学活动是指学生在学校组织下利用课余时间，在校内（外）通过参加劳动、科技文化服务等获得合法报酬，用于改善学习和生活条件的社会实践活动。学生自行在校外兼职行为，不在本办法之列。",
+      "bind_hint": {
+        "title": "浙江财经大学本科学生勤工助学管理办法",
+        "clause_number": "第一条"
+      }
+    },
+    {
+      "source_key": "K5211",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生勤工助学管理办法",
+      "doc_number": null,
+      "clause_number": "第四条",
+      "source_label": "正式政策 · 《浙江财经大学本科学生勤工助学管理办法》 第四条",
+      "excerpt": "第四条 学校学生资助管理中心（隶属学生处）是组织和实施勤工助学相关工作的常设机构，负责统一组织、管理、协调、指导全校勤工助学工作的开展。",
+      "bind_hint": {
+        "title": "浙江财经大学本科学生勤工助学管理办法",
+        "clause_number": "第四条"
+      }
+    },
+    {
+      "source_key": "K5217",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生勤工助学管理办法",
+      "doc_number": null,
+      "clause_number": "第十条",
+      "source_label": "正式政策 · 《浙江财经大学本科学生勤工助学管理办法》 第十条",
+      "excerpt": "第十条 本办法所指的勤工助学申请对象，原则上为我校受资助的在校全日制普通本科生。本着公正、公开、公平和受资助学生优先的原则，各部门均应首选符合要求的重点资助对象上岗，保证申请的重点资助对象都有勤工助学岗位。如因特殊原因选聘非受资助学生上岗，须经学生资助管理中心审批同意，未经审批的勤工助学岗位劳动报酬由聘用部门自理。",
+      "bind_hint": {
+        "title": "浙江财经大学本科学生勤工助学管理办法",
+        "clause_number": "第十条"
+      }
+    },
+    {
+      "source_key": "K5218",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生勤工助学管理办法",
+      "doc_number": null,
+      "clause_number": "第十一条",
+      "source_label": "正式政策 · 《浙江财经大学本科学生勤工助学管理办法》 第十一条",
+      "excerpt": "第十一条 申请勤工助学学生的基本条件：家庭经济确实困难；遵守国家法律法规和学校各项规章制度，无违法违纪行为，道德品行良好；学习努力，积极上进（在校期间一学期不及格课程在3门以上（含3门）或在校期间累计不及格课程达到5门以上（含5门）的学生无权申请）；有一定的课余时间，能保证按时参加勤工助学工作。",
+      "bind_hint": {
+        "title": "浙江财经大学本科学生勤工助学管理办法",
+        "clause_number": "第十一条"
+      }
+    },
+    {
+      "source_key": "K5219",
+      "kind": "policy",
+      "title": "浙江财经大学本科学生勤工助学管理办法",
+      "doc_number": null,
+      "clause_number": "第十二条",
+      "source_label": "正式政策 · 《浙江财经大学本科学生勤工助学管理办法》 第十二条",
+      "excerpt": "第十二条 学生本人提出书面申请，填写《浙江财经大学本科生勤工助学岗位应聘登记表》，经学院审核后，凭申请登记表参与当学年勤工助学招聘。聘任形式均采用公开招聘制，实行“部门与学生之间”双向选择的方式选聘学生。学生资助管理中心每学年公布全校勤工助学岗位并协调组织开展全校勤工助学招聘工作。一名学生只能应聘一个校内勤工助学岗位，如有学生同时在多个部门勤工助学，只核发一个岗位勤工助学劳动报酬。",
+      "bind_hint": {
+        "title": "浙江财经大学本科学生勤工助学管理办法",
+        "clause_number": "第十二条"
+      }
+    },
+    {
+      "source_key": "K5636",
+      "kind": "policy",
+      "title": "浙江财经大学学生资助管理办法",
+      "doc_number": "浙财大〔2021〕182号",
+      "clause_number": "第一条",
+      "source_label": "正式政策 · 浙财大〔2021〕182号 第一条",
+      "excerpt": "第一条 学校的各项资助政策，原则上仅适用于学校发文认定为资助对象的全日制在校本科学生和少数民族预科学生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕182号",
+        "title": "浙江财经大学学生资助管理办法",
+        "clause_number": "第一条"
+      }
+    },
+    {
+      "source_key": "K5639",
+      "kind": "policy",
+      "title": "浙江财经大学学生资助管理办法",
+      "doc_number": "浙财大〔2021〕182号",
+      "clause_number": "第四条",
+      "source_label": "正式政策 · 浙财大〔2021〕182号 第四条",
+      "excerpt": "第四条 在校期间遵纪守法，品行端正，学习勤奋，生活简朴；",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕182号",
+        "title": "浙江财经大学学生资助管理办法",
+        "clause_number": "第四条"
+      }
+    },
+    {
+      "source_key": "K5640",
+      "kind": "policy",
+      "title": "浙江财经大学学生资助管理办法",
+      "doc_number": "浙财大〔2021〕182号",
+      "clause_number": "第五条",
+      "source_label": "正式政策 · 浙财大〔2021〕182号 第五条",
+      "excerpt": "第五条 对学习不努力，生活上挥霍浪费或受到学校行政、党团组织处分的资助对象不予资助。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕182号",
+        "title": "浙江财经大学学生资助管理办法",
+        "clause_number": "第五条"
+      }
+    },
+    {
+      "source_key": "K5643",
+      "kind": "policy",
+      "title": "浙江财经大学学生资助管理办法",
+      "doc_number": "浙财大〔2021〕182号",
+      "clause_number": "第八条",
+      "source_label": "正式政策 · 浙财大〔2021〕182号 第八条",
+      "excerpt": "第八条 勤工助学报酬：学校优先为认定的资助对象提供带有帮困性质的勤工助学岗位，鼓励受资助学生通过勤工助学来解决生活困难问题。具体按照《浙江财经大学本科学生勤工助学管理办法》执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕182号",
+        "title": "浙江财经大学学生资助管理办法",
+        "clause_number": "第八条"
+      }
+    },
+    {
+      "source_key": "K5656",
+      "kind": "policy",
+      "title": "浙江财经大学学生资助管理办法",
+      "doc_number": "浙财大〔2021〕182号",
+      "clause_number": "第二十一条",
+      "source_label": "正式政策 · 浙财大〔2021〕182号 第二十一条",
+      "excerpt": "第二十一条 学生资助工作实行学校和学院两级管理。学生根据自身困难情况和对应补助条件及规定，向所在学院提出相应资助的书面申请，学院负责资助对象资格的审定及各类资助名单的初审。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2021〕182号",
+        "title": "浙江财经大学学生资助管理办法",
+        "clause_number": "第二十一条"
+      }
+    },
+    {
+      "source_key": "K7807",
+      "kind": "policy",
+      "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
+      "doc_number": "浙财大〔2017〕86号",
+      "clause_number": "第二十一条",
+      "source_label": "正式政策 · 浙财大〔2017〕86号 第二十一条",
+      "excerpt": "第二十一条 港澳台学生在学期间参加勤工助学、志愿服务、创新创业活动，参照内地（祖国大陆）学生的相关政策执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2017〕86号",
+        "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
+        "clause_number": "第二十一条"
+      }
+    }
+  ],
+  "expression": {
+    "op": "all",
+    "children": [
+      {
+        "op": "in",
+        "condition_key": "ws_student_type_check",
+        "label": "学生类别（本科生范围入口）",
+        "field": "student_type",
+        "value": ["undergraduate", "graduate", "other"],
+        "source_keys": ["K5217"],
+        "sort_order": 5,
+        "explanations": {
+          "satisfied": "已确认学生类别。",
+          "missing": "请选择您的学生类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ws_non_ug_review",
+        "label": "非本科生勤工助学范围核实",
+        "field": "student_type",
+        "when": [
+          {"field": "student_type", "op": "neq", "value": "undergraduate"}
+        ],
+        "source_keys": ["K5217"],
+        "sort_order": 10,
+        "explanations": {
+          "needs_review": "《浙江财经大学本科学生勤工助学管理办法》仅覆盖在校全日制普通本科生；研究生或港澳台学生请按所属培养层次与管理中心规定核实。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ws_profile_check",
+        "label": "全日制普通本科身份确认",
+        "field": "profile",
+        "value": ["full_time_ug", "other_pending"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "source_keys": ["K5217", "K7807"],
+        "sort_order": 15,
+        "explanations": {
+          "satisfied": "已确认本科身份状态。",
+          "missing": "请确认是否属于在校全日制普通本科生。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ws_profile_pending_review",
+        "label": "其他或待核实本科身份确认",
+        "field": "profile",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "other_pending"}
+        ],
+        "source_keys": ["K5217", "K5636", "K7807"],
+        "sort_order": 18,
+        "explanations": {
+          "needs_review": "请向所在学院及学生资助管理中心核实是否纳入本办法适用对象（港澳台学生参照内地学生政策执行）。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ws_post_type_check",
+        "label": "拟申请岗位类别确认",
+        "field": "post_type",
+        "value": ["campus_organized", "off_campus_organized", "self_part_time", "other"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"}
+        ],
+        "source_keys": ["K5208", "K5219"],
+        "sort_order": 20,
+        "explanations": {
+          "satisfied": "已选择拟申请岗位类别。",
+          "missing": "请选择拟申请的岗位类别。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ws_non_campus_post_review",
+        "label": "非学校组织校内岗位范围核实",
+        "field": "post_type",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "neq", "value": "campus_organized"}
+        ],
+        "source_keys": ["K5208", "K5211"],
+        "sort_order": 22,
+        "explanations": {
+          "needs_review": "依据第一条，学生自行在校外兼职行为不在本办法之列；学校组织的校外岗位或其他安排请咨询学生资助管理中心确认具体选聘要求。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ws_aid_check",
+        "label": "受资助身份状态",
+        "field": "aid",
+        "value": ["aided", "non_aided", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"}
+        ],
+        "source_keys": ["K5217", "K5643"],
+        "sort_order": 30,
+        "explanations": {
+          "satisfied": "已确认受资助身份状态。",
+          "missing": "请选择受资助身份状态。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ws_aid_unclear_review",
+        "label": "受资助身份待学院及资助中心核实",
+        "field": "aid",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "aid", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5217", "K5636", "K5656"],
+        "sort_order": 32,
+        "explanations": {
+          "needs_review": "申请对象原则上为受资助的在校全日制普通本科生（重点资助对象优先）；请先向所在学院确认资助认定资格。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ws_exception_check",
+        "label": "非受资助学生特殊选聘审批状态",
+        "field": "exception",
+        "value": ["approved", "unapproved_or_unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "aid", "op": "eq", "value": "non_aided"}
+        ],
+        "source_keys": ["K5217"],
+        "sort_order": 35,
+        "explanations": {
+          "satisfied": "已填写非受资助学生特殊选聘审批状态。",
+          "missing": "请确认是否已获学生资助管理中心审批同意特殊选聘。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ws_exception_approval_review",
+        "label": "非受资助学生须经学生资助管理中心审批",
+        "field": "exception",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "aid", "op": "eq", "value": "non_aided"},
+          {"field": "exception", "op": "eq", "value": "unapproved_or_unclear"}
+        ],
+        "source_keys": ["K5217", "K5211"],
+        "sort_order": 38,
+        "explanations": {
+          "needs_review": "依据第十条，非受资助学生因特殊原因选聘上岗须经学生资助管理中心审批同意（未经审批的劳动报酬由聘用部门自理）；不直接否定，请先核实审批手续。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ws_aid_bar_check",
+        "label": "资助办法第五条情形核实",
+        "field": "aid_bar",
+        "value": ["none", "confirmed_bar", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "aid", "op": "eq", "value": "aided"}
+        ],
+        "source_keys": ["K5639", "K5640"],
+        "sort_order": 40,
+        "explanations": {
+          "satisfied": "已核对是否存在第五条不予资助情形。",
+          "missing": "请确认是否存在《学生资助管理办法》第五条所列情形。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ws_aid_bar_review",
+        "label": "资助资格限制情形复核",
+        "field": "aid_bar",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "aid", "op": "eq", "value": "aided"},
+          {"field": "aid_bar", "op": "in", "value": ["confirmed_bar", "unclear"]}
+        ],
+        "source_keys": ["K5639", "K5640", "K5217"],
+        "sort_order": 42,
+        "explanations": {
+          "needs_review": "《学生资助管理办法》第五条规定对学习不努力、生活挥霍浪费或受到学校行政、党团组织处分的资助对象不予资助；请联系学院与学生资助管理中心核实资助身份及岗位选聘口径。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ws_count_verified_check",
+        "label": "不及格课程统计口径核实状态",
+        "field": "count_verified",
+        "value": [true, false],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"}
+        ],
+        "source_keys": ["K5218"],
+        "sort_order": 50,
+        "explanations": {
+          "satisfied": "已确认是否掌握不及格课程统计口径。",
+          "missing": "请确认是否已核实不及格课程门数统计口径。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ws_count_unverified_review",
+        "label": "不及格课程统计口径待核实",
+        "field": "count_verified",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "count_verified", "op": "eq", "value": false}
+        ],
+        "source_keys": ["K5218"],
+        "sort_order": 52,
+        "explanations": {
+          "needs_review": "尚未确认单学期及累计不及格课程门数统计口径（如补考后记录认定方式），请先在教务系统核对并向学院教学办确认后再行核验。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "ws_semester_max_limit",
+        "label": "单学期不及格课程门数上限（≤ 2 门）",
+        "field": "semester_max",
+        "value": 2,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "count_verified", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K5218"],
+        "sort_order": 60,
+        "explanations": {
+          "satisfied": "单学期最高不及格课程不超过 2 门，符合第十一条要求。",
+          "unsatisfied": "依据第十一条，在校期间一学期不及格课程在 3 门以上（含 3 门）的学生无权申请勤工助学。",
+          "missing": "请填写在校期间单学期最高不及格课程门数（0 门请填 0）。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "ws_total_failed_limit",
+        "label": "在校累计不及格课程门数上限（≤ 4 门）",
+        "field": "total_failed",
+        "value": 4,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "count_verified", "op": "eq", "value": true}
+        ],
+        "source_keys": ["K5218"],
+        "sort_order": 70,
+        "explanations": {
+          "satisfied": "在校期间累计不及格课程不超过 4 门，符合第十一条要求。",
+          "unsatisfied": "依据第十一条，在校期间累计不及格课程达到 5 门以上（含 5 门）的学生无权申请勤工助学。",
+          "missing": "请填写在校期间累计不及格课程总门数（0 门请填 0）。"
+        }
+      },
+      {
+        "op": "lte",
+        "condition_key": "ws_single_post_limit",
+        "label": "校内应聘岗位数限制（限 1 个岗位）",
+        "field": "posts",
+        "value": 1,
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"}
+        ],
+        "source_keys": ["K5219"],
+        "sort_order": 80,
+        "explanations": {
+          "satisfied": "拟应聘校内岗位数为 1 个，符合第十二条规定。",
+          "unsatisfied": "依据第十二条，一名学生只能应聘一个校内勤工助学岗位（同时在多个部门勤工助学只核发一个岗位劳动报酬），请先调整为 1 个岗位。",
+          "missing": "请填写含本次拟应聘在内的校内岗位总数。"
+        }
+      },
+      {
+        "op": "in",
+        "condition_key": "ws_basic_conduct_check",
+        "label": "第十一条定性基本条件综合核对",
+        "field": "basic_conduct_met",
+        "value": ["yes", "unclear"],
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"}
+        ],
+        "source_keys": ["K5218"],
+        "sort_order": 90,
+        "explanations": {
+          "satisfied": "已自核符合第十一条基本条件（家庭经济确实困难、守法守规无违纪、品行良好、学习努力、有课余时间）。",
+          "unsatisfied": "依据第十一条，存在明确不符合基本条件的情形时不符合申请条件。",
+          "missing": "请确认是否符合第十一条列明的定性基本条件。"
+        }
+      },
+      {
+        "op": "manual_review",
+        "condition_key": "ws_basic_conduct_unclear_review",
+        "label": "定性基本条件待学院核实",
+        "field": "basic_conduct_met",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "profile", "op": "eq", "value": "full_time_ug"},
+          {"field": "post_type", "op": "eq", "value": "campus_organized"},
+          {"field": "basic_conduct_met", "op": "eq", "value": "unclear"}
+        ],
+        "source_keys": ["K5218", "K5656"],
+        "sort_order": 95,
+        "explanations": {
+          "needs_review": "第十一条家庭经济困难、品行与课余时间等定性条件存在待确认项，请联系所在学院资助经办老师核实。"
+        }
+      }
+    ]
+  },
+  "actions": {
+    "default_process_name": "勤工助学申请",
+    "keywords": ["勤工助学", "岗位应聘", "勤工助学申请"],
+    "summary_templates": {
+      "satisfied": "所填公开可核对条件符合本科校内勤工助学申请要求，请备齐书面申请与岗位应聘登记表向所在学院申请并参加双向选择招聘（最终录用以学院审核及部门招聘结果为准）。",
+      "unsatisfied": "存在未满足的勤工助学硬性门槛或一岗限制，请对照依据条款核对（暂不生成应聘递交步骤）。",
+      "incomplete": "请继续补全必填门数、资格状态或基本条件后再查看完整核对结果。",
+      "needs_review": "存在需经学院或学生资助管理中心核实或审批的情形，请先按核验清单确认。"
+    },
+    "advisory_notes": [
+      {
+        "note_key": "ws_priority_and_no_guarantee",
+        "title": "受资助优先与不承诺录用提示",
+        "content": "第十条规定各部门应首选符合要求的重点资助对象上岗，保证申请的重点资助对象都有勤工助学岗位；招聘实行“部门与学生之间”双向选择，条件核对通过不代表必然录用。",
+        "source_keys": ["K5217", "K5219", "K5643"]
+      },
+      {
+        "note_key": "ws_qualitative_and_single_pay",
+        "title": "定性条件与一岗报酬口径",
+        "content": "家庭经济困难、遵纪守法、品行良好、学习努力及课余时间等定性条件须由学院与用工部门核定；同时在多个部门勤工助学者只核发一个岗位劳动报酬。",
+        "source_keys": ["K5218", "K5219"]
+      }
+    ],
+    "branches": [
+      {
+        "branch_key": "ws_satisfied_actions",
+        "when_overall": ["satisfied"],
+        "items": [
+          {
+            "item_key": "ws_mat_application_form",
+            "item_type": "material",
+            "label": "准备本人书面申请，并填写《浙江财经大学本科生勤工助学岗位应聘登记表》",
+            "required": true,
+            "source_keys": ["K5219"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "ws_step_college_and_recruit",
+            "item_type": "step",
+            "label": "向所在学院提出书面申请并经学院审核后，凭应聘登记表参加当学年学生资助管理中心组织的公开招聘，与用工部门双向选择",
+            "required": true,
+            "source_keys": ["K5656", "K5219", "K5211"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "ws_verify_qualitative_and_post",
+            "item_type": "verify",
+            "label": "核对定性基本条件、重点资助对象优先顺序及仅应聘一个校内岗位要求",
+            "required": true,
+            "source_keys": ["K5217", "K5218", "K5219"],
+            "sort_order": 30
+          }
+        ]
+      },
+      {
+        "branch_key": "ws_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "items": [
+          {
+            "item_key": "ws_verify_failed_threshold",
+            "item_type": "verify",
+            "label": "对照第十一条/第十二条核实命中的单学期或累计不及格门数、基本条件或将拟应聘岗位数调整为 1 个",
+            "required": true,
+            "source_keys": ["K5218", "K5219"],
+            "sort_order": 10
+          }
+        ]
+      },
+      {
+        "branch_key": "ws_needs_review_actions",
+        "when_overall": ["needs_review"],
+        "items": [
+          {
+            "item_key": "ws_verify_center_and_scope",
+            "item_type": "verify",
+            "label": "联系所在学院及学生资助管理中心核实特殊选聘审批、资助资格限制、不及格统计口径或适用岗位范围",
+            "required": true,
+            "source_keys": ["K5211", "K5217", "K5640", "K5218"],
+            "sort_order": 10
+          }
+        ]
+      }
+    ]
+  }
+}

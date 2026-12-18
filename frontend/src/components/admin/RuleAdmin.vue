@@ -60,11 +60,12 @@ const validating = ref(false)
 const validateError = ref('')
 const validateResult = ref<AdminRuleValidateResponse | null>(null)
 
-const scenarioOptions: Array<{ value: AdminRuleScenario; label: string }> = [
-  { value: 'defer_exam', label: SCENARIO_LABELS.defer_exam },
-  { value: 'makeup_exam', label: SCENARIO_LABELS.makeup_exam },
-  { value: 'scholarship', label: SCENARIO_LABELS.scholarship },
-]
+const scenarioOptions: Array<{ value: AdminRuleScenario; label: string }> = (
+  Object.keys(SCENARIO_LABELS) as AdminRuleScenario[]
+).map((value) => ({
+  value,
+  label: SCENARIO_LABELS[value],
+}))
 
 const statusOptions: Array<{ value: AdminRuleStatus; label: string }> = [
   { value: 'active', label: ADMIN_RULE_STATUS_LABELS.active },

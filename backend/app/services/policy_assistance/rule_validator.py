@@ -298,6 +298,8 @@ def validate_user_input(
     input_schema: RuleInputSchema,
     expression: ConditionNode,
     raw_input: dict[str, Any],
+    *,
+    rule_key: str | None = None,
 ) -> dict[str, Any]:
     """严格校验学生填写条件，区分 False / 0 / None，拦截非法与矛盾数据。"""
 
@@ -370,7 +372,37 @@ def validate_user_input(
     for params in _find_credit_param_sets(expression):
         validate_credit_params(params, normalized, field_map)
 
+    if rule_key == "work_study" or (
+        rule_key is None and "semester_max" in field_map and "total_failed" in field_map
+    ):
+        _validate_work_study_consistency(normalized)
+
     return normalized
+
+
+def _validate_work_study_consistency(normalized: dict[str, Any]) -> None:
+    """校验勤工助学单学期最高不及格门数不得大于在校累计不及格门数。"""
+
+    semester_max = normalized.get("semester_max")
+    total_failed = normalized.get("total_failed")
+    if (
+        isinstance(semester_max, int)
+        and not isinstance(semester_max, bool)
+        and isinstance(total_failed, int)
+        and not isinstance(total_failed, bool)
+        and semester_max > total_failed
+    ):
+        raise AppError(
+            422,
+            "INVALID_INPUT",
+            "单学期最高不及格门数不能大于在校累计不及格门数",
+            detail=[
+                {
+                    "field": "semester_max",
+                    "message": "单学期最高不及格门数不能大于在校累计不及格门数",
+                }
+            ],
+        )
 
 
 def _check_numeric_bounds(field: InputFieldSpec, value: Decimal) -> None:

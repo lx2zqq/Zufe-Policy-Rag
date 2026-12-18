@@ -34,7 +34,9 @@ class PolicyRule(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("rule_key", "revision", name="uq_policy_rules_key_revision"),
         CheckConstraint(
-            "scenario IN ('defer_exam', 'makeup_exam', 'scholarship')",
+            "scenario IN ('defer_exam', 'makeup_exam', 'scholarship', "
+            "'work_study', 'discipline_appeal', 'study_suspension', "
+            "'resume_study', 'major_transfer')",
             name="scenario",
         ),
         CheckConstraint(

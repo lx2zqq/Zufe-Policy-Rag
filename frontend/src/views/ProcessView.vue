@@ -71,10 +71,10 @@ const factItems = computed(() => {
     return []
   }
   return [
-    { label: '申请材料', value: item.steps.materials, icon: 'materials' },
-    { label: '办理地点', value: item.steps.location, icon: 'location' },
-    { label: '办理时限', value: item.steps.deadline, icon: 'deadline' },
-    { label: '依据条款', value: item.steps.basis_clauses, icon: 'basis' },
+    { label: '申请材料', value: item.steps.materials.trim(), icon: 'materials' },
+    { label: '办理地点', value: item.steps.location.trim(), icon: 'location' },
+    { label: '办理时限', value: item.steps.deadline.trim(), icon: 'deadline' },
+    { label: '依据条款', value: item.steps.basis_clauses.trim(), icon: 'basis' },
   ]
 })
 
@@ -98,7 +98,21 @@ const stepsMissing = computed(() => {
   if (!item) {
     return true
   }
-  return item.steps.steps.every((step) => isMissingField(step))
+  return (
+    item.steps.steps.length === 0 ||
+    item.steps.steps.some((step) => isMissingField(step))
+  )
+})
+
+const stepsAllMissing = computed(() => {
+  const item = activeProcess.value
+  if (!item) {
+    return true
+  }
+  return (
+    item.steps.steps.length === 0 ||
+    item.steps.steps.every((step) => isMissingField(step))
+  )
 })
 
 onMounted(() => {
@@ -362,7 +376,7 @@ const missingNoticeSourceIds = computed(() => {
           <section class="step-section">
             <h3>办理步骤</h3>
 
-            <p v-if="stepsMissing" class="missing-line">未在公开材料中找到</p>
+            <p v-if="stepsAllMissing" class="missing-line">未在公开材料中找到</p>
 
             <ol v-else class="step-list">
               <li

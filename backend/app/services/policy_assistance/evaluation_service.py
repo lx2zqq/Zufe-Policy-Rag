@@ -130,11 +130,22 @@ async def get_scenario_schema(
         dict(rule.actions_json or {}),
     )
     defaults: dict[str, Any] = {}
+    student_type_map = {
+        "本科生": "undergraduate",
+        "研究生": "graduate",
+        "硕士研究生": "graduate",
+        "博士研究生": "graduate",
+        "其他": "other",
+    }
     for field in input_schema.fields:
         if field.default_from_user == "student_type" and user.student_type:
             option_values = {opt.value for opt in field.options}
             if not option_values or user.student_type in option_values:
                 defaults[field.key] = user.student_type
+            else:
+                mapped = student_type_map.get(user.student_type)
+                if mapped and mapped in option_values:
+                    defaults[field.key] = mapped
         elif field.default_from_user == "grade" and user.grade:
             defaults[field.key] = user.grade
 
@@ -164,7 +175,12 @@ def _run_rule_engine(
         list(rule.sources_json or []),
         dict(rule.actions_json or {}),
     )
-    normalized_input = validate_user_input(input_schema, expression, raw_input)
+    normalized_input = validate_user_input(
+        input_schema,
+        expression,
+        raw_input,
+        rule_key=rule.rule_key,
+    )
     output = evaluate_rule(
         input_schema=input_schema,
         expression=expression,

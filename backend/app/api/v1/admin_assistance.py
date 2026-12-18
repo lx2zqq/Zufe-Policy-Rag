@@ -27,6 +27,7 @@ from app.services.policy_assistance.admin_service import (
     update_admin_rule,
     validate_admin_rule,
 )
+from app.services.policy_assistance.schemas import RuleScenarioLiteral
 
 router = APIRouter(prefix="/admin/assistance", tags=["管理端-核对规则"])
 
@@ -37,7 +38,7 @@ router = APIRouter(prefix="/admin/assistance", tags=["管理端-核对规则"])
     summary="查询全部核对规则与版本状态",
 )
 async def get_admin_rules(
-    scenario: Literal["defer_exam", "makeup_exam", "scholarship"] | None = Query(
+    scenario: RuleScenarioLiteral | None = Query(
         default=None
     ),
     status: Literal["draft", "active", "archived", "needs_review"] | None = Query(

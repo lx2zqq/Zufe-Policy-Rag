@@ -1,6 +1,14 @@
 import http from './http'
 
-export type RuleScenario = 'defer_exam' | 'makeup_exam' | 'scholarship'
+export type RuleScenario =
+  | 'defer_exam'
+  | 'makeup_exam'
+  | 'scholarship'
+  | 'work_study'
+  | 'discipline_appeal'
+  | 'study_suspension'
+  | 'resume_study'
+  | 'major_transfer'
 export type AdminRuleScenario = RuleScenario
 export type AdminRuleStatus = 'draft' | 'active' | 'archived' | 'needs_review'
 export type OverallStatus = 'satisfied' | 'unsatisfied' | 'incomplete' | 'needs_review'
@@ -251,6 +259,11 @@ export const SCENARIO_LABELS: Record<RuleScenario, string> = {
   defer_exam: '缓考申请',
   makeup_exam: '补考资格',
   scholarship: '优秀学生奖学金',
+  work_study: '勤工助学',
+  discipline_appeal: '违纪申诉',
+  study_suspension: '休学办理',
+  resume_study: '复学办理',
+  major_transfer: '转专业与准入',
 }
 
 export const ADMIN_RULE_STATUS_LABELS: Record<AdminRuleStatus, string> = {

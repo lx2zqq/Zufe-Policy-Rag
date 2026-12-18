@@ -243,13 +243,29 @@ async function runPreviewNow(): Promise<void> {
   }
 }
 
+function clearHiddenFieldValues(): void {
+  const fields = schemaData.value?.input_schema.fields ?? []
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const field of fields) {
+      if (!isFieldVisible(field.visible_when, formValues) && formValues[field.key] !== null) {
+        formValues[field.key] = null
+        changed = true
+      }
+    }
+  }
+}
+
 function setBooleanField(key: string, value: boolean | null): void {
   formValues[key] = value
+  clearHiddenFieldValues()
   schedulePreview()
 }
 
 function handleSelectChange(key: string, value: unknown): void {
   formValues[key] = value === undefined || value === '' ? null : value
+  clearHiddenFieldValues()
   schedulePreview()
 }
 
@@ -257,6 +273,7 @@ function handleNumberInput(field: InputFieldSpec, raw: string): void {
   const trimmed = raw.trim()
   if (!trimmed) {
     formValues[field.key] = null
+    clearHiddenFieldValues()
     schedulePreview()
     return
   }
@@ -266,11 +283,13 @@ function handleNumberInput(field: InputFieldSpec, raw: string): void {
   } else {
     formValues[field.key] = trimmed
   }
+  clearHiddenFieldValues()
   schedulePreview()
 }
 
 function handleTextInput(key: string, raw: string): void {
   formValues[key] = raw.trim() ? raw : null
+  clearHiddenFieldValues()
   schedulePreview()
 }
 

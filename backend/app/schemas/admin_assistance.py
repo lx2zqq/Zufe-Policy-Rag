@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.assistance import AssistancePreviewResponse
+from app.services.policy_assistance.schemas import RuleScenarioLiteral
 
 
 class AdminRuleItem(BaseModel):
@@ -15,7 +16,7 @@ class AdminRuleItem(BaseModel):
     rule_key: str
     revision: int
     title: str
-    scenario: Literal["defer_exam", "makeup_exam", "scholarship"]
+    scenario: RuleScenarioLiteral
     subject_scope: dict[str, Any] = Field(default_factory=dict)
     input_schema_json: dict[str, Any] = Field(default_factory=dict)
     expression_json: dict[str, Any] = Field(default_factory=dict)
@@ -38,7 +39,7 @@ class AdminRuleCreateRequest(BaseModel):
     base_rule_id: int | None = Field(default=None, ge=1)
     rule_key: str | None = Field(default=None, min_length=1, max_length=100)
     title: str | None = Field(default=None, min_length=1, max_length=200)
-    scenario: Literal["defer_exam", "makeup_exam", "scholarship"] | None = None
+    scenario: RuleScenarioLiteral | None = None
     subject_scope: dict[str, Any] | None = None
     input_schema_json: dict[str, Any] | None = None
     expression_json: dict[str, Any] | None = None
@@ -51,7 +52,7 @@ class AdminRuleUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
-    scenario: Literal["defer_exam", "makeup_exam", "scholarship"] | None = None
+    scenario: RuleScenarioLiteral | None = None
     subject_scope: dict[str, Any] | None = None
     input_schema_json: dict[str, Any] | None = None
     expression_json: dict[str, Any] | None = None

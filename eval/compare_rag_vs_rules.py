@@ -89,7 +89,10 @@ def evaluate_rules_offline(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 dict(raw_seed.get("actions") or {}),
             )
             normalized = validate_user_input(
-                schema, expr, dict(case.get("inputs") or {})
+                schema,
+                expr,
+                dict(case.get("inputs") or {}),
+                rule_key=rule_key,
             )
             output = evaluate_rule(
                 input_schema=schema,
