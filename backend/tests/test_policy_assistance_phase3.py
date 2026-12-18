@@ -101,6 +101,31 @@ def _collect_ops(node: dict[str, Any]) -> set[str]:
     return ops
 
 
+def _visible_field_keys(
+    fields: list[dict[str, Any]],
+    inputs: dict[str, Any],
+) -> set[str]:
+    """与前端 isFieldVisible 保持一致的字段显隐判定，用于回归断言。"""
+
+    def _matches(predicate: dict[str, Any]) -> bool:
+        actual = inputs.get(predicate["field"])
+        if actual is None:
+            return False
+        if predicate["op"] == "eq":
+            return actual == predicate["value"]
+        if predicate["op"] == "neq":
+            return actual != predicate["value"]
+        if predicate["op"] == "in":
+            return actual in predicate["value"]
+        raise AssertionError(f"未支持的显隐谓词：{predicate['op']}")
+
+    return {
+        field["key"]
+        for field in fields
+        if all(_matches(predicate) for predicate in field.get("visible_when") or [])
+    }
+
+
 async def _seed_all_eight_rules_corpus(
     factory: async_sessionmaker[AsyncSession],
 ) -> dict[str, Any]:
@@ -801,3 +826,131 @@ def test_work_study_validator_error_type() -> None:
         )
     assert exc_info.value.status_code == 422
     assert "单学期最高不及格门数不能大于在校累计不及格门数" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_study_suspension_visible_fields_and_medical_proofs(
+    phase3_db: async_sessionmaker[AsyncSession],
+    phase3_client: AsyncClient,
+) -> None:
+    tokens = await _seed_all_eight_rules_corpus(phase3_db)
+    headers = _auth(tokens["grad_token"])
+
+    schema_resp = await phase3_client.get(
+        "/api/v1/assistance/scenarios/study_suspension/schema",
+        headers=headers,
+    )
+    assert schema_resp.status_code == 200
+    fields = schema_resp.json()["input_schema"]["fields"]
+
+    # 研究生创业分支：由 venture_degree / venture_total_limit 承接，
+    # degree / total_limit 不重复显示，count_dispute=true 时也不残留。
+    grad_venture = {
+        "student_type": "graduate",
+        "grad_scope": "grad_standard",
+        "grad_reason": "venture",
+        "count_dispute": False,
+    }
+    grad_venture_visible = _visible_field_keys(fields, grad_venture)
+    assert {"venture_degree", "venture_total_limit"} <= grad_venture_visible
+    assert {"degree", "total_limit"}.isdisjoint(grad_venture_visible)
+
+    grad_dispute_visible = _visible_field_keys(
+        fields,
+        {**grad_venture, "count_dispute": True},
+    )
+    assert {
+        "degree",
+        "total_limit",
+        "venture_degree",
+        "venture_total_limit",
+    }.isdisjoint(grad_dispute_visible)
+
+    # 本科创业分支：创业休学不计入在校学习年限，不显示 ug_limit。
+    ug_venture = {
+        "student_type": "undergraduate",
+        "ug_scope": "ug_2021_plus",
+        "ug_reason": "venture",
+        "written": True,
+        "ug_period": "within_2y",
+    }
+    ug_venture_visible = _visible_field_keys(fields, ug_venture)
+    assert "venture_proof" in ug_venture_visible
+    assert "ug_limit" not in ug_venture_visible
+
+    # 本科病事假累计：非因病时不显示任何医院证明字段，也不参与校验。
+    right_headers = _auth(tokens["ug_token"])
+    ug_leave_base = {
+        "student_type": "undergraduate",
+        "ug_scope": "ug_2021_plus",
+        "ug_reason": "leave_accumulated",
+        "hour_share": "over_third",
+        "written": True,
+        "ug_period": "within_2y",
+        "ug_limit": "within_limit",
+    }
+    hospital_fields = {
+        "hospital_proof",
+        "campus_opinion",
+        "medical_hospital_proof",
+        "medical_campus_opinion",
+    }
+    non_medical_inputs = {**ug_leave_base, "ug_medical": False}
+    assert hospital_fields.isdisjoint(_visible_field_keys(fields, non_medical_inputs))
+
+    non_medical_resp = await phase3_client.post(
+        "/api/v1/assistance/preview",
+        headers=right_headers,
+        json={"rule_key": "study_suspension", "inputs": non_medical_inputs},
+    )
+    assert non_medical_resp.status_code == 200
+    non_medical_body = non_medical_resp.json()
+    assert non_medical_body["overall_status"] == "satisfied"
+    assert set(non_medical_body["missing_fields"]).isdisjoint(hospital_fields)
+    non_medical_item_keys = {
+        item["item_key"] for item in non_medical_body["recommended_items"]
+    }
+    assert "ss_ug_mat_hospital_and_campus" not in non_medical_item_keys
+
+    # 本科病事假累计且因病：显示新医院证明字段并参与校验。
+    medical_inputs = {**ug_leave_base, "ug_medical": True}
+    medical_visible = _visible_field_keys(fields, medical_inputs)
+    assert {"medical_hospital_proof", "medical_campus_opinion"} <= medical_visible
+    assert {"hospital_proof", "campus_opinion"}.isdisjoint(medical_visible)
+
+    missing_resp = await phase3_client.post(
+        "/api/v1/assistance/preview",
+        headers=right_headers,
+        json={"rule_key": "study_suspension", "inputs": medical_inputs},
+    )
+    assert missing_resp.status_code == 200
+    missing_body = missing_resp.json()
+    assert missing_body["overall_status"] == "incomplete"
+    assert set(missing_body["missing_fields"]) == {
+        "medical_hospital_proof",
+        "medical_campus_opinion",
+    }
+
+    complete_inputs = {
+        **medical_inputs,
+        "medical_hospital_proof": True,
+        "medical_campus_opinion": True,
+    }
+    complete_resp = await phase3_client.post(
+        "/api/v1/assistance/preview",
+        headers=right_headers,
+        json={"rule_key": "study_suspension", "inputs": complete_inputs},
+    )
+    assert complete_resp.status_code == 200
+    complete_body = complete_resp.json()
+    assert complete_body["overall_status"] == "satisfied"
+    assert complete_body["missing_fields"] == []
+    complete_item_keys = {
+        item["item_key"] for item in complete_body["recommended_items"]
+    }
+    assert "ss_ug_mat_hospital_and_campus" in complete_item_keys
+    statuses_by_key = {
+        item["condition_key"]: item["status"] for item in complete_body["items"]
+    }
+    assert statuses_by_key["ss_ug_hospital_proof_branch"] == "satisfied"
+    assert statuses_by_key["ss_ug_campus_opinion_branch"] == "satisfied"

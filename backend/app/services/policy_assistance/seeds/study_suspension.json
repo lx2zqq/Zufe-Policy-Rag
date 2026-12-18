@@ -168,9 +168,9 @@
         "visible_when": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
           {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
-          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "other_special"]}
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious"]}
         ],
-        "help_text": "仅因病休学（治疗休养、传染病或病事假累计/特殊原因因病）必填；非因病情形可留空。"
+        "help_text": "停课治疗休养或患传染病等因病休学时须备妥学校指定医院证明。"
       },
       {
         "key": "campus_opinion",
@@ -180,9 +180,35 @@
         "visible_when": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
           {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
-          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious", "leave_accumulated", "other_special"]}
+          {"field": "ug_reason", "op": "in", "value": ["treatment", "infectious"]}
         ],
-        "help_text": "仅因病休学必填；非因病情形可留空。"
+        "help_text": "停课治疗休养或患传染病等因病休学时须取得校医院意见。"
+      },
+      {
+        "key": "medical_hospital_proof",
+        "label": "是否已备妥学校指定医院证明（病事假/特殊原因因病）",
+        "type": "boolean",
+        "required": false,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]},
+          {"field": "ug_medical", "op": "eq", "value": true}
+        ],
+        "help_text": "因病休学（含病事假累计或特殊原因因病）须备妥学校指定医院证明。"
+      },
+      {
+        "key": "medical_campus_opinion",
+        "label": "是否已取得校医院意见（病事假/特殊原因因病）",
+        "type": "boolean",
+        "required": false,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"},
+          {"field": "ug_scope", "op": "eq", "value": "ug_2021_plus"},
+          {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]},
+          {"field": "ug_medical", "op": "eq", "value": true}
+        ],
+        "help_text": "因病休学（含病事假累计或特殊原因因病）须取得校医院意见。"
       },
       {
         "key": "venture_proof",
@@ -1164,7 +1190,7 @@
         "op": "eq",
         "condition_key": "ss_ug_hospital_proof_branch",
         "label": "因病休学学校指定医院证明（病事假/特殊原因因病）",
-        "field": "hospital_proof",
+        "field": "medical_hospital_proof",
         "value": true,
         "when": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
@@ -1184,7 +1210,7 @@
         "op": "eq",
         "condition_key": "ss_ug_campus_opinion_branch",
         "label": "因病休学校医院意见（病事假/特殊原因因病）",
-        "field": "campus_opinion",
+        "field": "medical_campus_opinion",
         "value": true,
         "when": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
@@ -1827,7 +1853,7 @@
         "when_overall": ["satisfied"],
         "when_inputs": [
           {"field": "student_type", "op": "eq", "value": "undergraduate"},
-          {"field": "ug_reason", "op": "eq", "value": "leave_accumulated"},
+          {"field": "ug_reason", "op": "in", "value": ["leave_accumulated", "other_special"]},
           {"field": "ug_medical", "op": "eq", "value": true}
         ],
         "items": [

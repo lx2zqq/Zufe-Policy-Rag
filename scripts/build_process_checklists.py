@@ -627,7 +627,9 @@ async def _apply_verified_checklists(
     dry_run: bool,
 ) -> int:
     valid_doc_ids = set(
-        await session.scalars(select(PolicyDocument.id))
+        await session.scalars(
+            select(PolicyDocument.id).where(PolicyDocument.status == "effective")
+        )
     )
     valid_notice_ids = set(
         await session.scalars(select(NoticeSnapshot.id))
