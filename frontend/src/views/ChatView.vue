@@ -68,26 +68,6 @@ const gradeOptions = computed(() => {
 
 const studentTypes = ['本科生', '研究生', '硕士研究生', '博士研究生']
 
-interface ExamplePrompt {
-  text: string
-  icon: 'version' | 'process' | 'calendar'
-}
-
-const examplePrompts: ExamplePrompt[] = [
-  {
-    text: '勤工助学管理办法 2020 版还能用吗？',
-    icon: 'version',
-  },
-  {
-    text: '本科生缓考怎么申请，需要什么材料？',
-    icon: 'process',
-  },
-  {
-    text: '2026-2027学年校历有哪些安排？',
-    icon: 'calendar',
-  },
-]
-
 const clarificationSlotLabels: Record<string, string> = {
   grade: '年级',
   student_type: '学生类别',
@@ -417,14 +397,6 @@ async function sendQuestion(): Promise<void> {
   await chat.send(question)
 }
 
-function useExample(prompt: string): void {
-  if (chat.streaming) {
-    return
-  }
-  stickToBottom.value = true
-  void chat.send(prompt)
-}
-
 function selectMessage(message: ChatMessage): void {
   if (selectedAssistantId.value !== message.localId) {
     selectedAssistantId.value = message.localId
@@ -708,77 +680,6 @@ function tokenTitle(message: ChatMessage): string {
               @stop="chat.stop"
             />
 
-            <div class="example-list" role="group" aria-label="示例提问">
-              <button
-                v-for="prompt in examplePrompts"
-                :key="prompt.text"
-                type="button"
-                class="example-card"
-                :disabled="chat.streaming"
-                @click="useExample(prompt.text)"
-              >
-                <span class="example-icon" aria-hidden="true">
-                  <svg v-if="prompt.icon === 'version'" viewBox="0 0 20 20">
-                    <path
-                      d="M10 3.5 16 7l-6 3.5L4 7l6-3.5Z"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linejoin="round"
-                      stroke-width="1.3"
-                    />
-                    <path
-                      d="m4 10 6 3.5 6-3.5M4 13l6 3.5 6-3.5"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linejoin="round"
-                      stroke-width="1.3"
-                    />
-                  </svg>
-                  <svg v-else-if="prompt.icon === 'process'" viewBox="0 0 20 20">
-                    <circle cx="5" cy="5" r="1.7" fill="none" stroke="currentColor" stroke-width="1.3" />
-                    <circle cx="15" cy="15" r="1.7" fill="none" stroke="currentColor" stroke-width="1.3" />
-                    <path
-                      d="M5 7v2.8a3 3 0 0 0 3 3h4a3 3 0 0 1 3 3"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linecap="round"
-                      stroke-width="1.3"
-                    />
-                  </svg>
-                  <svg v-else viewBox="0 0 20 20">
-                    <rect
-                      x="3.5"
-                      y="5"
-                      width="13"
-                      height="11"
-                      rx="2"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.3"
-                    />
-                    <path
-                      d="M3.5 8.5h13M7 3.5v3M13 3.5v3M7 12h2M11 12h2"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linecap="round"
-                      stroke-width="1.3"
-                    />
-                  </svg>
-                </span>
-                <span class="example-copy">{{ prompt.text }}</span>
-                <svg class="example-arrow" viewBox="0 0 20 20" aria-hidden="true">
-                  <path
-                    d="M4 10h12M11 5l5 5-5 5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="1.3"
-                  />
-                </svg>
-              </button>
-            </div>
-
             <div class="overview-strip" aria-label="知识库实时概览">
               <span class="overview-label">知识库实时概览</span>
               <div class="overview-pills">
@@ -912,12 +813,17 @@ function tokenTitle(message: ChatMessage): string {
                       </div>
                     </div>
 
-                    <p v-if="message.warnings.length === 1" class="warning-inline">
-                      {{ message.warnings[0] }}
-                    </p>
-                    <div v-else-if="message.warnings.length > 1" class="warning-note">
+                    <div
+                      v-if="message.warnings.length"
+                      class="warning-note"
+                      :class="{ 'is-single': message.warnings.length === 1 }"
+                      role="note"
+                    >
                       <span class="warning-title">提示</span>
-                      <ul class="warning-list">
+                      <p v-if="message.warnings.length === 1" class="warning-single">
+                        {{ message.warnings[0] }}
+                      </p>
+                      <ul v-else class="warning-list">
                         <li v-for="(warning, warningIndex) in message.warnings" :key="warningIndex">
                           {{ warning }}
                         </li>
@@ -1184,7 +1090,7 @@ function tokenTitle(message: ChatMessage): string {
 
 .chat-scroll.is-empty {
   display: flex;
-  padding-bottom: 8vh;
+  padding-bottom: 10vh;
   background-color: var(--surface);
   background-image:
     radial-gradient(620px 340px at 50% 34%, rgba(30, 58, 95, 0.075), transparent 70%),
@@ -1235,7 +1141,7 @@ function tokenTitle(message: ChatMessage): string {
   gap: 8px;
   align-items: center;
   width: 108px;
-  margin: 16px auto 30px;
+  margin: 16px auto 32px;
 }
 
 .hero-rule::before,
@@ -1262,97 +1168,6 @@ function tokenTitle(message: ChatMessage): string {
   width: 100%;
 }
 
-.example-list {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  width: 100%;
-  margin-top: 20px;
-}
-
-.example-card {
-  display: flex;
-  gap: 11px;
-  align-items: center;
-  min-width: 0;
-  padding: 12px 13px;
-  color: var(--ink-soft);
-  text-align: left;
-  background: rgba(255, 255, 255, 0.74);
-  border: 1px solid rgba(16, 24, 40, 0.08);
-  border-radius: 14px;
-  box-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.03),
-    0 8px 20px -20px rgba(30, 58, 95, 0.28);
-  cursor: pointer;
-  backdrop-filter: blur(6px);
-  transition:
-    color var(--dur) var(--ease),
-    background-color var(--dur) var(--ease),
-    border-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease),
-    transform var(--dur) var(--ease);
-}
-
-.example-card:hover:not(:disabled) {
-  color: var(--ink);
-  background: #fff;
-  border-color: rgba(30, 58, 95, 0.18);
-  box-shadow: var(--shadow-card);
-  transform: translateY(-2px);
-}
-
-.example-card:active:not(:disabled) {
-  transform: translateY(0) scale(0.995);
-}
-
-.example-card:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.example-icon {
-  display: grid;
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  color: var(--indigo);
-  background: var(--indigo-faint);
-  border: 1px solid rgba(30, 58, 95, 0.06);
-  border-radius: 9px;
-  place-items: center;
-}
-
-.example-icon svg {
-  width: 16px;
-  height: 16px;
-}
-
-.example-copy {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.example-arrow {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-  color: var(--ink-muted);
-  opacity: 0;
-  transform: translateX(-3px);
-  transition:
-    opacity var(--dur) var(--ease),
-    transform var(--dur) var(--ease);
-}
-
-.example-card:hover .example-arrow {
-  opacity: 1;
-  transform: translateX(0);
-}
-
 .overview-strip {
   display: flex;
   flex-wrap: wrap;
@@ -1361,7 +1176,7 @@ function tokenTitle(message: ChatMessage): string {
   justify-content: center;
   width: 100%;
   padding: 15px 18px;
-  margin-top: 16px;
+  margin-top: 22px;
   background: rgba(255, 255, 255, 0.52);
   border: 1px solid rgba(16, 24, 40, 0.07);
   border-radius: 16px;
@@ -1636,18 +1451,11 @@ function tokenTitle(message: ChatMessage): string {
   margin: 10px 0;
 }
 
-.warning-inline {
-  margin: 12px 0 0;
-  color: var(--ink-faint);
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
 .warning-note {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 11px 13px;
+  padding: 10px 13px;
   margin-top: 14px;
   background: linear-gradient(180deg, #fff, #fbfaf6);
   border: 1px solid rgba(30, 58, 95, 0.09);
@@ -1655,10 +1463,25 @@ function tokenTitle(message: ChatMessage): string {
   box-shadow: 0 4px 14px -14px rgba(30, 58, 95, 0.3);
 }
 
+.warning-note.is-single {
+  flex-direction: row;
+  gap: 8px;
+  align-items: baseline;
+}
+
 .warning-title {
+  flex: 0 0 auto;
   color: var(--ink-faint);
   font-size: 13px;
   font-weight: 600;
+}
+
+.warning-single {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
 }
 
 .warning-list {
@@ -1666,7 +1489,7 @@ function tokenTitle(message: ChatMessage): string {
   margin: 0;
   color: var(--ink-soft);
   font-size: 13px;
-  line-height: 1.75;
+  line-height: 1.7;
 }
 
 .answer-foot {
@@ -1971,6 +1794,7 @@ function tokenTitle(message: ChatMessage): string {
   .overview-strip {
     gap: 8px;
     padding: 13px 14px;
+    margin-top: 18px;
   }
 
   .conversation-head {
@@ -1980,22 +1804,6 @@ function tokenTitle(message: ChatMessage): string {
   .hero-rule {
     width: 92px;
     margin: 14px auto 22px;
-  }
-
-  .example-list {
-    grid-template-columns: 1fr;
-    gap: 8px;
-    margin-top: 16px;
-  }
-
-  .example-card {
-    padding: 11px 12px;
-    border-radius: 12px;
-  }
-
-  .example-arrow {
-    opacity: 0.45;
-    transform: none;
   }
 
   .conversation {

@@ -137,7 +137,6 @@ function cleanSummary(text: string): string {
     .replace(/Agent\s*回退\s*G2[：:]?/g, '检索回退：')
     .replace(/Planner/g, '规划')
     .replace(/JSON/g, '结构化结果')
-    .replace(/\bG[0-3]\b/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
 }
@@ -428,8 +427,20 @@ function cleanSummary(text: string): string {
 
 .step-state {
   flex: 0 0 auto;
-  color: var(--cinnabar);
+  color: var(--ink-muted);
   font-size: 12px;
+}
+
+.trace-step.is-error .step-state {
+  color: var(--cinnabar);
+}
+
+.trace-step.is-running .step-state {
+  color: var(--indigo);
+}
+
+.trace-step.is-skipped .step-state {
+  color: var(--ink-muted);
 }
 
 .step-time {

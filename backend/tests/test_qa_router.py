@@ -14,10 +14,16 @@ from app.schemas.qa import AskRequest
 from app.services.qa import pipelines
 from app.services.qa.ablation import resolve_mode
 from app.services.qa.pipelines import PipelineHooks, PipelineOutcome, execute_auto
-from app.services.qa.router import route_query
+from app.services.qa.router import (
+    ROUTE_ESCALATED_SUMMARY,
+    ROUTE_STANDARD_SUMMARY,
+    RouteDecision,
+    format_route_display_summary,
+    route_query,
+)
 from app.services.qa.service import QAService
 from app.services.retrieval.slot_extractor import extract_slots
-from app.services.retrieval.types import Evidence, QuerySlots
+from app.services.retrieval.types import Evidence, QuerySlots, RetrievalBundle, VersionContext
 
 # 复用 Phase 4 测试的离线语料与脚本化模型，避免重复搭建 API 夹具。
 api_db = api_helpers.api_db
@@ -522,3 +528,149 @@ def test_eval_dry_run_supports_auto_routing() -> None:
     prediction = predict_dry_run(unanswerable, "AUTO", 42)
     assert prediction["trace"]["execution_mode"] == "G2"
     assert prediction["trace"]["routing"]["escalated_from_g2"] is True
+
+
+def test_route_display_summary_is_plain_chinese() -> None:
+    forbidden = (
+        "G0",
+        "G1",
+        "G2",
+        "G3",
+        "快路径",
+        "未命中复杂定位信号",
+        "compare_policy_versions",
+        "get_process_checklist",
+        "Agent",
+        "Planner",
+        "槽位",
+    )
+    standard = route_query("2026-2027学年第一学期校历怎么安排？", _slots("2026-2027学年第一学期校历怎么安排？"))
+    standard_text = format_route_display_summary(standard)
+    assert standard_text == ROUTE_STANDARD_SUMMARY
+    for term in forbidden:
+        assert term not in standard_text
+
+    cases = [
+        ("勤工助学管理办法新旧版本有什么区别？", "本科生", None),
+        ("《浙江财经大学本科学生勤工助学管理办法》第十二条原文是什么？", "本科生", None),
+        ("本科生缓考怎么申请，需要什么材料？", "本科生", None),
+        ("那博士呢？", None, [{"role": "user", "content": "硕士研究生奖学金申请条件是什么？"}]),
+        ("奖学金申请条件是什么？", None, None),
+    ]
+    for question, student_type, prior in cases:
+        decision = route_query(
+            question,
+            _slots(question, student_type),
+            prior_context=prior,
+        )
+        summary = format_route_display_summary(decision)
+        assert summary
+        for term in forbidden:
+            assert term not in summary
+
+    escalated = RouteDecision(
+        target_mode="G2",
+        reasons=["G2 零证据触发低置信度升级"],
+        escalated_from_g2=True,
+    )
+    assert format_route_display_summary(escalated) == ROUTE_ESCALATED_SUMMARY
+
+
+@pytest.mark.asyncio
+async def test_stream_and_session_history_share_unified_trace_steps(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await api_helpers._seed_corpus(api_db)
+    notice = api_helpers._notice_evidence(ids["active_notice"])
+    notice.index = 1
+    service = QAService(
+        deepseek=api_helpers.ScriptedDeepSeek(["秋季学期报到时间见校历[1]。"]),
+        embedding=None,
+        reranker=None,
+        retriever_factory=api_helpers._retriever_factory([], [notice], []),
+    )
+    state = {"user": api_helpers._user(1, "admin")}
+    async with api_helpers._api_client(api_db, state, qa_service=service) as client:
+        stream_resp = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "2026-2027学年第一学期校历怎么安排？",
+                "mode": "AUTO",
+                "student_type": "本科生",
+            },
+        )
+        assert stream_resp.status_code == 200
+        events = api_helpers._parse_sse(stream_resp.text)
+        trace_events = [data for name, data in events if name == "trace"]
+        done = events[-1][1]
+        session_id = done["session_id"]
+        assert session_id is not None
+
+        assert all(ev.get("stage") != "prepare" for ev in trace_events)
+        version_events = [ev for ev in trace_events if ev.get("stage") == "version"]
+        assert version_events
+        assert version_events[0]["summary"].startswith("按当前身份筛定现行政策范围（")
+        assert "版本冲突：" not in version_events[0]["summary"]
+        assert "有效文档" not in version_events[0]["summary"]
+
+        retrieval_events = [ev for ev in trace_events if ev.get("stage") == "retrieval"]
+        assert retrieval_events
+        assert retrieval_events[0]["summary"] == "命中通知/校历依据 1 条"
+
+        citation_events = [ev for ev in trace_events if ev.get("stage") == "citation_check"]
+        assert citation_events
+        assert citation_events[0]["status"] == "completed"
+        assert "已核验 1 条原文引用" in citation_events[0]["summary"]
+
+        history_resp = await client.get(f"/api/v1/qa/sessions/{session_id}")
+        assert history_resp.status_code == 200
+        history_steps = history_resp.json()["records"][-1]["trace"]["steps"]
+        assert len(history_steps) == len(trace_events)
+        for live_ev, persisted in zip(trace_events, history_steps, strict=True):
+            assert persisted["stage"] == live_ev["stage"]
+            assert persisted["title"] == live_ev["title"]
+            assert persisted["status"] == live_ev["status"]
+            assert persisted["summary"] == live_ev["summary"]
+
+
+@pytest.mark.asyncio
+async def test_step_elapsed_ms_measures_individual_step_duration() -> None:
+    import asyncio
+
+    class SlowVersionResolver:
+        async def resolve(self, *_args: Any, **_kwargs: Any) -> VersionContext:
+            await asyncio.sleep(0.06)
+            return VersionContext(valid_doc_ids=[1])
+
+    class FastRetriever:
+        async def retrieve(self, *_args: Any, **_kwargs: Any) -> RetrievalBundle:
+            return RetrievalBundle(
+                policy_evidence=[_evidence()],
+                trace={"mode": "fast"},
+            )
+
+    class FakeDb:
+        async def scalars(self, *_args: Any, **_kwargs: Any) -> list[Any]:
+            return []
+
+    host = SimpleNamespace(
+        deepseek=api_helpers.ScriptedDeepSeek(["奖学金申请应当满足学业成绩条件[1]。"]),
+        embedding=None,
+        reranker=None,
+        bm25=None,
+        retriever_factory=lambda *_a, **_kw: FastRetriever(),
+        version_resolver=SlowVersionResolver(),
+        registry_factory=lambda: None,
+        agent_max_steps=4,
+    )
+    outcome = await pipelines.execute_g2(
+        host,  # type: ignore[arg-type]
+        FakeDb(),  # type: ignore[arg-type]
+        "奖学金申请条件是什么？",
+        _slots("奖学金申请条件是什么？", "本科生"),
+        hooks=None,
+        stream_tokens=False,
+    )
+    steps_by_stage = {step["stage"]: step for step in outcome.trace["steps"]}
+    assert steps_by_stage["version"]["elapsed_ms"] >= 45
+    assert steps_by_stage["retrieval"]["elapsed_ms"] < steps_by_stage["version"]["elapsed_ms"]

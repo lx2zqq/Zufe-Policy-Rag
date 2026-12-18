@@ -90,6 +90,7 @@ export interface QaSessionDetailResponse {
 
 export interface StreamTracePayload {
   stage: string
+  title?: string
   status: string
   summary: string
   elapsed_ms?: number

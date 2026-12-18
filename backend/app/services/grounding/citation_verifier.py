@@ -16,7 +16,7 @@ CITATION_RE = re.compile(
 ADJACENT_DUPLICATE_CITATION_RE = re.compile(
     rf"(\[{_CITATION_CONTENT}\])\s*\1"
 )
-SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])|\n+")
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?])|\n+")
 FACT_HINT_RE = re.compile(
     r"规定|应当|可以|须|不得|申请|材料|时间|地点|标准|条件|期限|流程|办理|"
     r"要求|比例|金额|学分|成绩|资格|年级|学期|截止|有效|废止|办法|条款|第.{0,4}条"
@@ -31,16 +31,25 @@ SKIP_SENTENCE_RE = re.compile(
     r"仅供参考|请以|如有疑问|建议咨询|以上信息|"
     r"本次证据池|证据池|未包含|无法依据现有证据|"
     r"需查阅|身份冲突|以学校|最终以|具体以|"
-    r"未检索到|没有找到|无法确认|无法判断"
+    r"未检索到|没有找到|无法确认|无法判断|"
+    r"综上|总体而言|总的来说|具体安排|教务系统|学院通知|"
+    r"以学校最新|详见|另行通知|及时关注|后续通知|以官方"
 )
-MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
+MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s")
+BOLD_SUBHEADING_RE = re.compile(r"^\s*\*\*[^*\n]{1,40}(?:[：:]\*\*|\*\*[：:]?)\s*$")
 TABLE_LINE_RE = re.compile(r"^\s*\|")
-LIST_INTRO_RE = re.compile(r"[：:]\s*$")
-LIST_ITEM_RE = re.compile(r"^(?:[-*•·]|\d{1,2}[.、)）]|[（(]\d{1,2}[）)]|[①-⑳])\s*")
+LIST_INTRO_RE = re.compile(
+    r"(?:[：:]|(?:如下|以下|包括|主要有|具体如下|安排如下|要求如下|条件如下|材料如下)[。：:]?)\s*$"
+)
+LIST_ITEM_RE = re.compile(
+    r"^\s*(?:[-*•·]|\d{1,2}[.、)）]|[（(]\d{1,2}[）)]|[①-⑳])\s*"
+)
 PURE_TITLE_RE = re.compile(
     r"^《[^》]{1,80}》(?:\s*[（(【\[][^（）()【】\[\]]{0,50}[）)】\]])?[。；;，,]?$"
 )
 MAX_CITATION_RANGE = 50
+MISSING_CITATION_MIN_COUNT = 2
+MISSING_CITATION_MIN_RATIO = 0.35
 
 
 @dataclass(slots=True)
@@ -105,9 +114,20 @@ def verify_citations(
             + "，已移除。"
         )
 
-    missing = _find_missing_citation_sentences(sanitized) if require_citations else []
+    missing, total_factual = (
+        _analyze_missing_citations(sanitized) if require_citations else ([], 0)
+    )
+    has_valid_citation = bool(referenced)
     if missing:
-        warnings.append("部分结论缺少原文引用，请以引用原文为准。")
+        if not has_valid_citation:
+            warnings.append("部分结论缺少原文引用，请以引用原文为准。")
+        else:
+            ratio = len(missing) / max(total_factual, len(missing))
+            if (
+                len(missing) >= MISSING_CITATION_MIN_COUNT
+                and ratio >= MISSING_CITATION_MIN_RATIO
+            ):
+                warnings.append("部分结论缺少原文引用，请以引用原文为准。")
     if require_citations and evidence and not referenced:
         warnings.append("回答未引用任何有效证据。")
 
@@ -213,37 +233,154 @@ def _normalize_citation_markers(answer: str) -> str:
 
 
 def _find_missing_citation_sentences(answer: str) -> list[str]:
-    missing: list[str] = []
-    inherited_citation = False
-    for raw in SENTENCE_SPLIT_RE.split(answer):
-        stripped_raw = raw.strip()
-        if not stripped_raw:
-            continue
-        # 标题、表格行属于结构或元信息，不应要求逐句标注引用。
-        if MARKDOWN_HEADING_RE.match(stripped_raw) or TABLE_LINE_RE.match(stripped_raw):
-            inherited_citation = False
-            continue
-        is_list_item = bool(LIST_ITEM_RE.match(stripped_raw))
-        sentence = re.sub(r"^[\s#>*\-•\d.、]+", "", raw).strip()
-        if len(sentence) < 12 or SKIP_SENTENCE_RE.search(sentence):
-            if not is_list_item:
-                inherited_citation = False
-            continue
-        has_citation = bool(CITATION_RE.search(sentence))
-        if is_list_item and inherited_citation:
-            # 引导句已给出引用，紧邻的列表子项继承引用状态。
-            continue
-        if has_citation:
-            # 仅带引用的冒号引导句才向后续列表子项传递引用状态。
-            inherited_citation = bool(LIST_INTRO_RE.search(sentence))
-            continue
-        if not is_list_item:
-            inherited_citation = False
-        # 列表引导短句和纯书名号标题行通常是元说明，不携带需要引用的结论。
-        if LIST_INTRO_RE.search(sentence) and len(sentence) <= 60:
-            continue
-        if PURE_TITLE_RE.match(sentence):
-            continue
-        if FACT_HINT_RE.search(sentence) or NUMERIC_FACT_RE.search(sentence):
-            missing.append(sentence[:200])
+    missing, _ = _analyze_missing_citations(answer)
     return missing
+
+
+def _analyze_missing_citations(answer: str) -> tuple[list[str], int]:
+    """按段落、标题与列表块分析事实句引用覆盖情况，返回 (缺失列表, 可校验事实句总数)。"""
+
+    missing: list[str] = []
+    total_factual = 0
+    inherited_citation = False
+    inherited_heading_level: int | None = None
+
+    for kind, level, payload in _iter_answer_blocks(answer):
+        if kind == "heading":
+            if CITATION_RE.search(payload):
+                inherited_citation = True
+                inherited_heading_level = level
+            elif inherited_citation and (
+                inherited_heading_level is None or inherited_heading_level == level
+            ):
+                inherited_heading_level = level
+            else:
+                inherited_citation = False
+                inherited_heading_level = None
+            continue
+
+        if kind == "table":
+            inherited_citation = False
+            inherited_heading_level = None
+            continue
+
+        if kind == "paragraph":
+            sentences = _split_lines_to_sentences(payload)
+            if not sentences:
+                continue
+            para_has_citation = any(CITATION_RE.search(item) for item in sentences)
+            tail_has_citation = bool(CITATION_RE.search(sentences[-1]))
+            para_covered = para_has_citation and (
+                len(sentences) <= 3 or tail_has_citation
+            )
+            for sentence in sentences:
+                if not _is_checkable_factual_sentence(sentence):
+                    continue
+                total_factual += 1
+                if not para_covered and not CITATION_RE.search(sentence):
+                    missing.append(sentence[:200])
+
+            last_sentence = sentences[-1]
+            if _is_list_intro(last_sentence) and (
+                CITATION_RE.search(last_sentence) or para_covered
+            ):
+                inherited_citation = True
+                inherited_heading_level = None
+            else:
+                inherited_citation = False
+                inherited_heading_level = None
+            continue
+
+        if kind == "list_item":
+            cleaned_line = LIST_ITEM_RE.sub("", payload, count=1).strip()
+            sentences = _split_lines_to_sentences([cleaned_line])
+            if not sentences:
+                continue
+            item_has_citation = any(CITATION_RE.search(item) for item in sentences)
+            item_tail_cited = bool(CITATION_RE.search(sentences[-1]))
+            item_covered = inherited_citation or (
+                item_has_citation and (len(sentences) <= 3 or item_tail_cited)
+            )
+            for sentence in sentences:
+                if not _is_checkable_factual_sentence(sentence):
+                    continue
+                total_factual += 1
+                if not item_covered and not CITATION_RE.search(sentence):
+                    missing.append(sentence[:200])
+
+            last_sentence = sentences[-1]
+            if (
+                not inherited_citation
+                and _is_list_intro(last_sentence)
+                and (CITATION_RE.search(last_sentence) or item_covered)
+            ):
+                inherited_citation = True
+                inherited_heading_level = None
+
+    return missing, total_factual
+
+
+def _iter_answer_blocks(answer: str) -> list[tuple[str, int, Any]]:
+    blocks: list[tuple[str, int, Any]] = []
+    paragraph_lines: list[str] = []
+
+    def flush_paragraph() -> None:
+        if paragraph_lines:
+            blocks.append(("paragraph", 0, list(paragraph_lines)))
+            paragraph_lines.clear()
+
+    for raw_line in answer.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            flush_paragraph()
+            continue
+        heading_match = MARKDOWN_HEADING_RE.match(raw_line)
+        if heading_match:
+            flush_paragraph()
+            blocks.append(("heading", len(heading_match.group(1)), stripped))
+            continue
+        if BOLD_SUBHEADING_RE.match(raw_line):
+            flush_paragraph()
+            blocks.append(("heading", 7, stripped))
+            continue
+        if TABLE_LINE_RE.match(raw_line):
+            flush_paragraph()
+            blocks.append(("table", 0, stripped))
+            continue
+        if LIST_ITEM_RE.match(raw_line):
+            flush_paragraph()
+            blocks.append(("list_item", 0, stripped))
+            continue
+        paragraph_lines.append(stripped)
+
+    flush_paragraph()
+    return blocks
+
+
+def _split_lines_to_sentences(lines: list[str]) -> list[str]:
+    sentences: list[str] = []
+    for line in lines:
+        cleaned = re.sub(r"^[\s>]+", "", line).strip()
+        if not cleaned:
+            continue
+        for part in SENTENCE_SPLIT_RE.split(cleaned):
+            item = part.strip()
+            if item:
+                sentences.append(item)
+    return sentences
+
+
+def _is_list_intro(sentence: str) -> bool:
+    stripped = CITATION_RE.sub("", sentence).strip()
+    return bool(stripped and LIST_INTRO_RE.search(stripped) and len(stripped) <= 60)
+
+
+def _is_checkable_factual_sentence(sentence: str) -> bool:
+    stripped = CITATION_RE.sub("", sentence).strip()
+    if len(stripped) < 12 or SKIP_SENTENCE_RE.search(stripped):
+        return False
+    if LIST_INTRO_RE.search(stripped) and len(stripped) <= 60:
+        return False
+    if PURE_TITLE_RE.match(stripped):
+        return False
+    return bool(FACT_HINT_RE.search(stripped) or NUMERIC_FACT_RE.search(stripped))

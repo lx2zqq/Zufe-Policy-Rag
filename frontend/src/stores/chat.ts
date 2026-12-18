@@ -357,9 +357,7 @@ export const useChatStore = defineStore('chat', () => {
             ) {
               return
             }
-            assistant.traceSteps.push(
-              traceStepFromEvent(trace, assistant.traceSteps.length),
-            )
+            upsertTraceStep(assistant.traceSteps, trace)
           },
           onCitations: (citations: Citation[]) => {
             if (!isCurrentRun()) {
@@ -398,6 +396,7 @@ export const useChatStore = defineStore('chat', () => {
             if (!isCurrentRun()) {
               return
             }
+            settleRunningTraceSteps(assistant.traceSteps, 'error')
             assistant.status = 'error'
             assistant.error = error.message
             streamError.value = error.message
@@ -407,6 +406,7 @@ export const useChatStore = defineStore('chat', () => {
       )
 
       if (isCurrentRun() && !doneReceived && assistant.status === 'streaming') {
+        settleRunningTraceSteps(assistant.traceSteps, 'error')
         assistant.status = 'error'
         assistant.error = '流式响应提前结束，请重试'
         streamError.value = assistant.error
@@ -416,9 +416,11 @@ export const useChatStore = defineStore('chat', () => {
         return
       }
       if (error instanceof DOMException && error.name === 'AbortError') {
+        settleRunningTraceSteps(assistant.traceSteps, 'skipped')
         assistant.status = 'aborted'
         assistant.error = '已停止生成'
       } else {
+        settleRunningTraceSteps(assistant.traceSteps, 'error')
         const message = errorMessage(error, '回答生成失败，请稍后重试')
         assistant.status = 'error'
         assistant.error = message
@@ -440,10 +442,12 @@ export const useChatStore = defineStore('chat', () => {
     origin: string,
   ): void {
     if (done.error) {
+      settleRunningTraceSteps(assistant.traceSteps, 'error')
       assistant.status = 'error'
       assistant.error = done.error.message
       return
     }
+    settleRunningTraceSteps(assistant.traceSteps, 'ok')
     assistant.status = 'complete'
     // 以最终 done.answer 为准，校准流式拼接过程中可能缺失/重复的正文。
     if (typeof done.answer === 'string' && done.answer.length > 0) {
@@ -483,6 +487,7 @@ export const useChatStore = defineStore('chat', () => {
     streaming.value = false
     for (const message of messages.value) {
       if (message.role === 'assistant' && message.status === 'streaming') {
+        settleRunningTraceSteps(message.traceSteps, 'skipped')
         message.status = 'aborted'
         message.error = '已停止生成'
       }
@@ -522,6 +527,13 @@ export const useChatStore = defineStore('chat', () => {
       const clarification = parseClarification(readTraceValue(record.trace, 'clarification'))
       const trace = record.trace
       const warnings = parseWarnings(trace.warnings)
+      const rawHistorySteps = traceStepsFromHistory(trace)
+      const traceSteps = auth.isAdmin
+        ? rawHistorySteps
+        : rawHistorySteps.filter(
+            (step) =>
+              step.stage !== 'routing' && step.stage !== 'fallback_suppressed',
+          )
       result.push({
         localId: nextId('assistant'),
         role: 'assistant',
@@ -530,7 +542,7 @@ export const useChatStore = defineStore('chat', () => {
         recordId: record.id,
         sessionId: currentSessionId.value ?? undefined,
         citations: record.citations,
-        traceSteps: traceStepsFromHistory(trace),
+        traceSteps,
         clarification,
         clarificationOrigin: clarification ? record.question : undefined,
         clarificationSlot: clarification?.missing_slot,
@@ -581,6 +593,33 @@ export const useChatStore = defineStore('chat', () => {
     submitFeedback,
   }
 })
+
+function upsertTraceStep(
+  steps: TraceStepView[],
+  payload: StreamTracePayload,
+): void {
+  const next = traceStepFromEvent(payload, steps.length)
+  if (payload.stage !== 'agent_step' && next.status !== 'running') {
+    for (let idx = steps.length - 1; idx >= 0; idx -= 1) {
+      if (steps[idx].stage === payload.stage && steps[idx].status === 'running') {
+        steps[idx] = { ...next, key: steps[idx].key }
+        return
+      }
+    }
+  }
+  steps.push(next)
+}
+
+function settleRunningTraceSteps(
+  steps: TraceStepView[],
+  targetStatus: 'ok' | 'skipped' | 'error',
+): void {
+  for (const step of steps) {
+    if (step.status === 'running') {
+      step.status = targetStatus
+    }
+  }
+}
 
 function fallbackReasonFromLiveTrace(steps: TraceStepView[]): string | null {
   const fallback = steps.find((step) => step.title.includes('回退'))

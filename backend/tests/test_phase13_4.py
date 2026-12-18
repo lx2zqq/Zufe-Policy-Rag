@@ -366,3 +366,75 @@ async def test_llm_title_uses_expanded_token_budget() -> None:
 
     assert deepseek.max_tokens == LLM_TITLE_MAX_TOKENS == 128
     assert title == "奖学金申请条件"
+
+
+def test_semicolon_joined_clauses_do_not_trigger_false_missing_citation() -> None:
+    answer = "申请人学业成绩需达到专业前20%；综合素质测评需达到良好以上[1]。"
+    result = verify_citations(answer, [_evidence(1)])
+
+    assert result.missing_citation_sentences == []
+    assert not any("部分结论缺少原文引用" in warning for warning in result.warnings)
+
+
+def test_paragraph_end_citation_covers_preceding_sentences() -> None:
+    short_para = (
+        "奖学金评审原则上每学年开展一次。"
+        "申请学生须在规定期限内提交申请表。"
+        "评审结果将在学院网站公示3天[1]。"
+    )
+    long_para = (
+        "第一条规定了本科生应当按期办理注册手续。"
+        "学生须在开学后两周内完成缴费与报到。"
+        "因故不能按期报到者须提前向学院履行请假手续。"
+        "未请假逾期两周不注册者按自动退学处理[1]。"
+    )
+    for answer in (short_para, long_para):
+        result = verify_citations(answer, [_evidence(1)])
+        assert result.missing_citation_sentences == []
+        assert not any("部分结论缺少原文引用" in warning for warning in result.warnings)
+
+
+def test_calendar_intro_with_subheadings_and_disclaimer_no_false_positive() -> None:
+    answer = (
+        "2026-2027学年校历关键安排如下[1]。\n\n"
+        "### 第一学期\n"
+        "- 9月1日：老生报到注册。\n"
+        "- 9月14日：本科新生报到。\n\n"
+        "### 第二学期\n"
+        "- 2月28日：学生报到注册。\n\n"
+        "综上，具体安排请以教务系统及学院通知为准。"
+    )
+    result = verify_citations(answer, [_evidence(1)])
+
+    assert result.missing_citation_sentences == []
+    assert not any("部分结论缺少原文引用" in warning for warning in result.warnings)
+
+
+def test_single_uncited_detail_below_threshold_suppresses_warning() -> None:
+    answer = (
+        "一等奖学金金额为每生每年3000元，须满足学业成绩前10%[1]。\n\n"
+        "二等奖学金金额为每生每年2000元，须满足学业成绩前20%[1]。\n\n"
+        "三等奖学金金额为每生每年1000元，须满足学业成绩前30%[1]。\n\n"
+        "申请截止日期为每年10月15日。"
+    )
+    result = verify_citations(answer, [_evidence(1)])
+
+    assert result.has_valid_citation is True
+    assert len(result.missing_citation_sentences) == 1
+    assert not any("部分结论缺少原文引用" in warning for warning in result.warnings)
+
+
+def test_large_uncited_section_and_no_valid_citation_still_warn() -> None:
+    partially_cited = (
+        "一等奖学金金额为每生每年3000元，须满足学业成绩前10%[1]。\n\n"
+        "二等奖学金申请截止时间为2026年10月15日。\n\n"
+        "三等奖学金需提交三份纸质申请表与成绩单。"
+    )
+    partial_res = verify_citations(partially_cited, [_evidence(1)])
+    assert partial_res.has_valid_citation is True
+    assert len(partial_res.missing_citation_sentences) >= 2
+    assert any("部分结论缺少原文引用" in warning for warning in partial_res.warnings)
+
+    uncited_res = verify_citations("报到日期为2026年3月15日。", [_evidence(1)])
+    assert uncited_res.has_valid_citation is False
+    assert any("部分结论缺少原文引用" in warning for warning in uncited_res.warnings)

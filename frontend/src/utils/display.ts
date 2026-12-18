@@ -91,6 +91,7 @@ export const STAGE_LABELS: Record<string, string> = {
   prepare: '准备',
   version: '版本解析',
   retrieval: '混合检索',
+  citation_check: '引用校验',
   generate: '生成回答',
   agent_step: '检索步骤',
   fallback_to_g2: '回退基础检索',

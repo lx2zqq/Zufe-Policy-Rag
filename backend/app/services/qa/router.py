@@ -39,6 +39,8 @@ _IDENTITY_SENSITIVE_KEYWORDS = (
 _SHORT_QUESTION_MAX_CHARS = 24
 
 DEFAULT_G2_REASON = "未命中复杂定位信号，默认走 G2 快路径"
+ROUTE_STANDARD_SUMMARY = "常规政策与通知查询，使用标准检索"
+ROUTE_ESCALATED_SUMMARY = "首次检索未命中足够依据，已自动切换深度检索重查"
 
 
 @dataclass(slots=True)
@@ -55,6 +57,43 @@ class RouteDecision:
             "reasons": list(self.reasons),
             "escalated_from_g2": self.escalated_from_g2,
         }
+
+
+def format_route_display_summary(decision: RouteDecision) -> str:
+    """生成面向展示的自然中文路由说明，不包含内部模式代号与工具名。"""
+
+    if decision.escalated_from_g2:
+        return ROUTE_ESCALATED_SUMMARY
+    if decision.target_mode == "G2":
+        return ROUTE_STANDARD_SUMMARY
+
+    joined = " ".join(decision.reasons)
+    parts: list[str] = []
+
+    has_version_compare = "版本差异对比" in joined
+    has_clause = "精确条款" in joined
+    has_multi_doc = "书名号政策文件" in joined or "多文件对比" in joined
+    if has_version_compare and (has_clause or has_multi_doc):
+        parts.append("涉及跨版本对比与条款精确定位")
+    elif has_version_compare:
+        parts.append("涉及跨版本对比或修订沿革")
+    elif has_clause:
+        parts.append("涉及条款与原文精确定位")
+    elif has_multi_doc:
+        parts.append("涉及多份政策交叉核对")
+
+    if "办事流程" in joined:
+        parts.append("需要核对办事流程清单")
+    if "多轮对话" in joined:
+        parts.append("结合多轮上下文重新定位")
+    if "身份槽位" in joined or "本科/研究生分版" in joined:
+        parts.append("需要确认学生身份")
+
+    if not parts:
+        return "涉及复杂政策定位，启用深度检索"
+    if parts == ["需要确认学生身份"]:
+        return "需要确认学生身份后检索"
+    return "，".join(parts) + "，启用深度检索"
 
 
 def route_query(

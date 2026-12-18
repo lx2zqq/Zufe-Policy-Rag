@@ -6,6 +6,7 @@ export type TraceStatus = 'ok' | 'error' | 'running' | 'skipped'
 
 export interface TraceStepView {
   key: string
+  stage?: string
   title: string
   summary: string
   status: TraceStatus
@@ -18,9 +19,14 @@ export function traceStepFromEvent(
   payload: StreamTracePayload,
   sequence: number,
 ): TraceStepView {
+  const title =
+    typeof payload.title === 'string' && payload.title.trim()
+      ? payload.title.trim()
+      : titleFor(payload.stage, payload.phase, payload.tool_name)
   return {
     key: `${payload.stage}-${payload.step ?? sequence}-${sequence}`,
-    title: titleFor(payload.stage, payload.phase, payload.tool_name),
+    stage: payload.stage,
+    title,
     summary: payload.summary || '执行中',
     status: normalizeStatus(payload.status),
     elapsedMs: typeof payload.elapsed_ms === 'number' ? payload.elapsed_ms : undefined,
@@ -30,6 +36,38 @@ export function traceStepFromEvent(
 }
 
 export function traceStepsFromHistory(trace: Record<string, unknown>): TraceStepView[] {
+  const persistedSteps = trace.steps
+  if (Array.isArray(persistedSteps) && persistedSteps.length > 0) {
+    const mapped: TraceStepView[] = []
+    persistedSteps.forEach((raw, index) => {
+      const step = asRecord(raw)
+      if (!step) {
+        return
+      }
+      const stage = typeof step.stage === 'string' ? step.stage : 'agent_step'
+      const phase = typeof step.phase === 'string' ? step.phase : undefined
+      const toolName = typeof step.tool_name === 'string' ? step.tool_name : null
+      const title =
+        typeof step.title === 'string' && step.title.trim()
+          ? step.title.trim()
+          : titleFor(stage, phase, toolName)
+      const normalized = normalizeStatus(step.status)
+      mapped.push({
+        key: `${stage}-${step.step ?? index}-${index}`,
+        stage,
+        title,
+        summary: typeof step.summary === 'string' ? step.summary : '检索步骤',
+        status: normalized === 'running' ? 'ok' : normalized,
+        elapsedMs: typeof step.elapsed_ms === 'number' ? step.elapsed_ms : undefined,
+        toolName,
+        phase,
+      })
+    })
+    if (mapped.length > 0) {
+      return mapped
+    }
+  }
+
   const steps: TraceStepView[] = []
   const agent = asRecord(trace.agent)
   const agentSteps = agent?.steps
@@ -44,6 +82,7 @@ export function traceStepsFromHistory(trace: Record<string, unknown>): TraceStep
       const toolName = typeof step.tool_name === 'string' ? step.tool_name : null
       steps.push({
         key: `agent-${step.step ?? index}-${index}`,
+        stage: 'agent_step',
         title: titleFor('agent_step', phase, toolName),
         summary: typeof step.summary === 'string' ? step.summary : '检索步骤',
         status: normalizeStatus(step.status),
@@ -92,8 +131,9 @@ function synthesizeStageSteps(trace: Record<string, unknown>): TraceStepView[] {
     const conflict = version.version_conflict === true
     steps.push({
       key: 'history-version',
+      stage: 'version',
       title: '版本解析',
-      summary: `有效文档 ${validIds} 个${conflict ? '，检测到版本冲突' : ''}`,
+      summary: `适用政策范围 ${validIds} 份${conflict ? '，检测到同题多版本冲突' : ''}`,
       status: 'ok',
     })
   }
@@ -103,12 +143,21 @@ function synthesizeStageSteps(trace: Record<string, unknown>): TraceStepView[] {
     const policyCount = numberValue(retrieval.policy_evidence_count)
     const noticeCount = numberValue(retrieval.notice_evidence_count)
     const error = typeof retrieval.error === 'string' ? retrieval.error : ''
+    let retrievalSummary = '未命中相关政策或通知依据'
+    if (error) {
+      retrievalSummary = `检索异常：${error}`
+    } else if (policyCount > 0 && noticeCount > 0) {
+      retrievalSummary = `命中政策依据 ${policyCount} 条，通知/校历依据 ${noticeCount} 条`
+    } else if (policyCount > 0) {
+      retrievalSummary = `命中政策依据 ${policyCount} 条`
+    } else if (noticeCount > 0) {
+      retrievalSummary = `命中通知/校历依据 ${noticeCount} 条`
+    }
     steps.push({
       key: 'history-retrieval',
+      stage: 'retrieval',
       title: '混合检索',
-      summary: error
-        ? `检索异常：${error}`
-        : `政策证据 ${policyCount} 条，通知证据 ${noticeCount} 条`,
+      summary: retrievalSummary,
       status: error ? 'error' : 'ok',
     })
   }

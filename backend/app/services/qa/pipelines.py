@@ -32,7 +32,11 @@ from app.services.qa.prompts import (
     build_g3_messages,
     format_version_context,
 )
-from app.services.qa.router import RouteDecision, route_query
+from app.services.qa.router import (
+    RouteDecision,
+    format_route_display_summary,
+    route_query,
+)
 from app.services.retrieval.hybrid_retriever import RetrievalError
 from app.services.retrieval.types import (
     Evidence,
@@ -56,6 +60,125 @@ TRUNCATED_ANSWER_NOTE = (
     "\n\n[提示：回答达到生成长度上限，可能未完整呈现，请缩小问题范围或重试]"
 )
 TRUNCATED_WARNING = "回答达到 max_tokens 上限被截断，可能不完整。"
+
+_STAGE_TITLES: dict[str, str] = {
+    "routing": "智能路由",
+    "version": "版本解析",
+    "retrieval": "混合检索",
+    "citation_check": "引用校验",
+    "generate": "生成回答",
+    "agent_step": "检索步骤",
+    "fallback_to_g2": "回退基础检索",
+    "fallback_suppressed": "检索回退",
+}
+
+_TOOL_TITLES: dict[str, str] = {
+    "search_policy": "检索政策",
+    "get_policy_clauses": "读取条款",
+    "compare_policy_versions": "版本对比",
+    "search_notices_and_calendar": "通知检索",
+    "get_process_checklist": "流程清单",
+    "ask_clarification": "发起追问",
+}
+
+
+def _resolve_step_title(
+    stage: str,
+    phase: str | None = None,
+    tool_name: str | None = None,
+) -> str:
+    if stage == "agent_step":
+        if phase == "planner":
+            return "规划决策"
+        if phase == "clarification":
+            return "发起追问"
+        if phase == "fallback":
+            return "检索回退"
+        if tool_name and tool_name in _TOOL_TITLES:
+            return _TOOL_TITLES[tool_name]
+        return "工具执行"
+    return _STAGE_TITLES.get(stage, stage)
+
+
+def _build_trace_step(
+    *,
+    stage: str,
+    status: str,
+    summary: str,
+    title: str | None = None,
+    elapsed_ms: int | None = None,
+    phase: str | None = None,
+    tool_name: str | None = None,
+    step: int | None = None,
+) -> dict[str, Any]:
+    resolved_title = title or _resolve_step_title(stage, phase, tool_name)
+    entry: dict[str, Any] = {
+        "stage": stage,
+        "title": resolved_title,
+        "summary": summary,
+        "status": status,
+    }
+    if elapsed_ms is not None:
+        entry["elapsed_ms"] = elapsed_ms
+    if phase is not None:
+        entry["phase"] = phase
+    if tool_name is not None:
+        entry["tool_name"] = tool_name
+    if step is not None:
+        entry["step"] = step
+    return entry
+
+
+def _record_trace_step(
+    collector: list[dict[str, Any]],
+    entry: dict[str, Any],
+) -> None:
+    stage = entry.get("stage")
+    status = entry.get("status")
+    if stage != "agent_step" and status != "running":
+        for idx in range(len(collector) - 1, -1, -1):
+            if (
+                collector[idx].get("stage") == stage
+                and collector[idx].get("status") == "running"
+            ):
+                collector[idx] = entry
+                return
+    collector.append(entry)
+
+
+def _format_version_display_summary(
+    version_context: VersionContext,
+    slots: QuerySlots,
+    *,
+    disabled: bool = False,
+) -> str:
+    if disabled:
+        return "未启用版本范围过滤"
+    n = len(version_context.valid_doc_ids)
+    conflict_suffix = "，检测到同题多版本冲突" if version_context.version_conflict else ""
+    if (
+        slots.intent in ("version_check", "version_compare")
+        or version_context.included_history
+    ):
+        if version_context.included_history:
+            return f"已核查关联政策版本（{n} 份，含历史版本）{conflict_suffix}"
+        return f"已核查关联政策版本范围（{n} 份）{conflict_suffix}"
+    return f"按当前身份筛定现行政策范围（{n} 份）{conflict_suffix}"
+
+
+def _format_retrieval_display_summary(bundle: RetrievalBundle) -> str:
+    error = bundle.trace.get("error")
+    if error:
+        return f"检索异常：{error}"
+    policy_count = len(bundle.policy_evidence)
+    notice_count = len(bundle.notice_evidence)
+    if policy_count > 0 and notice_count > 0:
+        return f"命中政策依据 {policy_count} 条，通知/校历依据 {notice_count} 条"
+    if policy_count > 0:
+        return f"命中政策依据 {policy_count} 条"
+    if notice_count > 0:
+        return f"命中通知/校历依据 {notice_count} 条"
+    return "未命中相关政策或通知依据"
 
 
 class PipelineHost(Protocol):
@@ -295,9 +418,19 @@ async def finalize_generated_answer(
     hooks: PipelineHooks | None,
     stream_tokens: bool,
     verify_citations_enabled: bool = True,
+    trace_steps: list[dict[str, Any]] | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[str], dict[str, Any], bool]:
+    step_started = time.perf_counter()
     if not verify_citations_enabled:
         citations = build_unverified_citations(raw_answer, evidence)
+        await emit_trace(
+            hooks,
+            stage="citation_check",
+            status="skipped",
+            summary="未启用引用核验",
+            elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+            trace_steps=trace_steps,
+        )
         if stream_tokens:
             await emit_citations_list(hooks, citations)
         return (
@@ -313,6 +446,25 @@ async def finalize_generated_answer(
         )
 
     verification = verify_citations(raw_answer, evidence)
+    elapsed_ms = int((time.perf_counter() - step_started) * 1000)
+    verified_count = len(verification.citations)
+    invalid_count = len(verification.invalid_indices)
+    if verified_count and invalid_count:
+        citation_summary = (
+            f"已核验 {verified_count} 条原文引用，已移除 {invalid_count} 个无效编号"
+        )
+    elif verified_count:
+        citation_summary = f"已核验 {verified_count} 条原文引用"
+    else:
+        citation_summary = "已完成引用核验，回答未引用原文编号"
+    await emit_trace(
+        hooks,
+        stage="citation_check",
+        status="completed",
+        summary=citation_summary,
+        elapsed_ms=elapsed_ms,
+        trace_steps=trace_steps,
+    )
     warnings = list(
         dict.fromkeys(
             warning
@@ -346,10 +498,12 @@ async def generate_and_finalize(
     fallback_label: str,
     version_context: VersionContext | None,
     process_context: list[dict[str, Any]],
+    trace_steps: list[dict[str, Any]] | None = None,
 ) -> AnswerGeneration:
     """G1/G2/G3 共用执行器：生成成功后校验引用，生成失败时回退原文条款。"""
 
     metadata: CallMetadata | None = None
+    gen_started = time.perf_counter()
     try:
         generation = await generate_text(
             host.deepseek,
@@ -373,6 +527,7 @@ async def generate_and_finalize(
                 hooks=hooks,
                 stream_tokens=stream_tokens,
                 verify_citations_enabled=verify_citations_enabled,
+                trace_steps=trace_steps,
             )
         )
         if generation.interrupted:
@@ -392,6 +547,14 @@ async def generate_and_finalize(
         )
     except Exception as exc:
         logger.warning("%s 生成服务不可用，%s：%s", log_label, fallback_label, exc)
+        await emit_trace(
+            hooks,
+            stage="generate",
+            status="error",
+            summary="生成服务暂不可用，已降级返回原文条款",
+            elapsed_ms=int((time.perf_counter() - gen_started) * 1000),
+            trace_steps=trace_steps,
+        )
         answer = build_degraded_answer(
             evidence,
             version_context=version_context,
@@ -420,19 +583,23 @@ async def execute_g0(
     *,
     hooks: PipelineHooks | None,
     stream_tokens: bool,
+    trace_steps: list[dict[str, Any]] | None = None,
 ) -> PipelineOutcome:
+    collector = trace_steps if trace_steps is not None else []
     trace: dict[str, Any] = {
         "mode": "G0",
         "retrieval": {"enabled": False},
         "model_calls": [],
         "warnings": [],
     }
+    step_started = time.perf_counter()
     await emit_trace(
         hooks,
         stage="generate",
         status="running",
-        summary="调用纯生成模型",
+        summary="正在生成回答",
         elapsed_ms=0,
+        trace_steps=collector,
     )
     await emit_citations(hooks, [])
     try:
@@ -441,6 +608,14 @@ async def execute_g0(
             build_g0_messages(question),
             hooks=hooks,
             stream_tokens=stream_tokens,
+        )
+        await emit_trace(
+            hooks,
+            stage="generate",
+            status="completed",
+            summary="已完成纯模型回答生成",
+            elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+            trace_steps=collector,
         )
         trace["citation_check"] = {
             "mode": "G0",
@@ -457,6 +632,7 @@ async def execute_g0(
             trace["truncated_by_max_tokens"] = True
         if generation.interrupted:
             warnings.append("生成流中断，回答可能不完整。")
+        trace["steps"] = list(collector)
         return PipelineOutcome(
             answer=answer,
             citations=[],
@@ -467,9 +643,18 @@ async def execute_g0(
         )
     except Exception as exc:
         logger.warning("G0 生成服务不可用：%s", exc)
+        await emit_trace(
+            hooks,
+            stage="generate",
+            status="error",
+            summary="生成模型暂不可用",
+            elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+            trace_steps=collector,
+        )
         if stream_tokens:
             await emit_text_chunks(hooks, G0_UNAVAILABLE_ANSWER)
         trace["degraded_mode"] = "generation_unavailable_g0"
+        trace["steps"] = list(collector)
         return PipelineOutcome(
             answer=G0_UNAVAILABLE_ANSWER,
             citations=[],
@@ -487,40 +672,47 @@ async def execute_g1(
     *,
     hooks: PipelineHooks | None,
     stream_tokens: bool,
+    trace_steps: list[dict[str, Any]] | None = None,
 ) -> PipelineOutcome:
+    collector = trace_steps if trace_steps is not None else []
     trace: dict[str, Any] = {
         "mode": "G1",
         "version": {"enabled": False},
         "model_calls": [],
         "warnings": [],
     }
-    stage_started = time.perf_counter()
-    await emit_trace(
-        hooks,
-        stage="prepare",
-        status="running",
-        summary="G1 纯向量检索",
-        elapsed_ms=0,
-    )
+    step_started = time.perf_counter()
     bundle = await vector_only_retrieval(host, db, question)
     trace["retrieval"] = bundle.trace
     evidence = bundle.all_evidence
+    retrieval_error = bundle.trace.get("error")
     await emit_trace(
         hooks,
         stage="retrieval",
-        status="completed",
+        status="error" if retrieval_error else "completed",
         summary=(
-            f"G1 向量召回 {len(evidence)} 条证据；"
-            f"检索错误：{bundle.trace.get('error', '无')}"
+            f"向量检索失败：{retrieval_error}"
+            if retrieval_error
+            else f"向量检索命中 {len(evidence)} 条依据"
         ),
-        elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+        elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+        trace_steps=collector,
     )
     await emit_citations(hooks, evidence)
     if not evidence:
+        await emit_trace(
+            hooks,
+            stage="citation_check",
+            status="skipped",
+            summary="未命中可用依据，跳过引用核验",
+            elapsed_ms=0,
+            trace_steps=collector,
+        )
         if stream_tokens:
             await emit_text_chunks(hooks, NO_EVIDENCE_ANSWER)
         trace["citation_check"] = {"mode": "no_evidence", "has_valid_citation": False}
         trace["warnings"] = ["G1 纯向量检索未返回证据。"]
+        trace["steps"] = list(collector)
         return PipelineOutcome(
             answer=NO_EVIDENCE_ANSWER,
             evidence=[],
@@ -542,12 +734,14 @@ async def execute_g1(
         fallback_label="返回纯检索结果",
         version_context=None,
         process_context=[],
+        trace_steps=collector,
     )
     trace["citation_check"] = generated.citation_trace
     if generated.truncated_by_max_tokens:
         trace["truncated_by_max_tokens"] = True
     if generated.degraded_mode:
         trace["degraded_mode"] = generated.degraded_mode
+    trace["steps"] = list(collector)
     return PipelineOutcome(
         answer=generated.answer,
         citations=generated.citations,
@@ -574,26 +768,21 @@ async def execute_g2(
     stream_tokens: bool,
     ablation: AblationConfig | None = None,
     emit_no_evidence: bool = True,
+    trace_steps: list[dict[str, Any]] | None = None,
 ) -> PipelineOutcome:
     config = ablation or AblationConfig()
+    collector = trace_steps if trace_steps is not None else []
     trace: dict[str, Any] = {
         "mode": "G2",
         "model_calls": [],
         "warnings": [],
     }
-    stage_started = time.perf_counter()
+    step_started = time.perf_counter()
     retriever = build_retriever(
         host,
         db,
         include_notices=not config.disable_notices,
         apply_version_filter=not config.disable_version_filter,
-    )
-    await emit_trace(
-        hooks,
-        stage="prepare",
-        status="running",
-        summary="解析版本并检索证据",
-        elapsed_ms=0,
     )
     if config.disable_version_filter:
         version_context = VersionContext()
@@ -608,12 +797,15 @@ async def execute_g2(
         hooks,
         stage="version",
         status="completed",
-        summary=(
-            f"有效文档 {len(version_context.valid_doc_ids)} 个；"
-            f"版本冲突：{version_context.version_conflict}"
+        summary=_format_version_display_summary(
+            version_context,
+            slots,
+            disabled=config.disable_version_filter,
         ),
-        elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+        elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+        trace_steps=collector,
     )
+    step_started = time.perf_counter()
     process_context = await load_process_context(db, question, slots)
     if process_context:
         trace["process_checklists"] = process_context
@@ -623,12 +815,10 @@ async def execute_g2(
     await emit_trace(
         hooks,
         stage="retrieval",
-        status="completed",
-        summary=(
-            f"政策证据 {len(bundle.policy_evidence)} 条，通知证据 "
-            f"{len(bundle.notice_evidence)} 条"
-        ),
-        elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+        status="error" if bundle.trace.get("error") else "completed",
+        summary=_format_retrieval_display_summary(bundle),
+        elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+        trace_steps=collector,
     )
     await emit_citations(hooks, evidence)
     warnings = list(version_context.warnings)
@@ -642,9 +832,19 @@ async def execute_g2(
             version_context=version_context,
             process_context=process_context,
         )
+        if emit_no_evidence:
+            await emit_trace(
+                hooks,
+                stage="citation_check",
+                status="skipped",
+                summary="未命中可用依据，跳过引用核验",
+                elapsed_ms=0,
+                trace_steps=collector,
+            )
         if stream_tokens and emit_no_evidence:
             await emit_text_chunks(hooks, answer)
         trace["citation_check"] = {"mode": "no_evidence", "has_valid_citation": False}
+        trace["steps"] = list(collector)
         return PipelineOutcome(
             answer=answer,
             version_context=version_context,
@@ -676,12 +876,14 @@ async def execute_g2(
         fallback_label="返回纯检索结果",
         version_context=version_context,
         process_context=process_context,
+        trace_steps=collector,
     )
     trace["citation_check"] = generated.citation_trace
     if generated.truncated_by_max_tokens:
         trace["truncated_by_max_tokens"] = True
     if generated.degraded_mode:
         trace["degraded_mode"] = generated.degraded_mode
+    trace["steps"] = list(collector)
     return PipelineOutcome(
         answer=generated.answer,
         citations=generated.citations,
@@ -714,22 +916,17 @@ async def execute_g3(
     ablation: AblationConfig | None = None,
     allow_fallback_to_g2: bool = True,
     emit_no_evidence: bool = True,
+    trace_steps: list[dict[str, Any]] | None = None,
 ) -> PipelineOutcome:
     config = ablation or AblationConfig()
+    collector = trace_steps if trace_steps is not None else []
     trace: dict[str, Any] = {
         "mode": "G3",
         "model_calls": [],
         "warnings": [],
         "fallback_to_g2": False,
     }
-    stage_started = time.perf_counter()
-    await emit_trace(
-        hooks,
-        stage="prepare",
-        status="running",
-        summary="初始化 G3 Agent",
-        elapsed_ms=0,
-    )
+    step_started = time.perf_counter()
     if config.disable_version_filter:
         initial_version = VersionContext()
         trace["version"] = initial_version.to_trace()
@@ -737,8 +934,13 @@ async def execute_g3(
             hooks,
             stage="version",
             status="completed",
-            summary="版本过滤已消融",
-            elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+            summary=_format_version_display_summary(
+                initial_version,
+                slots,
+                disabled=True,
+            ),
+            elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+            trace_steps=collector,
         )
     else:
         try:
@@ -752,12 +954,21 @@ async def execute_g3(
                 hooks,
                 stage="version",
                 status="completed",
-                summary=f"预解析有效文档 {len(initial_version.valid_doc_ids)} 个",
-                elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+                summary=_format_version_display_summary(initial_version, slots),
+                elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+                trace_steps=collector,
             )
         except Exception:
             initial_version = VersionContext()
             logger.exception("G3 预解析版本失败")
+            await emit_trace(
+                hooks,
+                stage="version",
+                status="error",
+                summary="版本范围预解析失败，将由深度检索继续定位",
+                elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+                trace_steps=collector,
+            )
 
     retriever = build_retriever(
         host,
@@ -785,13 +996,13 @@ async def execute_g3(
     )
 
     async def trace_emitter(data: dict[str, Any]) -> None:
-        await emit_trace(hooks, **data)
+        await emit_trace(hooks, trace_steps=collector, **data)
 
     agent_result = await executor.run(
         state,
         context=tool_context,
         prior_context=prior_context,
-        trace_emitter=trace_emitter if hooks is not None else None,
+        trace_emitter=trace_emitter,
     )
     trace["agent"] = agent_result.trace
     calls = list(agent_result.model_calls)
@@ -804,6 +1015,7 @@ async def execute_g3(
             "mode": "clarification",
             "has_valid_citation": False,
         }
+        trace["steps"] = list(collector)
         warning = "关键槽位缺失，已触发单次追问。"
         return PipelineOutcome(
             answer=clarification["question"],
@@ -824,9 +1036,13 @@ async def execute_g3(
                 hooks,
                 stage="fallback_to_g2",
                 status="completed",
-                summary=f"Agent 回退 G2：{agent_result.fallback_reason or '未收敛'}",
+                summary=(
+                    "深度检索未收敛，切换标准检索继续查询"
+                    f"（{agent_result.fallback_reason or '未收敛'}）"
+                ),
                 fallback_to_g2=True,
-                elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+                elapsed_ms=0,
+                trace_steps=collector,
             )
             g2_outcome = await execute_g2(
                 host,
@@ -836,11 +1052,13 @@ async def execute_g3(
                 hooks=hooks,
                 stream_tokens=stream_tokens,
                 ablation=config,
+                trace_steps=collector,
             )
             g2_outcome.trace["agent"] = agent_result.trace
             g2_outcome.trace["fallback_to_g2"] = True
             g2_outcome.trace["fallback_reason"] = agent_result.fallback_reason
             g2_outcome.trace["requested_mode"] = "G3"
+            g2_outcome.trace["steps"] = list(collector)
             g2_outcome.calls = [*calls, *g2_outcome.calls]
             g2_outcome.fallback_to_g2 = True
             return g2_outcome
@@ -854,11 +1072,12 @@ async def execute_g3(
             stage="fallback_suppressed",
             status="completed",
             summary=(
-                "AUTO 升级已禁用 G3 回退 G2："
-                f"{agent_result.fallback_reason or 'Agent 未收敛'}"
+                "深度检索未命中补充依据"
+                f"（{agent_result.fallback_reason or '未收敛'}）"
             ),
             fallback_to_g2=False,
-            elapsed_ms=int((time.perf_counter() - stage_started) * 1000),
+            elapsed_ms=0,
+            trace_steps=collector,
         )
 
     version_context = agent_result.version_context or initial_version
@@ -880,9 +1099,19 @@ async def execute_g3(
             version_context=version_context or VersionContext(),
             process_context=[],
         )
+        if emit_no_evidence:
+            await emit_trace(
+                hooks,
+                stage="citation_check",
+                status="skipped",
+                summary="未命中可用依据，跳过引用核验",
+                elapsed_ms=0,
+                trace_steps=collector,
+            )
         if stream_tokens and emit_no_evidence:
             await emit_text_chunks(hooks, answer)
         trace["citation_check"] = {"mode": "no_evidence", "has_valid_citation": False}
+        trace["steps"] = list(collector)
         return PipelineOutcome(
             answer=answer,
             version_context=version_context,
@@ -918,6 +1147,7 @@ async def execute_g3(
         fallback_label="返回 Agent 检索结果",
         version_context=version_context,
         process_context=process_context,
+        trace_steps=collector,
     )
     if generated.metadata is not None:
         calls.append(generated.metadata)
@@ -926,6 +1156,7 @@ async def execute_g3(
         trace["truncated_by_max_tokens"] = True
     if generated.degraded_mode:
         trace["degraded_mode"] = generated.degraded_mode
+    trace["steps"] = list(collector)
     return PipelineOutcome(
         answer=generated.answer,
         citations=generated.citations,
@@ -955,9 +1186,12 @@ async def execute_auto(
     stream_tokens: bool,
     ablation: AblationConfig | None = None,
     route_decision: RouteDecision | None = None,
+    trace_steps: list[dict[str, Any]] | None = None,
 ) -> PipelineOutcome:
     """按前置路由执行 G2/G3，并在 G2 零证据时最多升级一次 G3。"""
 
+    collector = trace_steps if trace_steps is not None else []
+    route_started = time.perf_counter()
     decision = route_decision or route_query(
         question,
         slots,
@@ -968,14 +1202,13 @@ async def execute_auto(
         hooks,
         stage="routing",
         status="completed",
-        summary=(
-            f"自动路由至 {decision.target_mode}："
-            + "；".join(decision.reasons)
-        ),
+        summary=format_route_display_summary(decision),
+        elapsed_ms=int((time.perf_counter() - route_started) * 1000),
         target_mode=decision.target_mode,
         reasons=decision.reasons,
         escalated_from_g2=decision.escalated_from_g2,
         requested_mode="AUTO",
+        trace_steps=collector,
     )
 
     if decision.target_mode == "G3":
@@ -989,12 +1222,14 @@ async def execute_auto(
             hooks=hooks,
             stream_tokens=stream_tokens,
             ablation=ablation,
+            trace_steps=collector,
         )
         outcome.trace["routing"] = decision.to_trace()
         # G3 内部回退时实际由 G2 兜底，落库与评测统计应记为 G2。
         outcome.trace["auto_execution_mode"] = (
             "G2" if outcome.fallback_to_g2 else "G3"
         )
+        outcome.trace["steps"] = list(collector)
         return outcome
 
     outcome = await execute_g2(
@@ -1007,13 +1242,28 @@ async def execute_auto(
         ablation=ablation,
         # AUTO 先抑制零证据文案，升级失败时再统一输出，避免 G2/G3 文本叠加。
         emit_no_evidence=False,
+        trace_steps=collector,
     )
 
     if outcome.evidence or outcome.clarification or _retrieval_failed(outcome):
+        if (
+            _retrieval_failed(outcome)
+            and not outcome.evidence
+            and not outcome.clarification
+        ):
+            await emit_trace(
+                hooks,
+                stage="citation_check",
+                status="skipped",
+                summary="检索异常，跳过引用核验",
+                elapsed_ms=0,
+                trace_steps=collector,
+            )
         if stream_tokens and not outcome.evidence:
             await emit_text_chunks(hooks, outcome.answer)
         outcome.trace["routing"] = decision.to_trace()
         outcome.trace["auto_execution_mode"] = "G2"
+        outcome.trace["steps"] = list(collector)
         return outcome
 
     decision.escalated_from_g2 = True
@@ -1022,11 +1272,13 @@ async def execute_auto(
         hooks,
         stage="routing",
         status="escalated",
-        summary="G2 未检索到有效证据，自动升级 G3 Agent 重查",
+        summary=format_route_display_summary(decision),
+        elapsed_ms=0,
         target_mode=decision.target_mode,
         reasons=decision.reasons,
         escalated_from_g2=True,
         requested_mode="AUTO",
+        trace_steps=collector,
     )
 
     g3_outcome: PipelineOutcome | None = None
@@ -1044,6 +1296,7 @@ async def execute_auto(
             # 防死循环：升级后的 G3 不得再回退重跑 G2。
             allow_fallback_to_g2=False,
             emit_no_evidence=False,
+            trace_steps=collector,
         )
     except Exception:
         logger.exception("AUTO 升级 G3 失败，复用初次 G2 结果")
@@ -1068,9 +1321,18 @@ async def execute_auto(
         g3_outcome.trace["auto_execution_mode"] = (
             "G2" if g3_outcome.fallback_to_g2 else "G3"
         )
+        g3_outcome.trace["steps"] = list(collector)
         return g3_outcome
 
     # G3 仍失败或无证据：直接复用初次 G2 结果，绝不再次回跑 G2。
+    await emit_trace(
+        hooks,
+        stage="citation_check",
+        status="skipped",
+        summary="未命中可用依据，跳过引用核验",
+        elapsed_ms=0,
+        trace_steps=collector,
+    )
     if stream_tokens:
         await emit_text_chunks(hooks, outcome.answer)
     if g3_outcome is not None:
@@ -1083,6 +1345,7 @@ async def execute_auto(
         "g3_evidence_count": len(g3_outcome.evidence) if g3_outcome else 0,
     }
     outcome.trace["auto_execution_mode"] = "G2"
+    outcome.trace["steps"] = list(collector)
     return outcome
 
 
@@ -1099,13 +1362,34 @@ async def emit_trace(
     stage: str,
     status: str,
     summary: str,
+    trace_steps: list[dict[str, Any]] | None = None,
     **extra: Any,
 ) -> None:
+    phase = extra.get("phase") if isinstance(extra.get("phase"), str) else None
+    tool_name = extra.get("tool_name") if isinstance(extra.get("tool_name"), str) else None
+    step = extra.get("step") if isinstance(extra.get("step"), int) else None
+    elapsed_ms = extra.get("elapsed_ms") if isinstance(extra.get("elapsed_ms"), int) else None
+    title = _resolve_step_title(stage, phase, tool_name)
+    if trace_steps is not None:
+        _record_trace_step(
+            trace_steps,
+            _build_trace_step(
+                stage=stage,
+                status=status,
+                summary=summary,
+                title=title,
+                elapsed_ms=elapsed_ms,
+                phase=phase,
+                tool_name=tool_name,
+                step=step,
+            ),
+        )
     if hooks is None:
         return
     await hooks.trace(
         {
             "stage": stage,
+            "title": title,
             "status": status,
             "summary": summary,
             **extra,

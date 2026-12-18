@@ -216,39 +216,41 @@ onBeforeUnmount(() => {
         {{ citation.excerpt }}
       </p>
 
-      <button
-        v-if="isLongExcerpt(citation)"
-        type="button"
-        class="excerpt-toggle"
-        :aria-expanded="isExcerptExpanded(citation.index)"
-        @click.stop="toggleExcerpt(citation.index)"
-        @keydown.stop
-      >
-        {{ isExcerptExpanded(citation.index) ? '收起' : '展开全文' }}
-      </button>
+      <div class="source-card-actions">
+        <button
+          v-if="isLongExcerpt(citation)"
+          type="button"
+          class="excerpt-toggle"
+          :aria-expanded="isExcerptExpanded(citation.index)"
+          @click.stop="toggleExcerpt(citation.index)"
+          @keydown.stop
+        >
+          {{ isExcerptExpanded(citation.index) ? '收起' : '展开全文' }}
+        </button>
 
-      <a
-        v-if="safeExternalUrl(citation.source_url)"
-        class="source-link"
-        :href="safeExternalUrl(citation.source_url) ?? undefined"
-        target="_blank"
-        rel="noopener noreferrer"
-        @click.stop
-        @keydown.stop
-      >
-        <span>查看原文</span>
-        <svg viewBox="0 0 12 12" aria-hidden="true">
-          <path
-            d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
-            fill="none"
-            stroke="currentColor"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="1.1"
-          />
-        </svg>
-      </a>
-      <span v-else class="source-link is-disabled">暂无原文链接</span>
+        <a
+          v-if="safeExternalUrl(citation.source_url)"
+          class="source-link"
+          :href="safeExternalUrl(citation.source_url) ?? undefined"
+          target="_blank"
+          rel="noopener noreferrer"
+          @click.stop
+          @keydown.stop
+        >
+          <span>查看原文</span>
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path
+              d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="1.1"
+            />
+          </svg>
+        </a>
+        <span v-else class="source-link is-disabled">暂无原文链接</span>
+      </div>
     </article>
   </div>
 </template>
@@ -447,9 +449,16 @@ onBeforeUnmount(() => {
   -webkit-line-clamp: unset;
 }
 
+.source-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-top: 10px;
+}
+
 .excerpt-toggle {
   padding: 2px 0;
-  margin-top: 6px;
   color: var(--indigo);
   background: transparent;
   border: 0;
@@ -467,7 +476,6 @@ onBeforeUnmount(() => {
   gap: 5px;
   align-items: center;
   padding: 5px 9px;
-  margin-top: 10px;
   color: var(--indigo);
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.07);
