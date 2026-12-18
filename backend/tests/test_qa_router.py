@@ -576,6 +576,25 @@ def test_route_display_summary_is_plain_chinese() -> None:
     assert format_route_display_summary(escalated) == ROUTE_ESCALATED_SUMMARY
 
 
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("Planner 模型不可用", "规划服务暂不可用"),
+        ("Planner 连续 2 次输出非法 JSON", "规划输出格式异常"),
+        ("工具参数连续校验失败", "检索参数异常"),
+        ("工具连续执行失败", "检索调用异常"),
+        ("达到最大步数且未收集到有效证据", "未定位到足够依据"),
+        ("Agent 未收集到可用于回答的证据", "未定位到足够依据"),
+    ],
+)
+def test_fallback_display_reason_is_plain_chinese(reason: str, expected: str) -> None:
+    display = pipelines._format_fallback_display_reason(reason)
+
+    assert display == expected
+    for term in ("Planner", "Agent", "JSON", "G2", "G3"):
+        assert term not in display
+
+
 @pytest.mark.asyncio
 async def test_stream_and_session_history_share_unified_trace_steps(
     api_db: async_sessionmaker[AsyncSession],

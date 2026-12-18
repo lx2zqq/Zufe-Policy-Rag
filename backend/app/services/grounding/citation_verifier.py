@@ -268,14 +268,19 @@ def _analyze_missing_citations(answer: str) -> tuple[list[str], int]:
             sentences = _split_lines_to_sentences(payload)
             if not sentences:
                 continue
+            checkable_sentences = [
+                sentence for sentence in sentences if _is_checkable_factual_sentence(sentence)
+            ]
             para_has_citation = any(CITATION_RE.search(item) for item in sentences)
-            tail_has_citation = bool(CITATION_RE.search(sentences[-1]))
+            # 末尾若紧跟免责/提示句，引用应继承自最后一个可校验事实句。
+            tail_has_citation = bool(CITATION_RE.search(sentences[-1])) or (
+                bool(checkable_sentences)
+                and bool(CITATION_RE.search(checkable_sentences[-1]))
+            )
             para_covered = para_has_citation and (
                 len(sentences) <= 3 or tail_has_citation
             )
-            for sentence in sentences:
-                if not _is_checkable_factual_sentence(sentence):
-                    continue
+            for sentence in checkable_sentences:
                 total_factual += 1
                 if not para_covered and not CITATION_RE.search(sentence):
                     missing.append(sentence[:200])
@@ -296,14 +301,18 @@ def _analyze_missing_citations(answer: str) -> tuple[list[str], int]:
             sentences = _split_lines_to_sentences([cleaned_line])
             if not sentences:
                 continue
+            checkable_sentences = [
+                sentence for sentence in sentences if _is_checkable_factual_sentence(sentence)
+            ]
             item_has_citation = any(CITATION_RE.search(item) for item in sentences)
-            item_tail_cited = bool(CITATION_RE.search(sentences[-1]))
+            item_tail_cited = bool(CITATION_RE.search(sentences[-1])) or (
+                bool(checkable_sentences)
+                and bool(CITATION_RE.search(checkable_sentences[-1]))
+            )
             item_covered = inherited_citation or (
                 item_has_citation and (len(sentences) <= 3 or item_tail_cited)
             )
-            for sentence in sentences:
-                if not _is_checkable_factual_sentence(sentence):
-                    continue
+            for sentence in checkable_sentences:
                 total_factual += 1
                 if not item_covered and not CITATION_RE.search(sentence):
                     missing.append(sentence[:200])

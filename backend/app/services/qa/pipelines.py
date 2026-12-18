@@ -166,6 +166,29 @@ def _format_version_display_summary(
     return f"按当前身份筛定现行政策范围（{n} 份）{conflict_suffix}"
 
 
+_FALLBACK_INTERNAL_TERMS = ("Planner", "Agent", "JSON", "G2", "G3")
+
+
+def _format_fallback_display_reason(reason: str | None) -> str:
+    """把 Agent 内部回退原因映射为面向用户的自然中文摘要。"""
+
+    if not reason:
+        return "未收敛"
+    if "Planner 模型不可用" in reason:
+        return "规划服务暂不可用"
+    if "JSON" in reason:
+        return "规划输出格式异常"
+    if "工具参数" in reason:
+        return "检索参数异常"
+    if "工具连续执行失败" in reason:
+        return "检索调用异常"
+    if "最大步数" in reason or "未收集到" in reason:
+        return "未定位到足够依据"
+    if not any(term in reason for term in _FALLBACK_INTERNAL_TERMS):
+        return reason
+    return "检索未收敛"
+
+
 def _format_retrieval_display_summary(bundle: RetrievalBundle) -> str:
     error = bundle.trace.get("error")
     if error:
@@ -1038,7 +1061,7 @@ async def execute_g3(
                 status="completed",
                 summary=(
                     "深度检索未收敛，切换标准检索继续查询"
-                    f"（{agent_result.fallback_reason or '未收敛'}）"
+                    f"（{_format_fallback_display_reason(agent_result.fallback_reason)}）"
                 ),
                 fallback_to_g2=True,
                 elapsed_ms=0,
@@ -1073,7 +1096,7 @@ async def execute_g3(
             status="completed",
             summary=(
                 "深度检索未命中补充依据"
-                f"（{agent_result.fallback_reason or '未收敛'}）"
+                f"（{_format_fallback_display_reason(agent_result.fallback_reason)}）"
             ),
             fallback_to_g2=False,
             elapsed_ms=0,

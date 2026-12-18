@@ -394,6 +394,19 @@ def test_paragraph_end_citation_covers_preceding_sentences() -> None:
         assert not any("部分结论缺少原文引用" in warning for warning in result.warnings)
 
 
+def test_long_paragraph_trailing_disclaimer_inherits_citation_from_factual_tail() -> None:
+    answer = (
+        "第一条规定了本科生应当按期办理注册手续。"
+        "学生须在开学后两周内完成缴费与报到。"
+        "因故不能按期报到者须提前向学院履行请假手续[1]。"
+        "具体以学校最新通知为准。"
+    )
+    result = verify_citations(answer, [_evidence(1)])
+
+    assert result.missing_citation_sentences == []
+    assert not any("部分结论缺少原文引用" in warning for warning in result.warnings)
+
+
 def test_calendar_intro_with_subheadings_and_disclaimer_no_false_positive() -> None:
     answer = (
         "2026-2027学年校历关键安排如下[1]。\n\n"
