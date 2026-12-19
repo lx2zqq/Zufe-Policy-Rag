@@ -58,6 +58,7 @@ class ToolContext:
     retriever: Any
     version_resolver: Any
     disable_version_filter: bool = False
+    disable_notices: bool = False
 
 
 ToolStatus = Literal["ok", "empty", "error", "skipped"]

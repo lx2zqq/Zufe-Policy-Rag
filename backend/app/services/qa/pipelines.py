@@ -1023,6 +1023,7 @@ async def execute_g3(
         retriever=retriever,
         version_resolver=host.version_resolver,
         disable_version_filter=config.disable_version_filter,
+        disable_notices=config.disable_notices,
     )
     state = AgentState(
         question=question,

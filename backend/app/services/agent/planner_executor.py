@@ -160,7 +160,10 @@ class PlannerExecutor:
                         thought=decision.thought,
                     )
                     await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
-                elif _can_conclude_no_evidence_on_final(state):
+                elif _can_conclude_no_evidence_on_final(
+                    state,
+                    notices_disabled=context.disable_notices,
+                ):
                     state.add_trace(
                         phase="planner",
                         status="ok",
@@ -290,7 +293,10 @@ class PlannerExecutor:
                     summary="已完成多轮检索，基于已收集依据准备生成回答",
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
-            elif _can_conclude_no_evidence_on_max_steps(state):
+            elif _can_conclude_no_evidence_on_max_steps(
+                state,
+                notices_disabled=context.disable_notices,
+            ):
                 state.final_ready = True
                 state.add_trace(
                     phase="planner",
@@ -306,7 +312,10 @@ class PlannerExecutor:
             not state.fallback_to_g2
             and not state.evidence_pool
             and not state.process_context
-            and not _can_conclude_no_evidence_on_final(state)
+            and not _can_conclude_no_evidence_on_final(
+                state,
+                notices_disabled=context.disable_notices,
+            )
         ):
             state.mark_fallback("未收集到可用于回答的依据")
             await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
@@ -341,22 +350,48 @@ def _has_clean_notice_search(state: AgentState) -> bool:
     return any(
         step.phase == "tool"
         and step.tool_name == "search_notices_and_calendar"
-        and step.status in {"empty", "skipped"}
+        and (
+            step.status == "skipped"
+            or (
+                step.status == "empty"
+                and step.arguments.get("notice_type") is None
+            )
+        )
         for step in state.trace_steps
     )
 
 
-def _can_conclude_no_evidence_on_final(state: AgentState) -> bool:
-    return not _has_unresolved_retrieval_error(state) and (
-        _has_clean_policy_search(state) or _has_clean_notice_search(state)
+def _has_completed_no_evidence_searches(
+    state: AgentState,
+    *,
+    notices_disabled: bool = False,
+) -> bool:
+    return _has_clean_policy_search(state) and (
+        notices_disabled or _has_clean_notice_search(state)
     )
 
 
-def _can_conclude_no_evidence_on_max_steps(state: AgentState) -> bool:
+def _can_conclude_no_evidence_on_final(
+    state: AgentState,
+    *,
+    notices_disabled: bool = False,
+) -> bool:
+    return not _has_unresolved_retrieval_error(state) and (
+        _has_completed_no_evidence_searches(state, notices_disabled=notices_disabled)
+    )
+
+
+def _can_conclude_no_evidence_on_max_steps(
+    state: AgentState,
+    *,
+    notices_disabled: bool = False,
+) -> bool:
     return (
         not any(step.status == "error" for step in state.trace_steps)
-        and _has_clean_policy_search(state)
-        and _has_clean_notice_search(state)
+        and _has_completed_no_evidence_searches(
+            state,
+            notices_disabled=notices_disabled,
+        )
     )
 
 

@@ -27,8 +27,12 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
 - 工具返回 status="empty"（且 ok=true）表示工具正常执行但库内无匹配，并非执行故障；
   不要用相近词反复重试同一个已返回 empty 的无结果工具（仅当 policy_catalog 明确存在对应政策，
   且首次检索词或 doc_id 过窄导致 0 命中时，才可调整关键词或去掉 doc_id 重试一次）；
-- 结合 policy_catalog 判断目录中无相关制度，且已执行的政策/通知检索均返回 status="empty" 时，
-  应及时输出 action="final" 结束规划，由系统统一拒答，避免耗尽步数做无效重试，不得虚构条款；
+- 准备因“库内无依据”输出 action="final" 之前，不得仅凭 policy_catalog 的标题判断无相关政策
+  而跳过 search_policy（具体细则可能包含在综合制度的其他条款内）；必须至少执行一次不带
+  doc_id 限制的 search_policy 和一次不带 notice_type 限制的 search_notices_and_calendar；
+- 仅当政策广域检索与通知广域检索均返回 status="empty"（或通知检索被禁用返回
+  status="skipped"）时，才应及时输出 action="final" 结束规划，由系统统一拒答，
+  避免耗尽步数做无效重试，不得虚构条款；
 - 调用 search_notices_and_calendar 时，若不确定属于通知、办事指南还是校历，
   请省略 notice_type（传 null）一次性跨类型检索，避免拆分 guide/notice 重复调用；
 - 已追问过一次时禁止再次追问，必须自行检索并给出条件式回答；

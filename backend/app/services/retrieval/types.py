@@ -272,9 +272,21 @@ def retrieval_failure_detail(retrieval: dict[str, Any]) -> str:
         error = query_embedding.get("error")
         if isinstance(error, str) and error.strip():
             details.append(error.strip())
-    for key in ("policy", "notices"):
-        channel = retrieval.get(key)
-        if not isinstance(channel, dict) or not channel_failed(channel):
+    channels: list[dict[str, Any]] = []
+    policy = retrieval.get("policy")
+    if isinstance(policy, dict):
+        channels.append(policy)
+    elif "bm25_status" in retrieval or "vector_status" in retrieval:
+        channels.append(retrieval)
+    notices = retrieval.get("notices")
+    if (
+        isinstance(notices, dict)
+        and notices.get("status") != "disabled_by_ablation"
+        and ("bm25_status" in notices or "vector_status" in notices)
+    ):
+        channels.append(notices)
+    for channel in channels:
+        if not channel_failed(channel):
             continue
         for error_key in ("bm25_error", "vector_error"):
             error = channel.get(error_key)

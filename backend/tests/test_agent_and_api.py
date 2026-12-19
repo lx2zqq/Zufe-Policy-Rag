@@ -52,6 +52,7 @@ from app.services.retrieval.types import (
     Evidence,
     QuerySlots,
     RetrievalBundle,
+    retrieval_failure_detail,
 )
 from app.services.retrieval.version_resolver import VersionResolver
 
@@ -2372,6 +2373,8 @@ async def test_tools_return_empty_status_on_zero_hits_and_skipped_when_disabled(
     payload = json.loads(build_planner_messages(state, registry)[1]["content"])
     assert any(obs.get("status") == "empty" for obs in payload["tool_observations"])
     assert 'status="empty"' in PLANNER_SYSTEM_PROMPT
+    assert 'status="skipped"' in PLANNER_SYSTEM_PROMPT
+    assert "不得仅凭 policy_catalog" in PLANNER_SYSTEM_PROMPT
     assert "notice_type" in PLANNER_SYSTEM_PROMPT
 
 
@@ -2777,3 +2780,252 @@ async def test_g3_max_steps_and_fallback_boundaries_on_zero_hits(
         )
         assert checklist_only_res.fallback_to_g2 is True
         assert checklist_only_res.fallback_reason == "未收集到可用于回答的依据"
+
+
+def _g3_tool_response(tool_name: str, tool_args: dict[str, Any]) -> str:
+    return json.dumps(
+        {
+            "thought": f"调用 {tool_name}",
+            "action": "tool",
+            "tool_name": tool_name,
+            "tool_args": tool_args,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _g3_final_response() -> str:
+    return json.dumps(
+        {
+            "thought": "结束规划",
+            "action": "final",
+            "tool_name": None,
+            "tool_args": {},
+        },
+        ensure_ascii=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_g3_no_evidence_final_requires_wide_policy_and_notice_searches(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    await _seed_corpus(api_db)
+    registry = build_default_registry()
+    question = "校园卡丢了怎么办"
+    slots = QuerySlots(student_type="本科生")
+
+    async with api_db() as session:
+        empty_ctx = ToolContext(
+            db=session,
+            retriever=FakeRetriever([], [], []),
+            version_resolver=VersionResolver(),
+        )
+
+        # 仅通知广域 0 命中就 final -> 政策广域检索未完成，仍触发兜底
+        notice_only = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    _g3_tool_response(
+                        "search_notices_and_calendar",
+                        {"query": "校园卡补办"},
+                    ),
+                    _g3_final_response(),
+                ]
+            ),
+            registry=registry,
+        ).run(AgentState(question=question, slots=slots), context=empty_ctx)
+        assert notice_only.fallback_to_g2 is True
+        assert notice_only.fallback_reason == "未收集到可用于回答的依据"
+
+        # 仅政策广域 0 命中就 final -> 通知广域检索未完成，仍触发兜底
+        policy_only = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    _g3_tool_response("search_policy", {"query": "校园卡补办"}),
+                    _g3_final_response(),
+                ]
+            ),
+            registry=registry,
+        ).run(AgentState(question=question, slots=slots), context=empty_ctx)
+        assert policy_only.fallback_to_g2 is True
+        assert policy_only.fallback_reason == "未收集到可用于回答的依据"
+
+        # 通知仅按单一 notice_type 窄检索 0 命中，不算广域清空 -> 仍触发兜底
+        narrow_notice = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    _g3_tool_response("search_policy", {"query": "校园卡补办"}),
+                    _g3_tool_response(
+                        "search_notices_and_calendar",
+                        {"query": "校园卡补办", "notice_type": "notice"},
+                    ),
+                    _g3_final_response(),
+                ]
+            ),
+            registry=registry,
+        ).run(AgentState(question=question, slots=slots), context=empty_ctx)
+        assert narrow_notice.fallback_to_g2 is True
+        assert narrow_notice.fallback_reason == "未收集到可用于回答的依据"
+
+        # 政策 + 通知双路广域均 0 命中 -> 正常收敛，不回退 G2
+        broad_both = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    _g3_tool_response("search_policy", {"query": "校园卡补办"}),
+                    _g3_tool_response(
+                        "search_notices_and_calendar",
+                        {"query": "校园卡补办"},
+                    ),
+                    _g3_final_response(),
+                ]
+            ),
+            registry=registry,
+        ).run(AgentState(question=question, slots=slots), context=empty_ctx)
+        assert broad_both.fallback_to_g2 is False
+        assert broad_both.state.final_ready is True
+        assert broad_both.state.trace_steps[-1].summary == "已完成检索，未找到相关依据"
+
+
+@pytest.mark.asyncio
+async def test_g3_disable_notices_ablation_boundary(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+    question = "校园卡丢了怎么办"
+
+    class DisabledNoticesRetriever(FakeRetriever):
+        async def retrieve_notices_only(
+            self, *args: Any, **kwargs: Any
+        ) -> RetrievalBundle:
+            return RetrievalBundle(trace={"status": "disabled_by_ablation"})
+
+    async with api_db() as session:
+        disabled_ctx = ToolContext(
+            db=session,
+            retriever=FakeRetriever([], [], []),
+            version_resolver=VersionResolver(),
+            disable_notices=True,
+        )
+
+        # A1 消融：通知检索被禁用且 Planner 未调用通知工具，政策广域 0 命中后正常收敛
+        converged = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    _g3_tool_response("search_policy", {"query": "校园卡补办"}),
+                    _g3_final_response(),
+                ]
+            ),
+            registry=registry,
+        ).run(
+            AgentState(question=question, slots=QuerySlots(student_type="本科生")),
+            context=disabled_ctx,
+        )
+        assert converged.fallback_to_g2 is False
+        assert converged.state.final_ready is True
+        assert converged.state.trace_steps[-1].summary == "已完成检索，未找到相关依据"
+        assert not any(
+            step.tool_name == "search_notices_and_calendar"
+            for step in converged.state.trace_steps
+        )
+
+        # 通知禁用不放宽政策广域要求：仅按 doc_id 窄检索 0 命中仍触发兜底
+        narrow_policy = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    _g3_tool_response(
+                        "search_policy",
+                        {"query": "校园卡", "doc_id": ids["active"]},
+                    ),
+                    _g3_final_response(),
+                ]
+            ),
+            registry=registry,
+        ).run(
+            AgentState(question=question, slots=QuerySlots(student_type="本科生")),
+            context=disabled_ctx,
+        )
+        assert narrow_policy.fallback_to_g2 is True
+        assert narrow_policy.fallback_reason == "未收集到可用于回答的依据"
+
+        # 跑满最大步数边界：通知禁用时政策广域 0 命中也可收敛
+        max_steps_result = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    _g3_tool_response("search_policy", {"query": "校园卡"})
+                    for _ in range(4)
+                ]
+            ),
+            registry=registry,
+            max_steps=4,
+        ).run(
+            AgentState(
+                question=question,
+                slots=QuerySlots(student_type="本科生"),
+                max_steps=4,
+            ),
+            context=disabled_ctx,
+        )
+        assert max_steps_result.fallback_to_g2 is False
+        assert (
+            max_steps_result.state.trace_steps[-1].summary
+            == "已完成多轮检索，未找到相关依据"
+        )
+
+        # 未显式设置 disable_notices，但工具返回 skipped（通知被禁用）同样满足通知路
+        skipped_ctx = ToolContext(
+            db=session,
+            retriever=DisabledNoticesRetriever([], [], []),
+            version_resolver=VersionResolver(),
+        )
+        skipped_result = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    _g3_tool_response("search_policy", {"query": "校园卡补办"}),
+                    _g3_tool_response(
+                        "search_notices_and_calendar",
+                        {"query": "校园卡补办", "notice_type": "notice"},
+                    ),
+                    _g3_final_response(),
+                ]
+            ),
+            registry=registry,
+        ).run(
+            AgentState(question=question, slots=QuerySlots(student_type="本科生")),
+            context=skipped_ctx,
+        )
+        assert skipped_result.fallback_to_g2 is False
+        assert skipped_result.state.trace_steps[-1].summary == "已完成检索，未找到相关依据"
+
+
+def test_retrieval_failure_detail_extracts_flat_trace_errors() -> None:
+    flat_failure = {
+        "bm25_status": "error",
+        "bm25_error": "bm25 flat down",
+        "vector_status": "error",
+        "vector_error": "embedding flat down",
+    }
+    assert retrieval_failure_detail(flat_failure) == (
+        "bm25 flat down；embedding flat down"
+    )
+
+    flat_degraded = {
+        "bm25_status": "ok",
+        "vector_status": "error",
+        "vector_error": "embedding timeout",
+    }
+    assert retrieval_failure_detail(flat_degraded) == "检索服务暂时不可用"
+
+    flat_error_only = {
+        "query_embedding": {
+            "status": "error",
+            "error": "query embedding failed",
+        },
+        "bm25_status": "error",
+        "bm25_error": "bm25 flat down",
+    }
+    assert retrieval_failure_detail(flat_error_only) == (
+        "query embedding failed；bm25 flat down"
+    )
+
