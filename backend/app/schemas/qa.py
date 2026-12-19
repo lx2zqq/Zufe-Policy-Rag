@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 QaMode = Literal["G0", "G1", "G2", "G3"]
+QaRecordStatus = Literal["streaming", "completed", "aborted", "failed"]
 RequestQaMode = Literal["AUTO", "G0", "G1", "G2", "G3"]
 AblationMode = Literal["A1", "A2", "A3"]
 SourceType = Literal["正式政策", "时效通知", "办事指南", "校历"]
@@ -104,6 +105,8 @@ class QaRecordItem(BaseModel):
     question: str
     answer: str
     mode: QaMode
+    status: QaRecordStatus = "completed"
+    error_message: str | None = None
     citations: list[Citation]
     trace: dict[str, Any]
     has_version_conflict: bool
@@ -113,6 +116,12 @@ class QaRecordItem(BaseModel):
     completion_tokens: int | None = None
     created_at: datetime
     user_feedback: Literal["helpful", "unhelpful"] | None = None
+
+
+class QaRecordCancelResponse(BaseModel):
+    record_id: int
+    session_id: int
+    status: QaRecordStatus
 
 
 class QaSessionDetailResponse(BaseModel):

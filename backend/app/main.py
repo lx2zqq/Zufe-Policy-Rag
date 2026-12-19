@@ -25,6 +25,7 @@ from app.services.ingestion.notice_sync import (
 )
 from app.services.llm import build_llm_clients
 from app.services.qa.service import QAService
+from app.services.qa.session_store import recover_orphaned_streaming_records
 from app.services.retrieval.bm25_index import bm25_index
 
 logger = logging.getLogger(__name__)
@@ -109,6 +110,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         bm25=bm25_index,
         session_factory=AsyncSessionLocal,
     )
+    try:
+        async with AsyncSessionLocal() as session:
+            recovered = await recover_orphaned_streaming_records(session)
+        if recovered:
+            logger.warning("启动时已将 %s 条遗留 streaming 问答记录收口为 failed", recovered)
+    except Exception:
+        logger.exception("启动时清理遗留 streaming 问答记录失败")
     app.state.notice_sync_service = NoticeSyncService()
     sync_task: asyncio.Task[None] | None = None
     if _background_sync_allowed():
@@ -124,6 +132,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             sync_task.cancel()
             with suppress(asyncio.CancelledError):
                 await sync_task
+        await app.state.qa_service.stream_manager.shutdown()
         await llm_clients.aclose()
         await engine.dispose()
 

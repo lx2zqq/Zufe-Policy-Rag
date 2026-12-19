@@ -85,25 +85,53 @@ const router = createRouter({
   ],
 })
 
+function safeRedirectTarget(raw: unknown): string | null {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')) {
+    return value
+  }
+  return null
+}
+
+function isAuthRejectedError(error: unknown): boolean {
+  return (
+    error instanceof ApiRequestError &&
+    (error.status === 401 || error.status === 403)
+  )
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
 
-  // 已有 Token 时静默校验，仅鉴权失败清理登录态；网络或服务异常保留登录态。
+  // 已有 Token 时校验用户；瞬时网络/5xx 异常自动重试一次，不误清理登录态。
   if (auth.token && !auth.user) {
     try {
       await auth.fetchCurrentUser()
     } catch (error) {
-      if (
-        error instanceof ApiRequestError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (isAuthRejectedError(error)) {
         auth.logout()
+      } else {
+        await delay(500)
+        try {
+          await auth.fetchCurrentUser()
+        } catch (retryError) {
+          if (isAuthRejectedError(retryError)) {
+            auth.logout()
+          }
+        }
       }
     }
   }
 
   if (to.name === 'login' && auth.isAuthenticated && !auth.loggingOut) {
-    return { name: 'chat' }
+    const redirectTarget = safeRedirectTarget(to.query.redirect)
+    return redirectTarget ?? { name: 'chat' }
   }
 
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
@@ -113,12 +141,21 @@ router.beforeEach(async (to) => {
     }
   }
 
-  if (to.meta.adminOnly && !auth.isAdmin) {
-    ElMessage.warning({
-      message: '仅管理员可访问管理页面，已返回问答',
-      grouping: true,
-    })
-    return { name: 'chat' }
+  if (to.meta.adminOnly) {
+    // 仅在明确拿到用户信息且非管理员时踢回问答页；网络异常导致 user 为空时留在原页由页面重试。
+    if (auth.user && !auth.isAdmin) {
+      ElMessage.warning({
+        message: '仅管理员可访问管理页面，已返回问答',
+        grouping: true,
+      })
+      return { name: 'chat' }
+    }
+    if (!auth.user) {
+      ElMessage.warning({
+        message: '暂时无法验证管理员身份，请稍后重试',
+        grouping: true,
+      })
+    }
   }
 
   return true

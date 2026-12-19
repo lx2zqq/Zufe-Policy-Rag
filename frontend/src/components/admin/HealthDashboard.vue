@@ -48,6 +48,13 @@ const needsRebuild = computed(() => {
   return Boolean(report && (missingVectors.value > 0 || !report.bm25_synced))
 })
 
+const isSyncRunning = computed(
+  () => props.busy === 'sync' || Boolean(props.syncStatus?.running),
+)
+const syncDisabled = computed(
+  () => Boolean(props.busy) || Boolean(props.syncStatus?.running),
+)
+
 function handleSyncCommand(command: string | number | object): void {
   if (command === 'full_semester') {
     emit('sync-notices', 'full_semester')
@@ -374,11 +381,11 @@ const metrics = computed<KpiItem[]>(() => {
             type="primary"
             trigger="click"
             placement="bottom-end"
-            :disabled="Boolean(busy)"
+            :disabled="syncDisabled"
             @click="emit('sync-notices', 'incremental')"
             @command="handleSyncCommand"
           >
-            {{ busy === 'sync' ? '同步中…' : '同步最新通知' }}
+            {{ isSyncRunning ? '同步进行中…' : '同步最新通知' }}
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="full_semester">

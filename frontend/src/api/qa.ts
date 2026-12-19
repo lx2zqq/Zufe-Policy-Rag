@@ -1,8 +1,10 @@
 import type { Rating } from './feedback'
 import http from './http'
-import { postSSE } from './sse'
+import { getSSE, postSSE } from './sse'
+import type { SSEMessage } from './sse'
 
 export type QaMode = 'G0' | 'G1' | 'G2' | 'G3'
+export type QaRecordStatus = 'streaming' | 'completed' | 'aborted' | 'failed'
 export type RequestQaMode = QaMode | 'AUTO'
 export type AblationMode = 'A1' | 'A2' | 'A3'
 export type CitationSourceType = '正式政策' | '时效通知' | '办事指南' | '校历'
@@ -78,6 +80,8 @@ export interface QaRecordItem {
   question: string
   answer: string
   mode: QaMode
+  status?: QaRecordStatus
+  error_message?: string | null
   citations: Citation[]
   trace: Record<string, unknown>
   has_version_conflict: boolean
@@ -87,6 +91,17 @@ export interface QaRecordItem {
   completion_tokens: number | null
   created_at: string
   user_feedback: Rating | null
+}
+
+export interface QaRecordCancelResponse {
+  record_id: number
+  session_id: number
+  status: QaRecordStatus
+}
+
+export interface StreamSessionPayload {
+  session_id: number
+  record_id: number
 }
 
 export interface QaSessionDetailResponse {
@@ -117,6 +132,7 @@ export interface StreamTracePayload {
 }
 
 export interface StreamDonePayload {
+  status?: QaRecordStatus
   qa_record_id: number | null
   record_id?: number | null
   session_id: number | null
@@ -143,12 +159,54 @@ export interface StreamDonePayload {
 }
 
 export interface StreamHandlers {
+  onSession?: (payload: StreamSessionPayload) => void
   onTrace?: (payload: StreamTracePayload) => void
   onCitations?: (citations: Citation[]) => void
   onClarification?: (clarification: Clarification) => void
   onToken?: (delta: string) => void
   onDone?: (payload: StreamDonePayload) => void
   onError?: (error: Error) => void
+}
+
+function createSseEventDispatcher(
+  handlers: StreamHandlers,
+): (message: SSEMessage) => void {
+  return (message: SSEMessage) => {
+    let data: unknown
+    try {
+      data = JSON.parse(message.data)
+    } catch {
+      handlers.onError?.(new Error('流式事件解析失败'))
+      return
+    }
+    switch (message.event) {
+      case 'session':
+        handlers.onSession?.(data as StreamSessionPayload)
+        break
+      case 'trace':
+        handlers.onTrace?.(data as StreamTracePayload)
+        break
+      case 'citations':
+        handlers.onCitations?.((data as { citations: Citation[] }).citations ?? [])
+        break
+      case 'clarification':
+        handlers.onClarification?.(data as Clarification)
+        break
+      case 'token':
+        handlers.onToken?.((data as { delta: string }).delta ?? '')
+        break
+      case 'done':
+        handlers.onDone?.(data as StreamDonePayload)
+        break
+      case 'error': {
+        const error = data as { message?: string }
+        handlers.onError?.(new Error(error.message || '流式回答失败，请稍后重试'))
+        break
+      }
+      default:
+        break
+    }
+  }
 }
 
 export async function askQuestion(payload: AskRequest): Promise<AskResponse> {
@@ -163,40 +221,28 @@ export async function streamAsk(
 ): Promise<void> {
   await postSSE('/qa/stream', payload, {
     signal,
-    onEvent: (message) => {
-      let data: unknown
-      try {
-        data = JSON.parse(message.data)
-      } catch {
-        handlers.onError?.(new Error('流式事件解析失败'))
-        return
-      }
-      switch (message.event) {
-        case 'trace':
-          handlers.onTrace?.(data as StreamTracePayload)
-          break
-        case 'citations':
-          handlers.onCitations?.((data as { citations: Citation[] }).citations ?? [])
-          break
-        case 'clarification':
-          handlers.onClarification?.(data as Clarification)
-          break
-        case 'token':
-          handlers.onToken?.((data as { delta: string }).delta ?? '')
-          break
-        case 'done':
-          handlers.onDone?.(data as StreamDonePayload)
-          break
-        case 'error': {
-          const error = data as { message?: string }
-          handlers.onError?.(new Error(error.message || '流式回答失败，请稍后重试'))
-          break
-        }
-        default:
-          break
-      }
-    },
+    onEvent: createSseEventDispatcher(handlers),
   })
+}
+
+export async function resumeRecordStream(
+  recordId: number,
+  handlers: StreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  await getSSE(`/qa/records/${recordId}/stream`, {
+    signal,
+    onEvent: createSseEventDispatcher(handlers),
+  })
+}
+
+export async function cancelRecordStream(
+  recordId: number,
+): Promise<QaRecordCancelResponse> {
+  const { data } = await http.post<QaRecordCancelResponse>(
+    `/qa/records/${recordId}/cancel`,
+  )
+  return data
 }
 
 export async function listSessions(): Promise<QaSessionListResponse> {

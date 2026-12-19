@@ -39,8 +39,13 @@ const cachedViews = [
 const keepAliveKey = computed(() => auth.user?.id ?? 'guest')
 
 const visibleNav = computed(() => navItems.filter((item) => !item.adminOnly || auth.isAdmin))
-const userInitial = computed(() => auth.user?.username.slice(0, 1).toUpperCase() ?? '访')
+const userInitial = computed(() =>
+  auth.user?.username.slice(0, 1).toUpperCase() ?? (auth.isAuthenticated ? '…' : '访'),
+)
 const userMeta = computed(() => {
+  if (auth.isAuthenticated && !auth.user) {
+    return auth.userLoadError ? '身份校验暂不可用' : '正在加载资料'
+  }
   const parts = [auth.isAdmin ? '管理员' : '学生']
   if (auth.user?.grade) {
     parts.push(`${auth.user.grade}级`)
@@ -117,7 +122,12 @@ function goLogin(): void {
           <template #dropdown>
             <el-dropdown-menu class="user-menu">
               <li class="user-summary">
-                <strong>{{ auth.user?.username ?? '未登录' }}</strong>
+                <strong>
+                  {{
+                    auth.user?.username ??
+                    (auth.isAuthenticated ? (auth.userLoadError ? '连接异常' : '加载中…') : '未登录')
+                  }}
+                </strong>
                 <span>{{ userMeta }}</span>
               </li>
               <el-dropdown-item @click="openProfile">个人设置</el-dropdown-item>

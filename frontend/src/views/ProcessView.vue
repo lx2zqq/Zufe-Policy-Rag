@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, nextTick, onActivated, onMounted, ref } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { listAssistanceScenarios } from '@/api/assistance'
@@ -39,6 +39,7 @@ const activeId = ref<number | null>(null)
 const detailRef = ref<HTMLElement | null>(null)
 // 递增请求序号：静默刷新与用户切换并发时，只接受最后一次请求的响应。
 let loadRequestSeq = 0
+let viewActive = true
 
 const categories = computed(() => {
   const values = Array.from(
@@ -120,13 +121,89 @@ const stepsAllMissing = computed(() => {
   )
 })
 
+function readQueryString(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function routeProcessId(): number | null {
+  const text = readQueryString(route.query.id)
+  if (!text) {
+    return null
+  }
+  const parsed = Number(text)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+function syncRouteQuery(): void {
+  if (route.name !== 'processes') {
+    return
+  }
+  const nextCategory = activeCategory.value !== '全部' ? activeCategory.value : undefined
+  const nextId = activeId.value ? String(activeId.value) : undefined
+  const currentCategory = readQueryString(route.query.category) || undefined
+  const currentId = readQueryString(route.query.id) || undefined
+  if (currentCategory === nextCategory && currentId === nextId) {
+    return
+  }
+  const nextQuery = { ...route.query }
+  if (nextCategory) {
+    nextQuery.category = nextCategory
+  } else {
+    delete nextQuery.category
+  }
+  if (nextId) {
+    nextQuery.id = nextId
+  } else {
+    delete nextQuery.id
+  }
+  void router.replace({ path: route.path, query: nextQuery })
+}
+
+function applyRouteSelectionFromLoaded(): void {
+  const targetCategory = readQueryString(route.query.category)
+  const targetId = routeProcessId()
+  if (
+    targetCategory &&
+    processes.value.some((item) => item.category === targetCategory)
+  ) {
+    activeCategory.value = targetCategory
+  } else {
+    activeCategory.value = '全部'
+  }
+  if (targetId !== null && processes.value.some((item) => item.id === targetId)) {
+    const matched = processes.value.find((item) => item.id === targetId)
+    if (
+      matched &&
+      activeCategory.value !== '全部' &&
+      matched.category !== activeCategory.value
+    ) {
+      activeCategory.value = matched.category ?? '全部'
+    }
+    activeId.value = targetId
+  } else {
+    activeId.value = filteredProcesses.value[0]?.id ?? null
+  }
+  syncRouteQuery()
+}
+
 onMounted(() => {
   void loadProcesses()
   void loadScenarios()
 })
 
+onDeactivated(() => {
+  viewActive = false
+})
+
 onActivated(() => {
   if (route.name === 'processes') {
+    if (
+      Object.keys(route.query).length === 0 &&
+      (activeCategory.value !== '全部' || activeId.value !== null)
+    ) {
+      syncRouteQuery()
+    }
     const pending = assistance.consumePendingRestore('processes')
     if (pending && auth.isAuthenticated) {
       activeRuleKey.value = pending.ruleKey
@@ -142,7 +219,23 @@ onActivated(() => {
     seenAssistanceVersion.value = freshness.assistanceRulesVersion
     void loadScenarios()
   }
+  viewActive = true
 })
+
+watch(
+  () => [route.query.category, route.query.id],
+  () => {
+    if (!viewActive || route.name !== 'processes' || !processes.value.length) {
+      return
+    }
+    const targetCategory = readQueryString(route.query.category) || '全部'
+    const targetId = routeProcessId()
+    if (targetCategory === activeCategory.value && targetId === activeId.value) {
+      return
+    }
+    applyRouteSelectionFromLoaded()
+  },
+)
 
 async function loadScenarios(): Promise<void> {
   try {
@@ -178,9 +271,10 @@ async function loadProcesses(
       const kept = filteredProcesses.value.some((item) => item.id === previousId)
       if (!kept) {
         activeId.value = filteredProcesses.value[0]?.id ?? null
+        syncRouteQuery()
       }
     } else {
-      activeId.value = processes.value[0]?.id ?? null
+      applyRouteSelectionFromLoaded()
     }
   } catch (error) {
     if (requestId !== loadRequestSeq) {
@@ -200,13 +294,13 @@ async function loadProcesses(
 function selectCategory(category: string): void {
   activeCategory.value = category
   const first = filteredProcesses.value[0]
-  if (first) {
-    activeId.value = first.id
-  }
+  activeId.value = first?.id ?? null
+  syncRouteQuery()
 }
 
 function selectProcess(item: ProcessChecklistItem): void {
   activeId.value = item.id
+  syncRouteQuery()
   if (window.matchMedia('(max-width: 860px)').matches) {
     void nextTick(() => {
       detailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })

@@ -8,10 +8,10 @@ import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import AppError
-from app.models.qa import QaSession
+from app.models.qa import QaRecord, QaSession
 from app.services.agent.tools import build_default_registry
 from app.services.qa.ablation import AblationConfig, resolve_mode
 from app.services.qa.pipelines import (
@@ -39,12 +39,24 @@ from app.services.qa.router import route_query
 from app.services.qa.session_store import (
     check_prior_clarification,
     check_session_access,
+    create_streaming_qa_record,
+    finalize_qa_record,
+    mark_qa_record_terminal,
     maybe_refine_session_title,
     persist_qa_record,
     read_prior_context,
     resolve_qa_session,
 )
-from app.services.qa.stream_bridge import StreamEvent, stream_pipeline_events
+from app.services.qa.stream_bridge import (
+    StreamEvent,
+    StreamRun,
+    StreamRunManager,
+    build_aborted_payload,
+    build_done_payload,
+    build_error_payload,
+    stream_pipeline_events,
+    subscribe_run_events,
+)
 from app.services.retrieval.bm25_index import bm25_index
 from app.services.retrieval.hybrid_retriever import HybridRetriever
 from app.services.retrieval.slot_extractor import extract_slots
@@ -87,9 +99,10 @@ class QAService:
         self.version_resolver = version_resolver or VersionResolver()
         self.registry_factory = registry_factory
         self.agent_max_steps = agent_max_steps
-        # 独立会话工厂供后台标题精炼使用，避免阻塞 SSE done 与主请求事务。
+        # 独立会话工厂供后台标题精炼与流式解耦任务使用，避免阻塞主请求事务。
         self.session_factory = session_factory
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self.stream_manager = StreamRunManager()
 
     async def ask(
         self,
@@ -196,6 +209,315 @@ class QAService:
             started=started,
         )
 
+    def _resolve_session_factory(self, db: AsyncSession) -> Any:
+        if self.session_factory is not None:
+            return self.session_factory
+        async_bind = getattr(db, "bind", None)
+        if async_bind is not None and hasattr(async_bind, "sync_engine"):
+            return async_sessionmaker(
+                bind=async_bind,
+                class_=AsyncSession,
+                expire_on_commit=False,
+                autoflush=False,
+            )
+        from app.core.database import AsyncSessionLocal
+
+        return AsyncSessionLocal
+
+    async def start_stream(
+        self,
+        db: AsyncSession,
+        *,
+        question: str,
+        mode: str,
+        session_id: int | None = None,
+        grade: str | None = None,
+        student_type: str | None = None,
+        student_type_explicit: bool = False,
+        user_id: int | None = None,
+        clarification_asked: bool = False,
+        ablation: str | AblationConfig | None = None,
+    ) -> StreamRun:
+        """先提交占位会话与记录，再启动与 SSE 订阅解耦的后台生成任务。"""
+
+        started = time.perf_counter()
+        normalized_question = question.strip()
+        try:
+            resolved = resolve_mode(mode, ablation)
+        except ValueError as exc:
+            raise AppError(422, "INVALID_MODE", str(exc)) from exc
+
+        slots = extract_slots(
+            normalized_question,
+            grade_hint=grade,
+            student_type_hint=student_type,
+            student_type_explicit=student_type_explicit,
+        )
+        # qa_records.mode 受 CHECK (mode IN ('G0','G1','G2','G3')) 约束，AUTO 预占位先记 G3。
+        initial_mode = (
+            "G3" if resolved.execution_mode == "AUTO" else resolved.execution_mode
+        )
+        qa_session, record = await create_streaming_qa_record(
+            db,
+            session_id=session_id,
+            user_id=user_id,
+            question=normalized_question,
+            mode=initial_mode,
+            slots=slots,
+            initial_trace={
+                "requested_mode": resolved.requested_mode,
+                "execution_mode": initial_mode,
+                "clarification_asked": clarification_asked,
+            },
+        )
+        bg_session_factory = self._resolve_session_factory(db)
+        run = StreamRun(
+            record_id=record.id,
+            session_id=qa_session.id,
+            user_id=user_id,
+            mode=initial_mode,
+            requested_mode=resolved.requested_mode,
+            started_at=started,
+        )
+        self.stream_manager.register(run)
+
+        async def _emit(kind: str, data: dict[str, Any]) -> None:
+            run.record_and_broadcast(StreamEvent(kind, data))
+
+        hooks = PipelineHooks(
+            on_trace=lambda data: _emit("trace", data),
+            on_citations=lambda data: _emit("citations", {"citations": data}),
+            on_clarification=lambda data: _emit("clarification", data),
+            on_token=lambda data: _emit("token", {"delta": data}),
+        )
+
+        async def _persist_terminal(
+            *,
+            status: str,
+            error_code: str,
+            error_message: str | None,
+            settle_status: str,
+        ) -> None:
+            partial_trace: dict[str, Any] = {
+                "requested_mode": run.requested_mode,
+                "execution_mode": run.mode,
+                "clarification_asked": clarification_asked,
+                "steps": run.build_persisted_steps(settle_status),
+                "evidence_counts": run.evidence_counts
+                or {"policy": 0, "notice": 0, "total": 0},
+            }
+            if run.clarification is not None:
+                partial_trace["clarification"] = run.clarification
+            if status == "failed" and error_message:
+                partial_trace["error"] = {
+                    "code": error_code,
+                    "message": error_message,
+                }
+            try:
+                async with bg_session_factory() as cleanup_db:
+                    await mark_qa_record_terminal(
+                        cleanup_db,
+                        record_id=run.record_id,
+                        status="aborted" if status == "aborted" else "failed",
+                        answer=run.accumulated_text,
+                        citations=list(run.latest_citations or []),
+                        trace=partial_trace,
+                        latency_ms=run.elapsed_ms(),
+                        error_message=error_message,
+                    )
+            except Exception:
+                logger.exception(
+                    "流式问答终态落库失败 record_id=%s status=%s",
+                    run.record_id,
+                    status,
+                )
+
+        async def _background_runner() -> None:
+            try:
+                async with bg_session_factory() as bg_db:
+                    prior_context = await read_prior_context(
+                        bg_db,
+                        run.session_id,
+                        exclude_record_id=run.record_id,
+                    )
+                    outcome = await self._execute(
+                        bg_db,
+                        question=normalized_question,
+                        mode=mode,
+                        slots=slots,
+                        clarification_asked=clarification_asked,
+                        prior_context=prior_context,
+                        hooks=hooks,
+                        stream_tokens=True,
+                        ablation=ablation,
+                    )
+                    effective_mode = str(
+                        outcome.trace.get("execution_mode", initial_mode)
+                    )
+                    run.mode = effective_mode
+                    metrics = build_result_metrics(outcome, started)
+                    trace, _, latency_ms, prompt_tokens, completion_tokens = metrics
+                    persisted = await finalize_qa_record(
+                        bg_db,
+                        record_id=run.record_id,
+                        mode=effective_mode,
+                        slots=slots,
+                        outcome=outcome,
+                        trace=trace,
+                        latency_ms=latency_ms,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        status="completed",
+                    )
+                    if persisted is None:
+                        run.finish(
+                            StreamEvent(
+                                "done",
+                                build_error_payload(
+                                    "RECORD_DELETED",
+                                    "会话已被删除",
+                                    session_id=run.session_id,
+                                    record_id=run.record_id,
+                                    mode=effective_mode,
+                                    latency_ms=latency_ms,
+                                ),
+                            )
+                        )
+                        return
+                    result = build_qaresult(
+                        outcome,
+                        metrics=metrics,
+                        mode=effective_mode,
+                        session_id=run.session_id,
+                        record_id=persisted.id,
+                    )
+                    run.finish(StreamEvent("done", build_done_payload(result)))
+                    self._schedule_title_refinement(
+                        session_id=run.session_id,
+                        question=normalized_question,
+                        session_factory=bg_session_factory,
+                    )
+            except asyncio.CancelledError:
+                await _persist_terminal(
+                    status="aborted",
+                    error_code="STREAM_ABORTED",
+                    error_message="已停止生成",
+                    settle_status="skipped",
+                )
+                run.finish(
+                    StreamEvent(
+                        "done",
+                        build_aborted_payload(
+                            session_id=run.session_id,
+                            record_id=run.record_id,
+                            mode=run.mode,
+                            answer=run.accumulated_text,
+                            citations=list(run.latest_citations or []),
+                            latency_ms=run.elapsed_ms(),
+                            evidence_counts=run.evidence_counts,
+                        ),
+                    )
+                )
+            except AppError as exc:
+                await _persist_terminal(
+                    status="failed",
+                    error_code=exc.code,
+                    error_message=exc.message,
+                    settle_status="error",
+                )
+                run.finish(
+                    StreamEvent(
+                        "done",
+                        build_error_payload(
+                            exc.code,
+                            exc.message,
+                            session_id=run.session_id,
+                            record_id=run.record_id,
+                            answer=run.accumulated_text,
+                            citations=run.latest_citations,
+                            mode=run.mode,
+                            latency_ms=run.elapsed_ms(),
+                        ),
+                    )
+                )
+            except Exception:
+                logger.exception(
+                    "后台 SSE 问答流水线异常 record_id=%s",
+                    run.record_id,
+                )
+                message = "流式回答生成失败，请稍后重试"
+                await _persist_terminal(
+                    status="failed",
+                    error_code="STREAM_ERROR",
+                    error_message=message,
+                    settle_status="error",
+                )
+                run.finish(
+                    StreamEvent(
+                        "done",
+                        build_error_payload(
+                            "STREAM_ERROR",
+                            message,
+                            session_id=run.session_id,
+                            record_id=run.record_id,
+                            answer=run.accumulated_text,
+                            citations=run.latest_citations,
+                            mode=run.mode,
+                            latency_ms=run.elapsed_ms(),
+                        ),
+                    )
+                )
+            finally:
+                if not run.finished:
+                    run.finish(
+                        StreamEvent(
+                            "done",
+                            build_error_payload(
+                                "STREAM_ERROR",
+                                "流式回答已中断，请稍后重试",
+                                session_id=run.session_id,
+                                record_id=run.record_id,
+                                answer=run.accumulated_text,
+                                citations=run.latest_citations,
+                                mode=run.mode,
+                                latency_ms=run.elapsed_ms(),
+                            ),
+                        )
+                    )
+                self.stream_manager.schedule_eviction(run.record_id)
+
+        run.task = asyncio.create_task(
+            _background_runner(),
+            name=f"qa-stream-run-{run.record_id}",
+        )
+        return run
+
+    async def cancel_record_stream(
+        self,
+        db: AsyncSession,
+        *,
+        record_id: int,
+    ) -> QaRecord | None:
+        """显式取消指定记录的后台流式任务并确保数据库中状态为 aborted。"""
+
+        await self.stream_manager.cancel(record_id)
+        db.expire_all()
+        record = await db.get(QaRecord, record_id)
+        if record is None:
+            return None
+        if record.status == "streaming":
+            record = await mark_qa_record_terminal(
+                db,
+                record_id=record_id,
+                status="aborted",
+                answer=record.answer or "",
+                citations=list(record.citations_json or []),
+                trace=dict(record.trace_json or {}),
+                latency_ms=record.latency_ms,
+                error_message="已停止生成",
+            )
+        return record
+
     async def stream_ask(
         self,
         db: AsyncSession,
@@ -213,7 +535,24 @@ class QAService:
     ) -> AsyncIterator[StreamEvent]:
         """以队列桥接流水线回调，实时产出标准 SSE 事件。"""
 
-        async def run(hooks: PipelineHooks) -> QAResult:
+        if persist:
+            run = await self.start_stream(
+                db,
+                question=question,
+                mode=mode,
+                session_id=session_id,
+                grade=grade,
+                student_type=student_type,
+                student_type_explicit=student_type_explicit,
+                user_id=user_id,
+                clarification_asked=clarification_asked,
+                ablation=ablation,
+            )
+            async for event in subscribe_run_events(run):
+                yield event
+            return
+
+        async def run_ephemeral(hooks: PipelineHooks) -> QAResult:
             started = time.perf_counter()
             normalized_question = question.strip()
             slots = extract_slots(
@@ -222,50 +561,26 @@ class QAService:
                 student_type_hint=student_type,
                 student_type_explicit=student_type_explicit,
             )
-            qa_session: QaSession | None = None
-            if persist:
-                qa_session = await resolve_qa_session(
-                    db,
-                    session_id=session_id,
-                    user_id=user_id,
-                    question=normalized_question,
-                )
-                # 仅认本次请求显式标记，避免“上一条是反问”被误当成用户已回答。
-                effective_clarification = clarification_asked
-                prior_context = await read_prior_context(db, qa_session.id)
-            else:
-                effective_clarification = clarification_asked
-                prior_context = []
             outcome = await self._execute(
                 db,
                 question=normalized_question,
                 mode=mode,
                 slots=slots,
-                clarification_asked=effective_clarification,
-                prior_context=prior_context,
+                clarification_asked=clarification_asked,
+                prior_context=[],
                 hooks=hooks,
                 stream_tokens=True,
                 ablation=ablation,
             )
-            if qa_session is None:
-                return build_qaresult(
-                    outcome,
-                    metrics=build_result_metrics(outcome, started),
-                    mode=str(outcome.trace.get("execution_mode", mode)),
-                    session_id=None,
-                    record_id=None,
-                )
-            return await self._persist(
-                db,
-                qa_session=qa_session,
-                question=normalized_question,
+            return build_qaresult(
+                outcome,
+                metrics=build_result_metrics(outcome, started),
                 mode=str(outcome.trace.get("execution_mode", mode)),
-                slots=slots,
-                outcome=outcome,
-                started=started,
+                session_id=None,
+                record_id=None,
             )
 
-        async for event in stream_pipeline_events(db, run):
+        async for event in stream_pipeline_events(db, run_ephemeral):
             yield event
 
     async def _execute(
@@ -583,15 +898,22 @@ class QAService:
             record_id=record.id,
         )
 
-    def _schedule_title_refinement(self, *, session_id: int, question: str) -> None:
-        if self.session_factory is None:
+    def _schedule_title_refinement(
+        self,
+        *,
+        session_id: int,
+        question: str,
+        session_factory: Any = None,
+    ) -> None:
+        effective_factory = self.session_factory or session_factory
+        if effective_factory is None:
             return
         if self.deepseek is None or not getattr(self.deepseek, "is_configured", False):
             return
 
         async def runner() -> None:
             try:
-                async with self.session_factory() as background_db:
+                async with effective_factory() as background_db:
                     qa_session = await background_db.get(QaSession, session_id)
                     if qa_session is None:
                         return

@@ -26,8 +26,13 @@ class QaRecord(Base, CreatedAtMixin):
     __tablename__ = "qa_records"
     __table_args__ = (
         CheckConstraint("mode IN ('G0', 'G1', 'G2', 'G3')", name="mode"),
+        CheckConstraint(
+            "status IN ('streaming', 'completed', 'aborted', 'failed')",
+            name="status",
+        ),
         Index("ix_qa_records_session_created", "session_id", "created_at"),
         Index("ix_qa_records_mode", "mode"),
+        Index("ix_qa_records_status", "status"),
     )
 
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
@@ -37,6 +42,13 @@ class QaRecord(Base, CreatedAtMixin):
     question: Mapped[str] = mapped_column(Text, nullable=False)
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     mode: Mapped[str] = mapped_column(String(2), nullable=False, default="G3", server_default="G3")
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="completed",
+        server_default=text("'completed'"),
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     slots_json: Mapped[dict[str, Any]] = mapped_column(
         JSON_TYPE, nullable=False, default=dict, server_default=text("'{}'")
     )

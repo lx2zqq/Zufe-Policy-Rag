@@ -23,6 +23,8 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(readToken())
   const user = ref<User | null>(null)
   const loading = ref(false)
+  const userLoading = ref(false)
+  const userLoadError = ref('')
   const loggingOut = ref(false)
 
   const isAuthenticated = computed(() => Boolean(token.value))
@@ -35,6 +37,7 @@ export const useAuthStore = defineStore('auth', () => {
   function applySession(session: AuthResponse): void {
     token.value = session.access_token
     user.value = session.user
+    userLoadError.value = ''
     saveToken(session.access_token)
   }
 
@@ -69,9 +72,21 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function fetchCurrentUser(): Promise<User> {
-    const currentUser = await fetchMeApi()
-    user.value = currentUser
-    return currentUser
+    userLoading.value = true
+    userLoadError.value = ''
+    try {
+      const currentUser = await fetchMeApi()
+      user.value = currentUser
+      return currentUser
+    } catch (error) {
+      userLoadError.value =
+        error instanceof Error && error.message
+          ? error.message
+          : '用户信息暂时无法加载，请检查网络'
+      throw error
+    } finally {
+      userLoading.value = false
+    }
   }
 
   async function updateProfile(payload: ProfileUpdatePayload): Promise<User> {
@@ -102,6 +117,7 @@ export const useAuthStore = defineStore('auth', () => {
   function logout(): void {
     token.value = null
     user.value = null
+    userLoadError.value = ''
     clearToken()
     useChatStore().reset()
     useFreshnessStore().reset()
@@ -122,6 +138,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
     token.value = nextToken
     user.value = null
+    userLoadError.value = ''
     useChatStore().reset()
     useFreshnessStore().reset()
     useAssistanceStore().reset()
@@ -140,6 +157,8 @@ export const useAuthStore = defineStore('auth', () => {
     token,
     user,
     loading,
+    userLoading,
+    userLoadError,
     loggingOut,
     isAuthenticated,
     isAdmin,

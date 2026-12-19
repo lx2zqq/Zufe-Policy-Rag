@@ -60,6 +60,13 @@ const redirectHint = computed(() => {
 function switchMode(nextMode: AuthMode): void {
   mode.value = nextMode
   errorMessage.value = ''
+  const nextQuery = { ...route.query }
+  if (nextMode === 'register') {
+    nextQuery.mode = 'register'
+  } else {
+    delete nextQuery.mode
+  }
+  void router.replace({ path: route.path, query: nextQuery })
 }
 
 function redirectAfterAuth(): string {

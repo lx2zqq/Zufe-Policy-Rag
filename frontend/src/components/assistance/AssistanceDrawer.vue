@@ -22,6 +22,7 @@ import { createTask, TASK_ITEM_TYPE_LABELS } from '@/api/tasks'
 import type { PersonalTask } from '@/api/tasks'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
+import { useBeforeUnloadGuard } from '@/composables/useBeforeUnloadGuard'
 import { useAssistanceStore } from '@/stores/assistance'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage } from '@/utils/display'
@@ -66,6 +67,8 @@ const previewedRevision = ref(-1)
 const saving = ref(false)
 const creatingTask = ref(false)
 const savedEvaluation = ref<EvaluationDetailResponse | null>(null)
+
+useBeforeUnloadGuard(() => saving.value || creatingTask.value)
 
 let schemaSeq = 0
 let previewSeq = 0

@@ -2185,14 +2185,14 @@ async def test_stream_invalid_session_returns_unified_error(
     assert response.json()["code"] == "SESSION_NOT_FOUND"
 
 
-def test_openapi_contains_all_66_operations() -> None:
+def test_openapi_contains_all_68_operations() -> None:
     spec = create_app().openapi()
     operations = {
         (method.upper(), path)
         for path, methods in spec["paths"].items()
         for method in methods
     }
-    assert len(operations) == 66
+    assert len(operations) == 68
     expected = {
         ("PATCH", "/api/v1/auth/me"),
         ("POST", "/api/v1/auth/change-password"),
@@ -2203,6 +2203,8 @@ def test_openapi_contains_all_66_operations() -> None:
         ("POST", "/api/v1/admin/notices/auth-session"),
         ("POST", "/api/v1/qa/ask"),
         ("POST", "/api/v1/qa/stream"),
+        ("GET", "/api/v1/qa/records/{record_id}/stream"),
+        ("POST", "/api/v1/qa/records/{record_id}/cancel"),
         ("GET", "/api/v1/qa/sessions"),
         ("GET", "/api/v1/qa/sessions/{session_id}"),
         ("DELETE", "/api/v1/qa/sessions/{session_id}"),

@@ -3,6 +3,7 @@ import {
   computed,
   onActivated,
   onBeforeUnmount,
+  onDeactivated,
   onMounted,
   reactive,
   ref,
@@ -77,6 +78,7 @@ const expandedIds = ref<number[]>([])
 const calendarExpandedIds = ref<number[]>([])
 let searchTimer: number | undefined
 let loadRequestSeq = 0
+let viewActive = true
 
 const calendarNotices = ref<NoticeListItem[]>([])
 const calendarLoading = ref(false)
@@ -90,14 +92,115 @@ const calendarYear = computed(() => {
   return ''
 })
 
-onMounted(() => {
-  const keyword = routeKeyword()
-  if (keyword) {
-    filters.keyword = keyword
-    filters.source = ''
-    // 从办事清单跳到往期来源通知时，关闭“本学期”筛选避免显示空页。
-    filters.semesterOnly = false
+const VALID_SOURCES = new Set<NoticeSourcePortal>(['open', 'zufe', 'xsgl', 'jwc'])
+
+function readQueryString(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function readQueryPage(raw: unknown): number {
+  const parsed = Number(readQueryString(raw))
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 1
+}
+
+function readRouteSemesterOnly(): boolean | null {
+  const raw = readQueryString(route.query.semesterOnly)
+  if (raw === '0' || raw === 'false') {
+    return false
   }
+  if (raw === '1' || raw === 'true') {
+    return true
+  }
+  return null
+}
+
+function hydrateFromRoute(): boolean {
+  let changed = false
+  const keyword = readQueryString(route.query.keyword)
+  const rawSource = readQueryString(route.query.source)
+  const nextSource: NoticeSourcePortal | '' = VALID_SOURCES.has(rawSource as NoticeSourcePortal)
+    ? (rawSource as NoticeSourcePortal)
+    : ''
+  const explicitSemester = readRouteSemesterOnly()
+  // 从办事清单跳往 /notices?keyword=... 且未显式指定 semesterOnly 时，默认放开本学期筛选。
+  const nextSemesterOnly =
+    explicitSemester !== null ? explicitSemester : !keyword
+  const nextPage = readQueryPage(route.query.page)
+
+  if (filters.keyword !== keyword) {
+    filters.keyword = keyword
+    changed = true
+  }
+  if (filters.source !== nextSource) {
+    filters.source = nextSource
+    changed = true
+  }
+  if (filters.semesterOnly !== nextSemesterOnly) {
+    filters.semesterOnly = nextSemesterOnly
+    changed = true
+  }
+  if (result.value.page !== nextPage) {
+    result.value.page = nextPage
+    changed = true
+  }
+  return changed
+}
+
+function syncRouteQuery(): void {
+  if (route.name !== 'notices') {
+    return
+  }
+  const keyword = filters.keyword.trim()
+  const nextSource = filters.source || undefined
+  const nextKeyword = keyword || undefined
+  // 默认仅看本学期：无 keyword 时省略；有 keyword 时显式标记，避免刷新被误判为外链跳转。
+  const nextSemester = filters.semesterOnly
+    ? keyword
+      ? '1'
+      : undefined
+    : '0'
+  const nextPage = result.value.page > 1 ? String(result.value.page) : undefined
+
+  const currentSource = readQueryString(route.query.source) || undefined
+  const currentKeyword = readQueryString(route.query.keyword) || undefined
+  const currentSemester = readQueryString(route.query.semesterOnly) || undefined
+  const currentPage = readQueryString(route.query.page) || undefined
+  if (
+    currentSource === nextSource &&
+    currentKeyword === nextKeyword &&
+    currentSemester === nextSemester &&
+    currentPage === nextPage
+  ) {
+    return
+  }
+
+  const nextQuery = { ...route.query }
+  if (nextSource) {
+    nextQuery.source = nextSource
+  } else {
+    delete nextQuery.source
+  }
+  if (nextKeyword) {
+    nextQuery.keyword = nextKeyword
+  } else {
+    delete nextQuery.keyword
+  }
+  if (nextSemester) {
+    nextQuery.semesterOnly = nextSemester
+  } else {
+    delete nextQuery.semesterOnly
+  }
+  if (nextPage) {
+    nextQuery.page = nextPage
+  } else {
+    delete nextQuery.page
+  }
+  void router.replace({ path: route.path, query: nextQuery })
+}
+
+onMounted(() => {
+  hydrateFromRoute()
   void loadNotices()
   void loadCalendar()
 })
@@ -108,34 +211,60 @@ onBeforeUnmount(() => {
   }
 })
 
+onDeactivated(() => {
+  viewActive = false
+})
+
 onActivated(() => {
-  // 缓存页重新激活时补处理带 keyword 进入的场景，并同步管理端改动。
-  const keywordApplied =
-    route.name === 'notices' ? applyRouteKeyword(true) : false
+  // 缓存页重新激活时补处理带筛选/keyword 进入的场景，恢复无 query 返回的筛选 URL，并同步管理端改动。
+  let routeApplied = false
+  if (route.name === 'notices') {
+    if (Object.keys(route.query).length === 0) {
+      syncRouteQuery()
+    } else {
+      routeApplied = applyRouteKeyword(true)
+    }
+  }
   if (seenNoticesVersion.value !== freshness.noticesVersion) {
     seenNoticesVersion.value = freshness.noticesVersion
-    // keyword 触发的加载已拿到最新数据，此时只需刷新校历。
-    if (!keywordApplied) {
+    // route query 触发的加载已拿到最新数据，此时只需刷新校历。
+    if (!routeApplied) {
       void loadNotices({ silent: true, preserveExpanded: true })
     }
     void loadCalendar()
   }
+  viewActive = true
 })
 
 watch(
-  () => route.query.keyword,
+  () => [
+    route.query.source,
+    route.query.semesterOnly,
+    route.query.keyword,
+    route.query.page,
+  ],
   () => {
     // 缓存期间 watch 仍会触发，非当前页时忽略其他路由的 query 变化。
-    if (route.name !== 'notices') {
+    if (!viewActive || route.name !== 'notices') {
       return
     }
-    applyRouteKeyword()
+    if (hydrateFromRoute()) {
+      void loadNotices()
+    }
   },
 )
 
 function applyRouteKeyword(forceReset = false): boolean {
   const keyword = routeKeyword()
   if (!keyword) {
+    return false
+  }
+  const explicitSemester = readRouteSemesterOnly()
+  if (explicitSemester !== null) {
+    if (hydrateFromRoute()) {
+      void loadNotices()
+      return true
+    }
     return false
   }
   const keywordChanged = keyword !== filters.keyword
@@ -167,18 +296,8 @@ function scheduleSearch(): void {
   }, 300)
 }
 
-function clearKeywordQuery(): void {
-  if (!('keyword' in route.query)) {
-    return
-  }
-  const nextQuery = { ...route.query }
-  delete nextQuery.keyword
-  void router.replace({ path: route.path, query: nextQuery })
-}
-
 function clearSearch(): void {
   filters.keyword = ''
-  clearKeywordQuery()
   applyFilters()
 }
 
@@ -261,6 +380,7 @@ function applyFilters(): void {
     searchTimer = undefined
   }
   result.value.page = 1
+  syncRouteQuery()
   void loadNotices()
 }
 
@@ -272,8 +392,8 @@ function resetFilters(): void {
   filters.source = ''
   filters.semesterOnly = true
   filters.keyword = ''
-  clearKeywordQuery()
   result.value.page = 1
+  syncRouteQuery()
   void loadNotices()
 }
 
@@ -282,6 +402,7 @@ function goToPage(page: number): void {
     return
   }
   result.value.page = page
+  syncRouteQuery()
   void loadNotices()
 }
 

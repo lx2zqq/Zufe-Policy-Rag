@@ -21,6 +21,7 @@ import type { PolicyListItem, PolicySourcePortal, PolicyStatus } from '@/api/pol
 import GradeScopeInput from '@/components/admin/GradeScopeInput.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
+import { useBeforeUnloadGuard } from '@/composables/useBeforeUnloadGuard'
 import {
   NOTICE_TYPE_LABELS,
   POLICY_STATUS_LABELS,
@@ -79,6 +80,14 @@ const rechunkingAll = ref(false)
 
 const convertVisible = ref(false)
 const convertSaving = ref(false)
+
+useBeforeUnloadGuard(
+  () =>
+    uploadLoading.value ||
+    rechunkingAll.value ||
+    rechunkingId.value !== null ||
+    convertSaving.value,
+)
 const convertError = ref('')
 const convertTarget = ref<PolicyListItem | null>(null)
 const convertHints = reactive({

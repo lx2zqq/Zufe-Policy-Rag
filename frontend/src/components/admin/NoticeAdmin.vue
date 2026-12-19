@@ -27,6 +27,7 @@ import { getPolicyMeta } from '@/api/policies'
 import type { PolicySourcePortal, PolicyStatus } from '@/api/policies'
 import GradeScopeInput from '@/components/admin/GradeScopeInput.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
+import { useBeforeUnloadGuard } from '@/composables/useBeforeUnloadGuard'
 import {
   NOTICE_TYPE_LABELS,
   POLICY_STATUS_LABELS,
@@ -142,6 +143,13 @@ const rolloverVisible = ref(false)
 const rolloverLoading = ref(false)
 const rolloverApplying = ref(false)
 const rolloverError = ref('')
+
+useBeforeUnloadGuard(
+  () =>
+    parsingId.value !== null ||
+    convertSaving.value ||
+    rolloverApplying.value,
+)
 const rolloverForm = reactive({
   current_start: '',
   archive_start: '',

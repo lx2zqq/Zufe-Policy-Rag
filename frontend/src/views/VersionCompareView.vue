@@ -4,6 +4,7 @@ import {
   nextTick,
   onActivated,
   onBeforeUnmount,
+  onDeactivated,
   onMounted,
   reactive,
   ref,
@@ -104,6 +105,7 @@ let newSearchSeq = 0
 let hasAutoOpened = false
 // 记录已消费的 old/new 查询组合，避免重复执行同一对比请求。
 let appliedCompareQuery = ''
+let viewActive = true
 
 const selectedDocId = computed(
   () => detail.value?.document.id ?? loadingDocId.value,
@@ -164,12 +166,134 @@ function rememberPolicies(policies: PolicyListItem[]): void {
   }
 }
 
+const VALID_STATUSES = new Set<PolicyStatus>(['effective', 'repealed', 'pending_review'])
+const VALID_SOURCES = new Set<PolicySourcePortal>(['open', 'zufe', 'xsgl', 'jwc'])
+
+function readQueryString(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function readQueryPage(raw: unknown): number {
+  const parsed = Number(readQueryString(raw))
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 1
+}
+
+function hasExplicitFilterQuery(): boolean {
+  return Boolean(
+    readQueryString(route.query.status) ||
+      readQueryString(route.query.source) ||
+      readQueryString(route.query.category) ||
+      readQueryString(route.query.keyword) ||
+      readQueryString(route.query.page),
+  )
+}
+
+function hydrateFiltersFromRoute(): boolean {
+  let changed = false
+  const rawStatus = readQueryString(route.query.status)
+  const nextStatus: PolicyStatus | '' = VALID_STATUSES.has(rawStatus as PolicyStatus)
+    ? (rawStatus as PolicyStatus)
+    : ''
+  if (filters.status !== nextStatus) {
+    filters.status = nextStatus
+    changed = true
+  }
+  const rawSource = readQueryString(route.query.source)
+  const nextSource: PolicySourcePortal | '' = VALID_SOURCES.has(rawSource as PolicySourcePortal)
+    ? (rawSource as PolicySourcePortal)
+    : ''
+  if (filters.source_portal !== nextSource) {
+    filters.source_portal = nextSource
+    changed = true
+  }
+  const nextCategory = readQueryString(route.query.category)
+  if (filters.category !== nextCategory) {
+    filters.category = nextCategory
+    changed = true
+  }
+  const nextKeyword = readQueryString(route.query.keyword)
+  if (filters.keyword !== nextKeyword) {
+    filters.keyword = nextKeyword
+    changed = true
+  }
+  const nextPage = readQueryPage(route.query.page)
+  if (result.value.page !== nextPage) {
+    result.value.page = nextPage
+    changed = true
+  }
+  return changed
+}
+
+function buildFilterQueryPatch(): Partial<Record<string, string | undefined>> {
+  return {
+    status: filters.status || undefined,
+    source: filters.source_portal || undefined,
+    category: filters.category || undefined,
+    keyword: filters.keyword.trim() || undefined,
+    page: result.value.page > 1 ? String(result.value.page) : undefined,
+  }
+}
+
+function patchRouteQuery(patch: Partial<Record<string, string | undefined>>): void {
+  if (route.name !== 'versions') {
+    return
+  }
+  const nextQuery: LocationQuery = { ...route.query }
+  let changed = false
+  for (const [key, value] of Object.entries(patch)) {
+    const current = readQueryString(route.query[key]) || undefined
+    if (value === current) {
+      continue
+    }
+    changed = true
+    if (value === undefined) {
+      delete nextQuery[key]
+    } else {
+      nextQuery[key] = value
+    }
+  }
+  if (changed) {
+    void router.replace({ path: route.path, query: nextQuery })
+  }
+}
+
+function syncCompareQuery(): void {
+  patchRouteQuery({
+    mode: 'compare',
+    old: compareOldId.value ? String(compareOldId.value) : undefined,
+    new: compareNewId.value ? String(compareNewId.value) : undefined,
+    doc: undefined,
+    clause: undefined,
+  })
+}
+
+async function ensurePolicyCached(docId: number | null): Promise<void> {
+  if (!docId || policyCache[docId]) {
+    return
+  }
+  try {
+    const response = await getPolicy(docId)
+    rememberPolicies([response.document])
+  } catch {
+    // 单篇元数据补拉失败时不阻断对比主流程。
+  }
+}
+
 onMounted(() => {
   void loadPolicyMeta()
-  if (routeDocId()) {
+  const hasFilters = hasExplicitFilterQuery()
+  if (hasFilters) {
+    hydrateFiltersFromRoute()
+  }
+  if (routeDocId() && !hasFilters) {
     void openRouteDocument()
   } else {
     void loadPolicies()
+    const docId = routeDocId()
+    if (docId) {
+      void openDetail(docId, { scroll: false })
+    }
   }
   void openRouteComparison()
 })
@@ -180,15 +304,30 @@ onBeforeUnmount(() => {
   }
 })
 
+onDeactivated(() => {
+  viewActive = false
+})
+
 onActivated(() => {
-  // 缓存页重新激活时补处理带 doc / old+new 进入的场景，并同步管理端改动。
+  // 缓存页重新激活时补处理带 doc / mode+old+new 进入的场景，无 query 返回时补写当前状态，并同步管理端改动。
   let locatingRouteDoc = false
   if (route.name === 'versions') {
-    const docId = routeDocId()
-    locatingRouteDoc =
-      docId !== null && !result.value.items.some((item) => item.id === docId)
-    void openRouteDocument()
-    void openRouteComparison()
+    if (Object.keys(route.query).length === 0) {
+      if (viewMode.value === 'compare') {
+        syncCompareQuery()
+      } else {
+        patchRouteQuery({
+          ...buildFilterQueryPatch(),
+          doc: detail.value?.document.id ? String(detail.value.document.id) : undefined,
+        })
+      }
+    } else {
+      const docId = routeDocId()
+      locatingRouteDoc =
+        docId !== null && !result.value.items.some((item) => item.id === docId)
+      void openRouteDocument()
+      void openRouteComparison()
+    }
   }
   if (seenPoliciesVersion.value !== freshness.policiesVersion) {
     seenPoliciesVersion.value = freshness.policiesVersion
@@ -197,13 +336,14 @@ onActivated(() => {
       void refreshPolicyData()
     }
   }
+  viewActive = true
 })
 
 watch(
   () => route.query.doc,
   () => {
     // 缓存期间 watch 仍会触发，非当前页时忽略其他路由的 query 变化。
-    if (route.name !== 'versions') {
+    if (!viewActive || route.name !== 'versions') {
       return
     }
     void openRouteDocument()
@@ -211,12 +351,30 @@ watch(
 )
 
 watch(
-  () => [route.query.old, route.query.new],
+  () => [route.query.mode, route.query.old, route.query.new],
   () => {
-    if (route.name !== 'versions') {
+    if (!viewActive || route.name !== 'versions') {
       return
     }
     void openRouteComparison()
+  },
+)
+
+watch(
+  () => [
+    route.query.status,
+    route.query.source,
+    route.query.category,
+    route.query.keyword,
+    route.query.page,
+  ],
+  () => {
+    if (!viewActive || route.name !== 'versions') {
+      return
+    }
+    if (hydrateFiltersFromRoute()) {
+      void loadPolicies({ syncSelection: true })
+    }
   },
 )
 
@@ -344,10 +502,10 @@ async function openRouteDocument(): Promise<void> {
     tasks.push(openDetail(docId, { scroll: false }))
   }
   if (!inCurrentPage && locatingDocId !== docId) {
-    if (hasActiveFilters()) {
+    if (hasActiveFilters() && !hasExplicitFilterQuery()) {
       clearFilterValues()
     }
-    tasks.push(loadPolicies({ locateDocId: docId }))
+    tasks.push(loadPolicies({ locateDocId: hasExplicitFilterQuery() ? null : docId }))
   }
   if (tasks.length) {
     await Promise.all(tasks)
@@ -355,27 +513,33 @@ async function openRouteDocument(): Promise<void> {
 }
 
 async function openRouteComparison(): Promise<void> {
+  const isCompareMode = readQueryString(route.query.mode) === 'compare'
   const oldId = parsePositiveId(route.query.old)
   const newId = parsePositiveId(route.query.new)
-  if (!oldId || !newId || oldId === newId) {
+  if (!isCompareMode && !oldId && !newId) {
     appliedCompareQuery = ''
     return
   }
+  if (!oldId || !newId || oldId === newId) {
+    appliedCompareQuery = ''
+    if (isCompareMode) {
+      viewMode.value = 'compare'
+      compareOldId.value = oldId
+      compareNewId.value = newId
+      void Promise.all([ensurePolicyCached(oldId), ensurePolicyCached(newId)])
+    }
+    return
+  }
   const signature = `${oldId}-${newId}`
-  if (signature === appliedCompareQuery) {
+  if (signature === appliedCompareQuery && viewMode.value === 'compare') {
     return
   }
   appliedCompareQuery = signature
   compareOldId.value = oldId
   compareNewId.value = newId
   viewMode.value = 'compare'
-  // 消费后清理查询参数，避免缓存页再次激活时覆盖用户手动选择。
-  const query = { ...route.query }
-  delete query.old
-  delete query.new
-  if (Object.keys(query).length !== Object.keys(route.query).length) {
-    void router.replace({ path: route.path, query })
-  }
+  // 保留 mode/old/new 在 URL 中，确保刷新页面可恢复对比视图与结果。
+  void Promise.all([ensurePolicyCached(oldId), ensurePolicyCached(newId)])
   await runCompare()
 }
 
@@ -511,6 +675,13 @@ function setViewMode(value: string): void {
     return
   }
   viewMode.value = 'reader'
+  appliedCompareQuery = ''
+  patchRouteQuery({
+    mode: undefined,
+    old: undefined,
+    new: undefined,
+    doc: detail.value?.document.id ? String(detail.value.document.id) : undefined,
+  })
 }
 
 function applyFilters(): void {
@@ -519,11 +690,13 @@ function applyFilters(): void {
     searchTimer = undefined
   }
   result.value.page = 1
+  patchRouteQuery(buildFilterQueryPatch())
   void loadPolicies({ syncSelection: true })
 }
 
 function resetFilters(): void {
   clearFilterValues()
+  patchRouteQuery(buildFilterQueryPatch())
   void loadPolicies({ syncSelection: true })
 }
 
@@ -532,6 +705,7 @@ function goToPage(page: number): void {
     return
   }
   result.value.page = page
+  patchRouteQuery(buildFilterQueryPatch())
   void loadPolicies()
 }
 
@@ -541,16 +715,19 @@ function resetComparison(): void {
   comparison.value = null
   compareError.value = ''
   compareLoading.value = false
+  appliedCompareQuery = ''
 }
 
 function changeCompareOldId(value: number | null): void {
   compareOldId.value = value
   resetComparison()
+  syncCompareQuery()
 }
 
 function changeCompareNewId(value: number | null): void {
   compareNewId.value = value
   resetComparison()
+  syncCompareQuery()
 }
 
 function swapCompareSides(): void {
@@ -558,6 +735,7 @@ function swapCompareSides(): void {
   compareOldId.value = compareNewId.value
   compareNewId.value = previousOldId
   resetComparison()
+  syncCompareQuery()
 }
 
 async function openDetail(
@@ -566,16 +744,20 @@ async function openDetail(
 ): Promise<void> {
   const requestId = ++detailRequestSeq
   viewMode.value = 'reader'
+  appliedCompareQuery = ''
   loadingDocId.value = docId
   detailLoading.value = true
   detailError.value = ''
   detail.value = null
-  if (route.query.doc !== String(docId)) {
+  if (route.query.doc !== String(docId) || route.query.mode || route.query.old || route.query.new) {
     // 阅读模式不再保留对比参数，切换文档时清除上一篇的条款定位，避免误高亮。
     const query: LocationQuery = { ...route.query, doc: String(docId) }
+    delete query.mode
     delete query.old
     delete query.new
-    delete query.clause
+    if (route.query.doc !== String(docId)) {
+      delete query.clause
+    }
     void router.replace({ path: route.path, query })
   }
   try {
@@ -611,6 +793,7 @@ async function openDetail(
 
 async function openCompareMode(): Promise<void> {
   viewMode.value = 'compare'
+  syncCompareQuery()
   await nextTick()
   if (window.matchMedia('(max-width: 1100px)').matches) {
     workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -626,6 +809,8 @@ async function runCompare(): Promise<void> {
     compareError.value = '旧版与新版不能相同'
     return
   }
+  appliedCompareQuery = `${compareOldId.value}-${compareNewId.value}`
+  syncCompareQuery()
   const requestId = ++compareRequestSeq
   compareLoading.value = true
   compareError.value = ''

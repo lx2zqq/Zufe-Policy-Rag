@@ -2,12 +2,15 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { useAuthStore } from '@/stores/auth'
+import { ApiRequestError } from '@/api/http'
 import { createFeedback } from '@/api/feedback'
 import type { IssueTag, Rating } from '@/api/feedback'
 import {
+  cancelRecordStream,
   deleteSession as deleteSessionApi,
   getSession,
   listSessions,
+  resumeRecordStream,
   streamAsk,
 } from '@/api/qa'
 import type {
@@ -20,6 +23,8 @@ import type {
   QaSessionSummary,
   RequestQaMode,
   StreamDonePayload,
+  StreamHandlers,
+  StreamSessionPayload,
   StreamTracePayload,
 } from '@/api/qa'
 import { errorMessage, sanitizeWarningText } from '@/utils/display'
@@ -70,6 +75,83 @@ export interface ChatMessage {
 let sequence = 0
 
 const HIDDEN_TRACE_STAGES = new Set(['fallback_suppressed'])
+const DRAFTS_STORAGE_KEY = 'zufe_policy_chat_drafts_v1'
+const MODE_STORAGE_KEY = 'zufe_policy_chat_mode_v1'
+const VALID_REQUEST_MODES = new Set<RequestQaMode>(['AUTO', 'G0', 'G1', 'G2', 'G3'])
+
+function draftBucketKey(sessionId: number | null): string {
+  return sessionId && sessionId > 0 ? String(sessionId) : 'new'
+}
+
+function readStoredDrafts(): Record<string, string> {
+  if (typeof window === 'undefined') {
+    return {}
+  }
+  try {
+    const raw = window.sessionStorage.getItem(DRAFTS_STORAGE_KEY)
+    if (!raw) {
+      return {}
+    }
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return {}
+    }
+    const result: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'string' && value.length > 0) {
+        result[key] = value
+      }
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+function persistStoredDrafts(drafts: Record<string, string>): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  try {
+    if (Object.keys(drafts).length === 0) {
+      window.sessionStorage.removeItem(DRAFTS_STORAGE_KEY)
+    } else {
+      window.sessionStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(drafts))
+    }
+  } catch {
+    // 忽略无痕模式或配额异常。
+  }
+}
+
+function readStoredMode(): RequestQaMode {
+  if (typeof window === 'undefined') {
+    return 'AUTO'
+  }
+  try {
+    const raw = window.sessionStorage.getItem(MODE_STORAGE_KEY)
+    if (raw && VALID_REQUEST_MODES.has(raw as RequestQaMode)) {
+      return raw as RequestQaMode
+    }
+  } catch {
+    // 忽略存储读取异常。
+  }
+  return 'AUTO'
+}
+
+function persistStoredMode(nextMode: RequestQaMode): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  try {
+    if (nextMode === 'AUTO') {
+      window.sessionStorage.removeItem(MODE_STORAGE_KEY)
+    } else {
+      window.sessionStorage.setItem(MODE_STORAGE_KEY, nextMode)
+    }
+  } catch {
+    // 忽略存储写入异常。
+  }
+}
 
 /** 把反问选项/自由输入中的口语类别归一为后端规范名称，避免污染过滤条件。 */
 export function normalizeStudentType(value: string): string {
@@ -159,7 +241,8 @@ export const useChatStore = defineStore('chat', () => {
   const sessionError = ref('')
   const streaming = ref(false)
   const streamError = ref('')
-  const mode = ref<RequestQaMode>('AUTO')
+  const mode = ref<RequestQaMode>(readStoredMode())
+  const drafts = ref<Record<string, string>>(readStoredDrafts())
   const grade = ref('')
   const studentType = ref('本科生')
   // 仅提问框主动选择或反问确认时标记为显式，账号资料默认值不覆盖问题中的群体词。
@@ -214,6 +297,28 @@ export const useChatStore = defineStore('chat', () => {
 
   function setMode(nextMode: RequestQaMode): void {
     mode.value = nextMode
+    persistStoredMode(nextMode)
+  }
+
+  function getDraft(sessionId: number | null): string {
+    return drafts.value[draftBucketKey(sessionId)] ?? ''
+  }
+
+  function saveDraft(sessionId: number | null, text: string): void {
+    const key = draftBucketKey(sessionId)
+    if (!text) {
+      if (key in drafts.value) {
+        delete drafts.value[key]
+        persistStoredDrafts(drafts.value)
+      }
+      return
+    }
+    drafts.value[key] = text
+    persistStoredDrafts(drafts.value)
+  }
+
+  function clearDraft(sessionId: number | null): void {
+    saveDraft(sessionId, '')
   }
 
   async function loadSessions(): Promise<void> {
@@ -248,7 +353,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function newSession(): void {
-    stop()
+    detachStream()
     sessionLoadSeq += 1
     currentSessionId.value = null
     messages.value = []
@@ -257,11 +362,13 @@ export const useChatStore = defineStore('chat', () => {
     streamError.value = ''
   }
 
-  async function openSession(sessionId: number): Promise<void> {
+  async function openSession(
+    sessionId: number,
+  ): Promise<{ ok: boolean; status?: number }> {
     if (!auth.isAuthenticated) {
-      return
+      return { ok: false }
     }
-    stop()
+    detachStream()
     const loadId = ++sessionLoadSeq
     sessionLoading.value = true
     sessionError.value = ''
@@ -269,15 +376,29 @@ export const useChatStore = defineStore('chat', () => {
     try {
       const detail = await getSession(sessionId)
       if (loadId !== sessionLoadSeq) {
-        return
+        return { ok: false }
       }
       currentSessionId.value = detail.session.id
-      messages.value = buildHistoryMessages(detail.records)
+      messages.value = buildHistoryMessages(detail.records, detail.session.id)
+      // 若末尾助手消息仍在后端生成中，立即自动续接 SSE。
+      const last = messages.value[messages.value.length - 1]
+      if (last?.role === 'assistant' && last.status === 'streaming' && last.recordId) {
+        const prevUser = [...messages.value.slice(0, -1)]
+          .reverse()
+          .find((item) => item.role === 'user')
+        const originQuestion = prevUser?.sentQuestion ?? prevUser?.content ?? ''
+        void resumeStream(last, originQuestion)
+      }
+      return { ok: true }
     } catch (error) {
       if (loadId !== sessionLoadSeq) {
-        return
+        return { ok: false }
       }
       sessionError.value = errorMessage(error, '会话详情加载失败')
+      return {
+        ok: false,
+        status: error instanceof ApiRequestError ? error.status : undefined,
+      }
     } finally {
       if (loadId === sessionLoadSeq) {
         sessionLoading.value = false
@@ -286,11 +407,11 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   /**
-   * 清理跨账号/跨页残留状态：中止流式生成、清空会话与消息、恢复默认模式。
+   * 清理跨账号/跨页残留状态：仅本地解绑流式订阅（不误停后台已提交任务）、清空会话与草稿。
    * 由退出登录、登录/注册成功和 401 全局回调统一调用。
    */
   function reset(): void {
-    stop()
+    detachStream()
     sessionLoadSeq += 1
     sessions.value = []
     sessionsLoading.value = false
@@ -305,16 +426,20 @@ export const useChatStore = defineStore('chat', () => {
     studentType.value = '本科生'
     studentTypeExplicit.value = false
     mode.value = 'AUTO'
+    persistStoredMode('AUTO')
+    drafts.value = {}
+    persistStoredDrafts(drafts.value)
   }
 
   async function removeSession(sessionId: number): Promise<void> {
     const wasCurrent = currentSessionId.value === sessionId
     if (wasCurrent) {
-      // 正在查看的会话被删除前先中止流式，避免后端落库与删除操作竞争。
-      stop()
+      // 删除当前会话先本地解绑；后端 DELETE 接口会取消关联的后台生成任务。
+      detachStream()
     }
     await deleteSessionApi(sessionId)
     sessions.value = sessions.value.filter((item) => item.id !== sessionId)
+    clearDraft(sessionId)
     if (wasCurrent) {
       newSession()
     }
@@ -395,6 +520,113 @@ export const useChatStore = defineStore('chat', () => {
     return messages.value[messages.value.length - 1]
   }
 
+  function buildStreamHandlers(
+    assistant: ChatMessage,
+    question: string,
+    isCurrentRun: () => boolean,
+    options: { isResume?: boolean; markDone: () => void },
+  ): StreamHandlers {
+    let traceResetDone = !options.isResume
+    let contentResetDone = !options.isResume
+
+    return {
+      onSession: (session: StreamSessionPayload) => {
+        if (!isCurrentRun()) {
+          return
+        }
+        assistant.recordId = session.record_id
+        assistant.sessionId = session.session_id
+        currentSessionId.value = session.session_id
+        // 占位会话与记录已落库，立刻静默刷新侧边栏以便用户刷新前也能看到标题。
+        void refreshSessionsQuietly()
+      },
+      onTrace: (trace: StreamTracePayload) => {
+        if (!isCurrentRun()) {
+          return
+        }
+        if (!traceResetDone) {
+          traceResetDone = true
+          assistant.traceSteps = []
+        }
+        if (trace.stage === 'fallback_suppressed') {
+          // AUTO 升级后禁止回退时，同步移除此前已发出的“检索回退”步骤并清空回退原因，统一实时与历史展示。
+          removeFallbackSteps(assistant.traceSteps)
+          assistant.fallbackReason = null
+          return
+        }
+        // 仅过滤纯内部运维/降级抑制节点，保留路由与检索步骤展示。
+        if (HIDDEN_TRACE_STAGES.has(trace.stage)) {
+          return
+        }
+        upsertTraceStep(assistant.traceSteps, trace)
+        const counts = parseEvidenceCounts(trace.evidence_counts)
+        if (counts) {
+          assistant.evidenceCounts = counts
+        }
+        if (trace.stage === 'fallback_to_g2' || trace.phase === 'fallback') {
+          const explicitReason =
+            typeof trace.fallback_reason === 'string'
+              ? trace.fallback_reason.trim()
+              : ''
+          const reason =
+            explicitReason || extractFallbackReasonFromSteps(assistant.traceSteps)
+          if (reason) {
+            assistant.fallbackReason = reason
+          }
+        }
+      },
+      onCitations: (citations: Citation[]) => {
+        if (!isCurrentRun()) {
+          return
+        }
+        assistant.citations = citations
+        if (citations.length > 0) {
+          assistant.evidenceCounts = evidenceCountsFromCitations(citations)
+        }
+      },
+      onClarification: (clarification: Clarification) => {
+        if (!isCurrentRun()) {
+          return
+        }
+        assistant.clarification = clarification
+        assistant.clarificationOrigin = question
+        assistant.clarificationSlot = clarification.missing_slot
+        if (!assistant.content) {
+          assistant.content = clarification.question
+        }
+      },
+      onToken: (delta: string) => {
+        if (!isCurrentRun()) {
+          return
+        }
+        if (!contentResetDone) {
+          contentResetDone = true
+          assistant.content = ''
+        }
+        assistant.content += delta
+      },
+      onDone: (done: StreamDonePayload) => {
+        if (!isCurrentRun()) {
+          return
+        }
+        options.markDone()
+        applyDonePayload(assistant, done, question)
+        if (done.error) {
+          streamError.value = done.error.message
+        }
+      },
+      onError: (error: Error) => {
+        if (!isCurrentRun()) {
+          return
+        }
+        settleRunningTraceSteps(assistant.traceSteps, 'error')
+        assistant.status = 'error'
+        assistant.error = error.message
+        streamError.value = error.message
+      },
+    }
+  }
+
   async function runStream(
     question: string,
     clarificationAsked: boolean,
@@ -425,84 +657,11 @@ export const useChatStore = defineStore('chat', () => {
     try {
       await streamAsk(
         payload,
-        {
-          onTrace: (trace: StreamTracePayload) => {
-            if (!isCurrentRun()) {
-              return
-            }
-            if (trace.stage === 'fallback_suppressed') {
-              // AUTO 升级后禁止回退时，同步移除此前已发出的“检索回退”步骤并清空回退原因，统一实时与历史展示。
-              removeFallbackSteps(assistant.traceSteps)
-              assistant.fallbackReason = null
-              return
-            }
-            // 仅过滤纯内部运维/降级抑制节点，保留路由与检索步骤展示。
-            if (HIDDEN_TRACE_STAGES.has(trace.stage)) {
-              return
-            }
-            upsertTraceStep(assistant.traceSteps, trace)
-            const counts = parseEvidenceCounts(trace.evidence_counts)
-            if (counts) {
-              assistant.evidenceCounts = counts
-            }
-            if (trace.stage === 'fallback_to_g2' || trace.phase === 'fallback') {
-              const explicitReason =
-                typeof trace.fallback_reason === 'string'
-                  ? trace.fallback_reason.trim()
-                  : ''
-              const reason =
-                explicitReason || extractFallbackReasonFromSteps(assistant.traceSteps)
-              if (reason) {
-                assistant.fallbackReason = reason
-              }
-            }
-          },
-          onCitations: (citations: Citation[]) => {
-            if (!isCurrentRun()) {
-              return
-            }
-            assistant.citations = citations
-            if (citations.length > 0) {
-              assistant.evidenceCounts = evidenceCountsFromCitations(citations)
-            }
-          },
-          onClarification: (clarification: Clarification) => {
-            if (!isCurrentRun()) {
-              return
-            }
-            assistant.clarification = clarification
-            assistant.clarificationOrigin = question
-            assistant.clarificationSlot = clarification.missing_slot
-            if (!assistant.content) {
-              assistant.content = clarification.question
-            }
-          },
-          onToken: (delta: string) => {
-            if (!isCurrentRun()) {
-              return
-            }
-            assistant.content += delta
-          },
-          onDone: (done: StreamDonePayload) => {
-            if (!isCurrentRun()) {
-              return
-            }
+        buildStreamHandlers(assistant, question, isCurrentRun, {
+          markDone: () => {
             doneReceived = true
-            applyDonePayload(assistant, done, question)
-            if (done.error) {
-              streamError.value = done.error.message
-            }
           },
-          onError: (error: Error) => {
-            if (!isCurrentRun()) {
-              return
-            }
-            settleRunningTraceSteps(assistant.traceSteps, 'error')
-            assistant.status = 'error'
-            assistant.error = error.message
-            streamError.value = error.message
-          },
-        },
+        }),
         runController.signal,
       )
 
@@ -537,20 +696,76 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function resumeStream(
+    assistant: ChatMessage,
+    question: string,
+  ): Promise<void> {
+    const recordId = assistant.recordId
+    if (!recordId) {
+      return
+    }
+    const runId = ++streamRunId
+    streaming.value = true
+    streamError.value = ''
+    const runController = new AbortController()
+    controller = runController
+    let doneReceived = false
+    const isCurrentRun = (): boolean => runId === streamRunId
+
+    try {
+      await resumeRecordStream(
+        recordId,
+        buildStreamHandlers(assistant, question, isCurrentRun, {
+          isResume: true,
+          markDone: () => {
+            doneReceived = true
+          },
+        }),
+        runController.signal,
+      )
+      if (isCurrentRun() && !doneReceived && assistant.status === 'streaming') {
+        settleRunningTraceSteps(assistant.traceSteps, 'error')
+        assistant.status = 'error'
+        assistant.error = '流式响应提前结束，请重试'
+        streamError.value = assistant.error
+      }
+    } catch (error) {
+      if (!isCurrentRun()) {
+        return
+      }
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        settleRunningTraceSteps(assistant.traceSteps, 'skipped')
+        assistant.status = 'aborted'
+        assistant.error = '已停止生成'
+      } else {
+        settleRunningTraceSteps(assistant.traceSteps, 'error')
+        const message = errorMessage(error, '回答续接失败，请刷新或重试')
+        assistant.status = 'error'
+        assistant.error = message
+        streamError.value = message
+      }
+    } finally {
+      if (isCurrentRun()) {
+        streaming.value = false
+        controller = null
+        void refreshSessionsQuietly()
+      }
+    }
+  }
+
   function applyDonePayload(
     assistant: ChatMessage,
     done: StreamDonePayload,
     origin: string,
   ): void {
-    if (done.error) {
-      settleRunningTraceSteps(assistant.traceSteps, 'error')
-      assistant.status = 'error'
-      assistant.error = done.error.message
-      return
+    const resolvedRecordId = done.qa_record_id ?? done.record_id ?? undefined
+    if (resolvedRecordId !== undefined) {
+      assistant.recordId = resolvedRecordId
     }
-    settleRunningTraceSteps(assistant.traceSteps, 'ok')
-    assistant.status = 'complete'
-    // 以最终 done.answer 为准，校准流式拼接过程中可能缺失/重复的正文。
+    if (done.session_id !== null) {
+      assistant.sessionId = done.session_id
+      currentSessionId.value = done.session_id
+    }
     if (typeof done.answer === 'string' && done.answer.length > 0) {
       assistant.content = done.answer
     }
@@ -567,17 +782,28 @@ export const useChatStore = defineStore('chat', () => {
     ) {
       assistant.evidenceCounts = evidenceCountsFromCitations(done.citations)
     }
-    assistant.recordId = done.qa_record_id ?? done.record_id ?? undefined
     assistant.mode =
       done.mode ?? (effectiveMode.value === 'AUTO' ? undefined : effectiveMode.value)
-    if (done.session_id !== null) {
-      assistant.sessionId = done.session_id
-      currentSessionId.value = done.session_id
+    assistant.latencyMs = done.latency_ms
+
+    if (done.status === 'aborted') {
+      settleRunningTraceSteps(assistant.traceSteps, 'skipped')
+      assistant.status = 'aborted'
+      assistant.error = '已停止生成'
+      return
     }
+    if (done.error || done.status === 'failed') {
+      settleRunningTraceSteps(assistant.traceSteps, 'error')
+      assistant.status = 'error'
+      assistant.error = done.error?.message || '回答生成失败，请稍后重试'
+      return
+    }
+
+    settleRunningTraceSteps(assistant.traceSteps, 'ok')
+    assistant.status = 'complete'
     assistant.hasVersionConflict = done.has_version_conflict
     assistant.isAbstained = done.is_abstained
     assistant.degraded = done.degraded
-    assistant.latencyMs = done.latency_ms
     assistant.promptTokens = done.prompt_tokens ?? done.tokens?.prompt_tokens ?? 0
     assistant.completionTokens = done.completion_tokens ?? done.tokens?.completion_tokens ?? 0
     assistant.warnings = (done.warnings ?? [])
@@ -598,20 +824,41 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  function stop(): void {
+  /**
+   * 仅本地解绑当前 SSE 订阅（切会话、新对话、登出时使用），绝不取消后端正在生成的任务。
+   */
+  function detachStream(): void {
     streamRunId += 1
     streaming.value = false
+    if (controller) {
+      const active = controller
+      controller = null
+      active.abort()
+    }
+  }
+
+  /**
+   * 用户显式点击「停止生成」：本地中止并同步调用后端取消接口将记录标为 aborted。
+   */
+  function stop(): void {
+    let targetRecordId: number | undefined
     for (const message of messages.value) {
       if (message.role === 'assistant' && message.status === 'streaming') {
+        targetRecordId = message.recordId
         settleRunningTraceSteps(message.traceSteps, 'skipped')
         message.status = 'aborted'
         message.error = '已停止生成'
       }
     }
-    if (controller) {
-      const active = controller
-      controller = null
-      active.abort()
+    detachStream()
+    if (targetRecordId && auth.isAuthenticated) {
+      void cancelRecordStream(targetRecordId)
+        .catch(() => {
+          // 网络波动下忽略取消请求异常，前端已保持停止态。
+        })
+        .finally(() => {
+          void refreshSessionsQuietly()
+        })
     }
   }
 
@@ -633,7 +880,10 @@ export const useChatStore = defineStore('chat', () => {
     message.feedback = rating
   }
 
-  function buildHistoryMessages(records: QaRecordItem[]): ChatMessage[] {
+  function buildHistoryMessages(
+    records: QaRecordItem[],
+    sessionId: number,
+  ): ChatMessage[] {
     const result: ChatMessage[] = []
     for (const record of records) {
       result.push({
@@ -649,13 +899,31 @@ export const useChatStore = defineStore('chat', () => {
       const traceSteps = rawHistorySteps.filter(
         (step) => !step.stage || !HIDDEN_TRACE_STAGES.has(step.stage),
       )
+      let status: ChatMessageStatus = 'complete'
+      let errorText: string | undefined
+      if (record.status === 'streaming') {
+        status = 'streaming'
+      } else if (record.status === 'aborted') {
+        status = 'aborted'
+        errorText = '已停止生成'
+      } else if (record.status === 'failed') {
+        status = 'error'
+        const traceError =
+          typeof trace.error === 'object' && trace.error !== null && !Array.isArray(trace.error)
+            ? (trace.error as { message?: unknown }).message
+            : undefined
+        errorText =
+          record.error_message ||
+          (typeof traceError === 'string' && traceError ? traceError : undefined) ||
+          '回答生成失败，请重试'
+      }
       result.push({
         localId: nextId('assistant'),
         role: 'assistant',
         content: stripLegacyWarningSuffix(record.answer, warnings),
         mode: record.mode,
         recordId: record.id,
-        sessionId: currentSessionId.value ?? undefined,
+        sessionId,
         citations: record.citations,
         traceSteps,
         evidenceCounts: traceEvidenceCounts(trace, record.citations),
@@ -669,7 +937,8 @@ export const useChatStore = defineStore('chat', () => {
         promptTokens: record.prompt_tokens,
         completionTokens: record.completion_tokens,
         warnings,
-        status: 'complete',
+        status,
+        error: errorText,
         feedback: record.user_feedback ?? null,
         fallbackReason: traceHasFallback(trace)
           ? (traceFallbackReason(trace) ?? extractFallbackReasonFromSteps(traceSteps))
@@ -701,6 +970,9 @@ export const useChatStore = defineStore('chat', () => {
     syncProfileSlots,
     setStudentType,
     setMode,
+    getDraft,
+    saveDraft,
+    clearDraft,
     loadSessions,
     newSession,
     reset,

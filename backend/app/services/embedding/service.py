@@ -84,8 +84,10 @@ async def embed_missing(
     policy_chunks = list(await session.scalars(policy_stmt))
     stats.policy_candidates = len(policy_chunks)
 
-    # 切片表上线前的存量通知先补切，再统一补齐切片向量。
-    await ensure_notice_chunks(session)
+    # 切片表上线前的存量通知先补切并提交，避免首批向量化失败回滚已补切结果。
+    ensured_count = await ensure_notice_chunks(session)
+    if ensured_count:
+        await session.commit()
     notice_stmt = select(NoticeChunk).order_by(
         NoticeChunk.notice_id,
         NoticeChunk.chunk_index,
@@ -222,9 +224,11 @@ async def embed_notice_snapshots(
     if notice_ids is not None:
         if not notice_ids:
             return stats
-        await ensure_notice_chunks(session, notice_ids)
+        ensured_count = await ensure_notice_chunks(session, notice_ids)
     else:
-        await ensure_notice_chunks(session)
+        ensured_count = await ensure_notice_chunks(session)
+    if ensured_count:
+        await session.commit()
 
     statement = select(NoticeChunk).order_by(
         NoticeChunk.notice_id,

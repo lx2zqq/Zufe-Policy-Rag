@@ -5,6 +5,7 @@ import {
   nextTick,
   onActivated,
   onBeforeUnmount,
+  onDeactivated,
   onMounted,
   reactive,
   ref,
@@ -109,6 +110,7 @@ const overviewReady = reactive({
   notices: false,
 })
 let copyTimer: number | undefined
+let viewActive = true
 
 const lastAssistantId = computed(() => {
   const assistants = chat.messages.filter((message) => message.role === 'assistant')
@@ -255,6 +257,70 @@ watch(
   },
 )
 
+function routeSessionId(): number | null {
+  const raw = route.query.session
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (typeof value !== 'string' || !value.trim()) {
+    return null
+  }
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+function syncSessionQuery(sessionId: number | null): void {
+  if (route.name !== 'chat') {
+    return
+  }
+  const target = sessionId && sessionId > 0 ? String(sessionId) : undefined
+  const raw = route.query.session
+  const current = Array.isArray(raw) ? raw[0] : raw
+  if (current === target || (!current && !target)) {
+    return
+  }
+  const nextQuery = { ...route.query }
+  if (target) {
+    nextQuery.session = target
+  } else {
+    delete nextQuery.session
+  }
+  void router.replace({ path: route.path, query: nextQuery })
+}
+
+function clearSessionQuery(): void {
+  syncSessionQuery(null)
+}
+
+watch(
+  () => chat.currentSessionId,
+  (nextId, prevId) => {
+    if (!viewActive || route.name !== 'chat') {
+      return
+    }
+    if (nextId !== null) {
+      // 新对话在等待首帧期间若用户输入了新草稿，将其迁移到新会话桶下。
+      if (prevId === null && draft.value) {
+        chat.saveDraft(nextId, draft.value)
+        chat.clearDraft(null)
+      }
+      syncSessionQuery(nextId)
+    }
+  },
+)
+
+watch(
+  () => auth.user,
+  (user) => {
+    if (!user) {
+      return
+    }
+    chat.initializeSlots(
+      user.grade ?? null,
+      user.student_type ?? '本科生',
+      user.id ?? '',
+    )
+  },
+)
+
 onMounted(() => {
   chat.initializeSlots(
     auth.user?.grade ?? null,
@@ -264,7 +330,17 @@ onMounted(() => {
   void chat.loadSessions()
   void loadOverview()
   void loadScenarios()
-  void consumeRouteDraft()
+  const hasDraftQuery = Boolean(route.query.draft ?? route.query.q)
+  if (hasDraftQuery) {
+    void consumeRouteDraft()
+    return
+  }
+  const targetSessionId = routeSessionId()
+  if (targetSessionId !== null && auth.isAuthenticated) {
+    void openSessionFromRoute(targetSessionId)
+    return
+  }
+  draft.value = chat.getDraft(chat.currentSessionId)
 })
 
 onBeforeUnmount(() => {
@@ -273,14 +349,21 @@ onBeforeUnmount(() => {
   }
 })
 
+onDeactivated(() => {
+  viewActive = false
+})
+
 onActivated(() => {
-  // 缓存页重新激活时补处理带 draft/q 进入的场景，并在从政策库返回时自动恢复核对抽屉。
+  // 缓存页重新激活时补处理带 draft/q 进入的场景，恢复当前会话 URL，并在从政策库返回时自动恢复核对抽屉。
   if (route.name === 'chat') {
     const hasDraftQuery = Boolean(route.query.draft ?? route.query.q)
     if (hasDraftQuery) {
       assistance.clearPendingRestore()
       void consumeRouteDraft()
     } else {
+      if (routeSessionId() === null && chat.currentSessionId !== null) {
+        syncSessionQuery(chat.currentSessionId)
+      }
       const pending = assistance.consumePendingRestore('chat')
       if (pending && auth.isAuthenticated) {
         assistRuleKey.value = pending.ruleKey
@@ -302,16 +385,33 @@ onActivated(() => {
     void loadOverview()
     void loadScenarios()
   }
+  viewActive = true
 })
 
 watch(
   () => [route.query.draft, route.query.q],
   () => {
     // 缓存期间 watch 仍会触发，非当前页时忽略其他路由的 query 变化。
-    if (route.name !== 'chat') {
+    if (!viewActive || route.name !== 'chat') {
       return
     }
     void consumeRouteDraft()
+  },
+)
+
+watch(
+  () => route.query.session,
+  () => {
+    if (!viewActive || route.name !== 'chat' || routeDraftHandling.value) {
+      return
+    }
+    const targetId = routeSessionId()
+    if (targetId === null || targetId === chat.currentSessionId) {
+      return
+    }
+    if (auth.isAuthenticated) {
+      void openSessionFromRoute(targetId)
+    }
   },
 )
 
@@ -415,15 +515,33 @@ async function consumeRouteDraft(): Promise<void> {
     sourcePanelDismissed.value = false
     stickToBottom.value = true
     draft.value = draftText
+    chat.saveDraft(null, draftText)
     const nextQuery = { ...route.query }
     delete nextQuery.draft
     delete nextQuery.q
+    delete nextQuery.session
     await router.replace({ path: route.path, query: nextQuery })
     await nextTick()
     composerRef.value?.focus()
   } finally {
     routeDraftHandling.value = false
   }
+}
+
+async function openSessionFromRoute(sessionId: number): Promise<void> {
+  const outcome = await chat.openSession(sessionId)
+  if (!outcome.ok) {
+    if (outcome.status === 404 || outcome.status === 403) {
+      ElMessage.warning('目标会话不存在或无权访问，已回到新对话')
+      chat.newSession()
+      clearSessionQuery()
+      draft.value = chat.getDraft(null)
+    }
+    return
+  }
+  draft.value = chat.getDraft(sessionId)
+  stickToBottom.value = true
+  scrollToLatestAnswer('auto')
 }
 
 function scrollToBottom(force = false): void {
@@ -457,6 +575,7 @@ function handleThreadScroll(): void {
 
 function updateDraft(value: string): void {
   draft.value = value
+  chat.saveDraft(chat.currentSessionId, value)
 }
 
 function updateGrade(value: string): void {
@@ -479,6 +598,7 @@ async function sendQuestion(): Promise<void> {
   if (!question) {
     return
   }
+  chat.clearDraft(chat.currentSessionId)
   draft.value = ''
   stickToBottom.value = true
   await chat.send(question)
@@ -626,6 +746,8 @@ function submitClarificationInput(message: ChatMessage): void {
 
 async function createSession(): Promise<void> {
   chat.newSession()
+  clearSessionQuery()
+  draft.value = chat.getDraft(null)
   sessionDrawer.value = false
   selectedAssistantId.value = null
   clearActiveCitation()
@@ -636,7 +758,15 @@ async function createSession(): Promise<void> {
 
 async function openSession(sessionId: number): Promise<void> {
   sessionDrawer.value = false
-  await chat.openSession(sessionId)
+  syncSessionQuery(sessionId)
+  const outcome = await chat.openSession(sessionId)
+  if (!outcome.ok) {
+    if (outcome.status === 404 || outcome.status === 403) {
+      clearSessionQuery()
+    }
+    return
+  }
+  draft.value = chat.getDraft(sessionId)
   stickToBottom.value = true
   scrollToLatestAnswer('auto')
 }
@@ -660,6 +790,8 @@ async function removeSession(session: QaSessionSummary): Promise<void> {
     await chat.removeSession(session.id)
     ElMessage.success('会话已删除')
     if (wasCurrent) {
+      clearSessionQuery()
+      draft.value = chat.getDraft(null)
       selectedAssistantId.value = null
       clearActiveCitation()
     }
@@ -951,7 +1083,10 @@ function tokenTitle(message: ChatMessage): string {
                           按我的情况核对
                         </button>
                         <button
-                          v-if="message.status === 'complete' && message.citations.length"
+                          v-if="
+                            (message.status === 'complete' || message.status === 'aborted') &&
+                            message.citations.length
+                          "
                           type="button"
                           class="text-action"
                           @click.stop="openSourcePanel(message)"

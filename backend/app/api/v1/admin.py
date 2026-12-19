@@ -588,8 +588,16 @@ async def rechunk_policies(
         if not (document.raw_text or "").strip():
             skipped += 1
             continue
-        chunk_count = await rechunk_policy_document(db, document)
-        targets.append((document.id, chunk_count))
+        doc_id = document.id
+        try:
+            chunk_count = await rechunk_policy_document(db, document)
+            # 按篇提交，防止全量重切中途异常丢弃已完成文档的切分成果。
+            await db.commit()
+            targets.append((doc_id, chunk_count))
+        except Exception:
+            await db.rollback()
+            logger.exception("政策重切失败 policy_id=%s", doc_id)
+            warnings.append(f"政策 #{doc_id} 重切失败，已保留原切片。")
 
     if skipped:
         warnings.append(f"已跳过 {skipped} 篇没有正文的政策。")
@@ -602,7 +610,6 @@ async def rechunk_policies(
             warnings=warnings,
         )
 
-    await db.commit()
     policy_ids = [policy_id for policy_id, _ in targets]
     chunk_count = sum(count for _, count in targets)
 

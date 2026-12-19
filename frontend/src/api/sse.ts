@@ -7,25 +7,25 @@ export interface SSEMessage {
   data: string
 }
 
-interface PostSSEOptions {
+interface SSEOptions {
   signal?: AbortSignal
   onEvent: (message: SSEMessage) => void
 }
 
 /**
- * 以 POST + ReadableStream 消费 SSE。
- * 原生 EventSource 不支持自定义请求头与 POST，因此问答流统一走 fetch。
+ * 以 Fetch + ReadableStream 消费 SSE。
+ * 原生 EventSource 不支持自定义请求头与 POST，因此问答流与续流统一走 fetch。
  */
 const STREAM_IDLE_TIMEOUT_MS = 60_000
 
-export async function postSSE(
+async function consumeSSE(
   path: string,
-  payload: unknown,
-  options: PostSSEOptions,
+  init: RequestInit,
+  options: SSEOptions,
 ): Promise<void> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     Accept: 'text/event-stream',
+    ...(init.headers as Record<string, string> | undefined),
   }
   const token = readToken()
   if (token) {
@@ -36,9 +36,8 @@ export async function postSSE(
   let response: Response
   try {
     response = await fetch(url, {
-      method: 'POST',
+      ...init,
       headers,
-      body: JSON.stringify(payload),
       signal: options.signal,
     })
   } catch (error) {
@@ -146,6 +145,35 @@ export async function postSSE(
   } finally {
     reader.releaseLock()
   }
+}
+
+export async function postSSE(
+  path: string,
+  payload: unknown,
+  options: SSEOptions,
+): Promise<void> {
+  await consumeSSE(
+    path,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    options,
+  )
+}
+
+export async function getSSE(
+  path: string,
+  options: SSEOptions,
+): Promise<void> {
+  await consumeSSE(
+    path,
+    {
+      method: 'GET',
+    },
+    options,
+  )
 }
 
 function parseEventBlock(block: string): SSEMessage | null {

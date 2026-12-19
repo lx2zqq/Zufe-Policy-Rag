@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, nextTick, onActivated, onMounted, reactive, ref, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
@@ -28,6 +37,7 @@ import CitationEvidence from '@/components/assistance/CitationEvidence.vue'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
+import { useBeforeUnloadGuard } from '@/composables/useBeforeUnloadGuard'
 import { useAssistanceStore } from '@/stores/assistance'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
@@ -100,6 +110,15 @@ interface DueSaveJob {
 const taskRequestSeqs = new Map<number, number>()
 let dueSaveRunning = false
 const dueSaveQueue: DueSaveJob[] = []
+let viewActive = true
+
+useBeforeUnloadGuard(
+  () =>
+    updatingTaskDue.value ||
+    updatingTaskStatus.value ||
+    togglingItemIds.value.size > 0 ||
+    creatingCustomTask.value,
+)
 
 const isEvalIncomplete = computed(() => Boolean(evalDetail.value?.is_draft))
 
@@ -142,15 +161,96 @@ const requiredPercent = computed(() => {
   return Math.round((progress.required_done / progress.required_total) * 100)
 })
 
+function readRouteString(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function readPositiveQueryId(raw: unknown): number | null {
+  const text = readRouteString(raw)
+  if (!text) {
+    return null
+  }
+  const parsed = Number(text)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+function routeSection(): ActiveSection | null {
+  const raw = readRouteString(route.query.tab)
+  if (raw === 'tasks' || raw === 'evaluations') {
+    return raw
+  }
+  return null
+}
+
+function routeTaskId(): number | null {
+  return readPositiveQueryId(route.query.task)
+}
+
+function routeEvalId(): number | null {
+  return readPositiveQueryId(route.query.eval)
+}
+
+function syncRouteQuery(): void {
+  if (route.name !== 'tasks') {
+    return
+  }
+  const nextTab = activeSection.value === 'evaluations' ? 'evaluations' : undefined
+  const nextTask =
+    activeSection.value === 'tasks' && activeTaskId.value
+      ? String(activeTaskId.value)
+      : undefined
+  const nextEval =
+    activeSection.value === 'evaluations' && activeEvalId.value
+      ? String(activeEvalId.value)
+      : undefined
+
+  const currentTab = readRouteString(route.query.tab) || undefined
+  const currentTask = readRouteString(route.query.task) || undefined
+  const currentEval = readRouteString(route.query.eval) || undefined
+  if (currentTab === nextTab && currentTask === nextTask && currentEval === nextEval) {
+    return
+  }
+
+  const nextQuery = { ...route.query }
+  if (nextTab) {
+    nextQuery.tab = nextTab
+  } else {
+    delete nextQuery.tab
+  }
+  if (nextTask) {
+    nextQuery.task = nextTask
+  } else {
+    delete nextQuery.task
+  }
+  if (nextEval) {
+    nextQuery.eval = nextEval
+  } else {
+    delete nextQuery.eval
+  }
+  void router.replace({ path: route.path, query: nextQuery })
+}
+
 onMounted(() => {
+  const initialSection = routeSection()
+  if (initialSection) {
+    activeSection.value = initialSection
+  } else if (routeEvalId() !== null && routeTaskId() === null) {
+    activeSection.value = 'evaluations'
+  }
   if (!auth.isAuthenticated || auth.loggingOut) {
     return
   }
   void loadAllData()
 })
 
+onDeactivated(() => {
+  viewActive = false
+})
+
 onActivated(() => {
   if (!auth.isAuthenticated || auth.loggingOut) {
+    viewActive = true
     return
   }
   if (route.name === 'tasks') {
@@ -161,11 +261,21 @@ onActivated(() => {
       recheckQaRecordId.value = pending.qaRecordId
       recheckInitialInputs.value = null
       recheckDrawerVisible.value = true
+      syncRouteQuery()
+    } else {
+      const targetSection = routeSection()
+      const targetTaskId = routeTaskId()
+      const targetEvalId = routeEvalId()
+      if (targetTaskId !== null && targetSection !== 'evaluations') {
+        void applyRouteTaskSelection(targetTaskId)
+      } else if (targetEvalId !== null && targetSection === 'evaluations') {
+        void applyRouteEvalSelection(targetEvalId)
+      } else if (targetSection && targetSection !== activeSection.value) {
+        activeSection.value = targetSection
+      } else if (Object.keys(route.query).length === 0) {
+        syncRouteQuery()
+      }
     }
-  }
-  const targetTaskId = routeTaskId()
-  if (targetTaskId !== null) {
-    void applyRouteTaskSelection(targetTaskId)
   }
   if (
     seenTasksVersion.value !== freshness.tasksVersion ||
@@ -175,17 +285,30 @@ onActivated(() => {
     seenRulesVersion.value = freshness.assistanceRulesVersion
     void loadAllData(true)
   }
+  viewActive = true
 })
 
 watch(
-  () => route.query.task,
+  () => [route.query.tab, route.query.task, route.query.eval],
   () => {
-    if (route.name !== 'tasks') {
+    if (!viewActive || route.name !== 'tasks') {
       return
     }
+    const targetSection = routeSection()
     const targetTaskId = routeTaskId()
-    if (targetTaskId !== null) {
-      void applyRouteTaskSelection(targetTaskId)
+    const targetEvalId = routeEvalId()
+    if (targetSection === 'evaluations' || (targetEvalId !== null && targetTaskId === null)) {
+      activeSection.value = 'evaluations'
+      if (targetEvalId !== null && targetEvalId !== activeEvalId.value) {
+        void applyRouteEvalSelection(targetEvalId)
+      }
+      return
+    }
+    if (targetSection === 'tasks' || targetTaskId !== null) {
+      activeSection.value = 'tasks'
+      if (targetTaskId !== null && targetTaskId !== activeTaskId.value) {
+        void applyRouteTaskSelection(targetTaskId)
+      }
     }
   },
 )
@@ -198,37 +321,32 @@ watch(activeEvalId, (id) => {
   }
 })
 
-function routeTaskId(): number | null {
-  const raw = route.query.task
-  const value = Array.isArray(raw) ? raw[0] : raw
-  if (typeof value !== 'string' || !value.trim()) {
-    return null
-  }
-  const parsed = Number(value)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
-}
-
-function clearTaskQuery(): void {
-  if (!('task' in route.query)) {
-    return
-  }
-  const nextQuery = { ...route.query }
-  delete nextQuery.task
-  void router.replace({ path: route.path, query: nextQuery })
-}
-
 async function applyRouteTaskSelection(taskId: number): Promise<void> {
   activeSection.value = 'tasks'
   if (tasks.value.some((item) => item.id === taskId)) {
     activeTaskId.value = taskId
-    clearTaskQuery()
+    syncRouteQuery()
     return
   }
   await loadTasks(true)
   if (tasks.value.some((item) => item.id === taskId)) {
     activeTaskId.value = taskId
   }
-  clearTaskQuery()
+  syncRouteQuery()
+}
+
+async function applyRouteEvalSelection(evalId: number): Promise<void> {
+  activeSection.value = 'evaluations'
+  if (evaluations.value.some((item) => item.id === evalId)) {
+    activeEvalId.value = evalId
+    syncRouteQuery()
+    return
+  }
+  await loadEvaluations(true)
+  if (evaluations.value.some((item) => item.id === evalId)) {
+    activeEvalId.value = evalId
+  }
+  syncRouteQuery()
 }
 
 function toDateInputValue(iso?: string | null): string {
@@ -288,14 +406,16 @@ async function loadTasks(silent = false): Promise<void> {
     const items = await listTasks()
     tasks.value = items
     if (targetId && items.some((item) => item.id === targetId)) {
-      activeSection.value = 'tasks'
+      if (routeSection() !== 'evaluations') {
+        activeSection.value = 'tasks'
+      }
       activeTaskId.value = targetId
-      clearTaskQuery()
     } else if (prevId && items.some((item) => item.id === prevId)) {
       activeTaskId.value = prevId
     } else {
       activeTaskId.value = items[0]?.id ?? null
     }
+    syncRouteQuery()
   } catch (error) {
     if (!silent) {
       tasksError.value = errorMessage(error, '个人办理清单加载失败')
@@ -307,6 +427,7 @@ async function loadTasks(silent = false): Promise<void> {
 
 async function loadEvaluations(silent = false): Promise<void> {
   const prevId = activeEvalId.value
+  const targetId = routeEvalId()
   if (!silent) {
     evaluationsLoading.value = true
     evaluationsError.value = ''
@@ -314,12 +435,16 @@ async function loadEvaluations(silent = false): Promise<void> {
   try {
     const items = await listEvaluations()
     evaluations.value = items
-    if (prevId && items.some((item) => item.id === prevId)) {
+    if (targetId && items.some((item) => item.id === targetId)) {
+      activeEvalId.value = targetId
+      void loadEvaluationDetail(targetId)
+    } else if (prevId && items.some((item) => item.id === prevId)) {
       activeEvalId.value = prevId
       void loadEvaluationDetail(prevId)
     } else {
       activeEvalId.value = items[0]?.id ?? null
     }
+    syncRouteQuery()
   } catch (error) {
     if (!silent) {
       evaluationsError.value = errorMessage(error, '历史核对记录加载失败')
@@ -353,6 +478,7 @@ async function loadEvaluationDetail(id: number): Promise<void> {
 
 function changeSection(value: string): void {
   activeSection.value = value as ActiveSection
+  syncRouteQuery()
 }
 
 function nextTaskRequestSeq(taskId: number): number {
@@ -440,6 +566,7 @@ async function handleDeleteTask(): Promise<void> {
     await deleteTask(task.id)
     tasks.value = tasks.value.filter((item) => item.id !== task.id)
     activeTaskId.value = tasks.value[0]?.id ?? null
+    syncRouteQuery()
     ElMessage.success('已删除个人办理事项')
   } catch (error) {
     ElMessage.error(errorMessage(error, '删除办理事项失败'))
@@ -456,6 +583,7 @@ async function handleCreateTaskFromEval(): Promise<void> {
     replaceTaskInList(task)
     activeTaskId.value = task.id
     activeSection.value = 'tasks'
+    syncRouteQuery()
     ElMessage.success('已定位到对应个人办理清单')
   } catch (error) {
     ElMessage.error(errorMessage(error, '生成个人办理事项失败'))
@@ -486,6 +614,7 @@ async function handleDeleteEvaluation(): Promise<void> {
     await deleteEvaluation(detail.id)
     evaluations.value = evaluations.value.filter((item) => item.id !== detail.id)
     activeEvalId.value = evaluations.value[0]?.id ?? null
+    syncRouteQuery()
     ElMessage.success('已删除核对报告')
   } catch (error) {
     ElMessage.error(errorMessage(error, '删除核对报告失败'))
@@ -503,6 +632,7 @@ function openRecheck(detail: EvaluationDetailResponse): void {
 async function handleRecheckSaved(detail: EvaluationDetailResponse): Promise<void> {
   activeEvalId.value = detail.id
   evalDetail.value = detail
+  syncRouteQuery()
   await loadEvaluations(true)
 }
 
@@ -528,6 +658,7 @@ async function openLinkedEvaluation(evalId: number): Promise<void> {
   } else {
     activeEvalId.value = evalId
   }
+  syncRouteQuery()
   if (window.matchMedia('(max-width: 860px)').matches) {
     await nextTick()
     evalDetailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -536,6 +667,7 @@ async function openLinkedEvaluation(evalId: number): Promise<void> {
 
 function selectTask(taskId: number): void {
   activeTaskId.value = taskId
+  syncRouteQuery()
   if (window.matchMedia('(max-width: 860px)').matches) {
     void nextTick(() => {
       taskDetailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -545,6 +677,7 @@ function selectTask(taskId: number): void {
 
 function selectEvaluation(evalId: number): void {
   activeEvalId.value = evalId
+  syncRouteQuery()
   if (window.matchMedia('(max-width: 860px)').matches) {
     void nextTick(() => {
       evalDetailRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -645,6 +778,7 @@ async function submitCreateTask(): Promise<void> {
     tasks.value = [created, ...tasks.value.filter((item) => item.id !== created.id)]
     activeSection.value = 'tasks'
     activeTaskId.value = created.id
+    syncRouteQuery()
     createDialogVisible.value = false
     ElMessage.success('已新建个人事项')
   } catch (error) {
@@ -658,6 +792,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   replaceTaskInList(task)
   activeTaskId.value = task.id
   activeSection.value = 'tasks'
+  syncRouteQuery()
   void loadEvaluations(true)
 }
 </script>

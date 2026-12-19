@@ -125,6 +125,15 @@ def get_qa_service(request: Request) -> QAService:
     return service
 
 
+def get_optional_qa_service(request: Request) -> QAService | None:
+    """可选获取问答服务，避免仅测会话增删改查时因未初始化服务返回 503。"""
+
+    override = request.app.dependency_overrides.get(get_qa_service)
+    if override is not None:
+        return override()
+    return getattr(request.app.state, "qa_service", None)
+
+
 def get_qa_rate_limiter(request: Request) -> QaRateLimiter:
     """每个应用实例持有独立的进程内限流器，测试之间互不影响。"""
 
