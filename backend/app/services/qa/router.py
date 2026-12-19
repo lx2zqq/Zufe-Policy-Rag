@@ -37,6 +37,38 @@ _IDENTITY_SENSITIVE_KEYWORDS = (
     "毕业",
 )
 _SHORT_QUESTION_MAX_CHARS = 24
+# 具体奖助子类精确匹配：仅询问单一子类金额/条件时仍保留在 G2 快路径。
+_SPECIFIC_AWARD_SUBTYPE_RE = re.compile(
+    r"国家奖学金|国奖|省政府奖学金|省奖|国家励志奖学金|励志奖学金|"
+    r"文华奖学金|优秀学生(?:一|二|三)?等奖学金|优秀学生奖学金|"
+    r"[一二三特]等奖学金|[一二三特]等奖|单项奖学金|专项奖学金|创业奖学金|"
+    r"出国(?:（境）|\(境\)|境)?奖助学金|"
+    r"攻读(?:国内|国（境）外|国\(境\)外)?名校研究生奖学金|名校研究生奖学金|"
+    r"国际语言能力提升奖学金|语言能力提升奖学金|"
+    r"社会奖学金|学业奖学金|励学奖学金|国家助学金|新生奖学金"
+)
+# 显式跨类别/多档次汇总问法（不包含“分别”，避免误伤单一奖学金的名额与金额并问）。
+_EXPLICIT_SUMMARY_RE = re.compile(
+    r"(?:各类|各种|所有|全部).{0,6}(?:奖学金|助学金|奖助学金|补助|资助|补贴|津贴|标准|金额|额度|条件|规定)"
+    r"|汇总|一览|都有哪些"
+    r"|(?:有哪些|有什么)\s*(?:种类|类别|档次|等级|类型|奖学金|助学金|奖助学金|补助|资助|补贴|津贴)"
+    r"|(?:奖学金|助学金|奖助学金|补助|资助|荣誉称号|违纪处分|处分).{0,6}"
+    r"(?:有哪些|有什么(?:种类|类别|档次|等级|项目)|分(?:哪|为)?几(?:类|种|等|档))"
+)
+_BROAD_MULTI_CLAUSE_TOPICS = frozenset({"奖学金", "助学金", "奖助学金", "资助"})
+_BROAD_FINANCIAL_TOPIC_RE = re.compile(r"奖学金|助学金|奖助学金|困难补助|资助|补助")
+_AMOUNT_OR_TIER_RE = re.compile(
+    r"多少钱|多少|金额|额度|奖金|发多少|能拿多少|拿多少|几等|档次|等级|标准|比例"
+)
+_SPARSE_COMPREHENSIVE_RE = re.compile(
+    r"怎么样|怎么|如何|条件|要求|资格|评定|评审|认定|有哪些|有什么|"
+    r"规定|规则|办法|后果|影响|处分|多少钱|金额|额度|几等|档次|等级|种类|类别"
+)
+_NARROW_FACT_RE = re.compile(
+    r"截止(?:日期|时间)|哪一天|哪天|几号|什么时候|营业时间|举办日期|"
+    r"电话|地点|在哪里|占比|比例是多少|不超过多少|多少分|几分|几天|几日|几次|"
+    r"多少份|费用是多少|收费标准"
+)
 
 DEFAULT_G2_REASON = "未命中复杂定位信号，默认走 G2 快路径"
 ROUTE_STANDARD_SUMMARY = "常规政策与通知查询，使用标准检索"
@@ -86,6 +118,8 @@ def format_route_display_summary(decision: RouteDecision) -> str:
         parts.append("需要核对办事流程清单")
     if "多轮对话" in joined:
         parts.append("结合多轮上下文重新定位")
+    if "跨条款汇总" in joined or "宽泛" in joined:
+        parts.append("涉及多条款汇总与全面核对")
     if "身份槽位" in joined or "本科/研究生分版" in joined:
         parts.append("需要确认学生身份")
 
@@ -120,6 +154,8 @@ def route_query(
         reasons.append("包含精确条款/原文定位特征，需条款级检索与核对")
     if any(hint in text for hint in _MULTI_FILE_HINTS):
         reasons.append("包含多文件对比或叠加推导特征，需跨政策交叉核对")
+    if is_broad_summary_query(text, slots):
+        reasons.append("宽泛或跨条款汇总类问法，需目录锁定与多条款补读")
 
     if prior_context and (
         len(re.sub(r"\s+", "", text)) <= _SHORT_QUESTION_MAX_CHARS
@@ -137,6 +173,36 @@ def route_query(
     if reasons:
         return RouteDecision(target_mode="G3", reasons=reasons)
     return RouteDecision(target_mode="G2", reasons=[DEFAULT_G2_REASON])
+
+
+def is_broad_summary_query(question: str, slots: QuerySlots) -> bool:
+    """识别未指定具体子类、易跨越长文档多条款的宽泛/金额/类别汇总问法。"""
+
+    if slots.intent != "policy_qa":
+        return False
+    text = (question or "").strip()
+    if not text or _SPECIFIC_AWARD_SUBTYPE_RE.search(text):
+        return False
+    if _EXPLICIT_SUMMARY_RE.search(text):
+        return True
+    has_broad_topic = (
+        slots.policy_topic in _BROAD_MULTI_CLAUSE_TOPICS
+        or bool(_BROAD_FINANCIAL_TOPIC_RE.search(text))
+    )
+    return has_broad_topic and bool(_AMOUNT_OR_TIER_RE.search(text))
+
+
+def is_sparse_comprehensive_question(question: str, slots: QuerySlots) -> bool:
+    """判断问题是否具有宽泛/条件/综述特征，供 G2 稀疏命中时决定是否升级 G3。"""
+
+    if slots.intent != "policy_qa":
+        return False
+    text = (question or "").strip()
+    if not text or _CLAUSE_RE.search(text):
+        return False
+    if _NARROW_FACT_RE.search(text) or _SPECIFIC_AWARD_SUBTYPE_RE.search(text):
+        return False
+    return bool(_SPARSE_COMPREHENSIVE_RE.search(text))
 
 
 def _has_identity_sensitive_topic(text: str, policy_topic: str | None) -> bool:

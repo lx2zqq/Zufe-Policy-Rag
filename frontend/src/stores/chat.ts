@@ -14,6 +14,7 @@ import type {
   Citation,
   Clarification,
   ClarificationSlot,
+  EvidenceCounts,
   QaMode,
   QaRecordItem,
   QaSessionSummary,
@@ -23,7 +24,10 @@ import type {
 } from '@/api/qa'
 import { errorMessage, sanitizeWarningText } from '@/utils/display'
 import {
+  evidenceCountsFromCitations,
   extractFallbackReasonFromSteps,
+  parseEvidenceCounts,
+  traceEvidenceCounts,
   traceFallbackReason,
   traceHasFallback,
   traceStepFromEvent,
@@ -42,6 +46,7 @@ export interface ChatMessage {
   sessionId?: number
   citations: Citation[]
   traceSteps: TraceStepView[]
+  evidenceCounts?: EvidenceCounts | null
   clarification?: Clarification | null
   clarificationOrigin?: string
   clarificationSlot?: ClarificationSlot
@@ -124,6 +129,7 @@ function createUserMessage(content: string): ChatMessage {
     content,
     citations: [],
     traceSteps: [],
+    evidenceCounts: null,
     warnings: [],
     status: 'complete',
   }
@@ -136,6 +142,7 @@ function createAssistantMessage(): ChatMessage {
     content: '',
     citations: [],
     traceSteps: [],
+    evidenceCounts: null,
     warnings: [],
     status: 'streaming',
   }
@@ -434,6 +441,10 @@ export const useChatStore = defineStore('chat', () => {
               return
             }
             upsertTraceStep(assistant.traceSteps, trace)
+            const counts = parseEvidenceCounts(trace.evidence_counts)
+            if (counts) {
+              assistant.evidenceCounts = counts
+            }
             if (trace.stage === 'fallback_to_g2' || trace.phase === 'fallback') {
               const explicitReason =
                 typeof trace.fallback_reason === 'string'
@@ -451,6 +462,9 @@ export const useChatStore = defineStore('chat', () => {
               return
             }
             assistant.citations = citations
+            if (citations.length > 0) {
+              assistant.evidenceCounts = evidenceCountsFromCitations(citations)
+            }
           },
           onClarification: (clarification: Clarification) => {
             if (!isCurrentRun()) {
@@ -543,6 +557,16 @@ export const useChatStore = defineStore('chat', () => {
     if (Array.isArray(done.citations)) {
       assistant.citations = done.citations
     }
+    const doneCounts = parseEvidenceCounts(done.evidence_counts)
+    if (doneCounts) {
+      assistant.evidenceCounts = doneCounts
+    } else if (
+      !assistant.evidenceCounts &&
+      Array.isArray(done.citations) &&
+      done.citations.length > 0
+    ) {
+      assistant.evidenceCounts = evidenceCountsFromCitations(done.citations)
+    }
     assistant.recordId = done.qa_record_id ?? done.record_id ?? undefined
     assistant.mode =
       done.mode ?? (effectiveMode.value === 'AUTO' ? undefined : effectiveMode.value)
@@ -634,6 +658,7 @@ export const useChatStore = defineStore('chat', () => {
         sessionId: currentSessionId.value ?? undefined,
         citations: record.citations,
         traceSteps,
+        evidenceCounts: traceEvidenceCounts(trace, record.citations),
         clarification,
         clarificationOrigin: clarification ? record.question : undefined,
         clarificationSlot: clarification?.missing_slot,
@@ -754,6 +779,7 @@ function resetAssistantMessage(message: ChatMessage): void {
   message.content = ''
   message.citations = []
   message.traceSteps = []
+  message.evidenceCounts = null
   message.clarification = null
   message.clarificationOrigin = undefined
   message.clarificationSlot = undefined

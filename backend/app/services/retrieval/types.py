@@ -226,6 +226,45 @@ class RetrievalCandidate:
         )
 
 
+def evidence_identity_key(evidence: Evidence) -> tuple[Any, ...]:
+    """生成跨检索/Agent/展示通用的证据去重键。"""
+
+    if evidence.chunk_id is not None:
+        return ("policy", evidence.chunk_id)
+    if evidence.notice_chunk_id is not None:
+        return ("notice_chunk", evidence.notice_chunk_id)
+    if evidence.notice_id is not None:
+        return ("notice", evidence.notice_id)
+    return (
+        evidence.source_type,
+        evidence.doc_title,
+        evidence.clause_number,
+        evidence.content[:120],
+    )
+
+
+def summarize_evidence_counts(evidence: list[Evidence]) -> dict[str, int]:
+    """按证据去重键统计入池的正式政策条款数与通知/指南/校历数。"""
+
+    seen: set[tuple[Any, ...]] = set()
+    policy = 0
+    notice = 0
+    for item in evidence:
+        key = evidence_identity_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        if item.source_type == "正式政策":
+            policy += 1
+        else:
+            notice += 1
+    return {
+        "policy": policy,
+        "notice": notice,
+        "total": policy + notice,
+    }
+
+
 def channel_failed(channel: dict[str, Any]) -> bool:
     """BM25 失败且向量通道未成功时，该检索通道视为整体失败。"""
 

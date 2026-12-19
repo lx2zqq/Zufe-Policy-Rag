@@ -1,15 +1,23 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
+import type { Citation, EvidenceCounts } from '@/api/qa'
+import { evidenceCountsFromCitations } from '@/utils/trace'
 import type { TraceStepView } from '@/utils/trace'
+
+const MAX_EVIDENCE_POOL_ITEMS = 16
 
 const props = withDefaults(
   defineProps<{
     steps: TraceStepView[]
+    evidenceCounts?: EvidenceCounts | null
+    citations?: Citation[]
     fallbackReason?: string | null
     live?: boolean
   }>(),
   {
+    evidenceCounts: null,
+    citations: () => [],
     fallbackReason: null,
     live: false,
   },
@@ -48,14 +56,24 @@ const totalElapsed = computed(() =>
   props.steps.reduce((total, step) => total + (step.elapsedMs ?? 0), 0),
 )
 
-const summary = computed(() => {
-  if (props.live) {
-    return '正在处理…'
+const resolvedEvidenceCounts = computed<{ policy: number; notice: number } | null>(() => {
+  if (props.evidenceCounts !== null && props.evidenceCounts !== undefined) {
+    return {
+      policy: Math.max(0, Math.floor(props.evidenceCounts.policy)),
+      notice: Math.max(0, Math.floor(props.evidenceCounts.notice)),
+    }
   }
+  if (props.citations.length > 0) {
+    const derived = evidenceCountsFromCitations(props.citations)
+    return { policy: derived.policy, notice: derived.notice }
+  }
+  return null
+})
 
-  let clauses = 0
+const summary = computed(() => {
+  let stepClauses = 0
+  let stepNotices = 0
   let diffs = 0
-  let notices = 0
   let hasProcess = false
   let hasClauseRead = false
   let hasClarification = false
@@ -90,26 +108,26 @@ const summary = computed(() => {
       const policyCount = extractNumber(step.summary, /政策依据\s*(\d+)\s*条/)
       const noticeCount = extractNumber(step.summary, /通知\/校历依据\s*(\d+)\s*条/)
       const vectorCount = extractNumber(step.summary, /向量检索命中\s*(\d+)\s*条/)
-      clauses += policyCount + vectorCount
-      notices += noticeCount
+      stepClauses = Math.max(stepClauses, policyCount + vectorCount)
+      stepNotices = Math.max(stepNotices, noticeCount)
       if (policyCount + noticeCount + vectorCount > 0) {
         hasLookupHit = true
       }
     } else if (step.toolName === 'search_policy') {
       const count = extractNumber(step.summary, /(\d+)\s*条/)
-      clauses += count
+      stepClauses = Math.max(stepClauses, count)
       if (count > 0) {
         hasLookupHit = true
       }
     } else if (step.toolName === 'compare_policy_versions') {
       const count = extractNumber(step.summary, /(\d+)\s*处/)
-      diffs += count
+      diffs = Math.max(diffs, count)
       if (count > 0 || !step.summary.includes('未找到')) {
         hasLookupHit = true
       }
     } else if (step.toolName === 'search_notices_and_calendar') {
       const count = extractNumber(step.summary, /(\d+)\s*条/)
-      notices += count
+      stepNotices = Math.max(stepNotices, count)
       if (count > 0) {
         hasLookupHit = true
       }
@@ -119,13 +137,35 @@ const summary = computed(() => {
         hasLookupHit = true
       }
     } else if (step.toolName === 'get_policy_clauses') {
-      // 条款原文读取也计入查阅总数，避免与检索命中数叠加后显示偏少。
       if (!step.summary.includes('未找到')) {
-        clauses += extractNumber(step.summary, /(\d+)\s*条/)
+        stepClauses = Math.max(stepClauses, extractNumber(step.summary, /(\d+)\s*条/))
         hasClauseRead = true
         hasLookupHit = true
       }
     }
+  }
+
+  const authoritative = resolvedEvidenceCounts.value
+  const clauses = authoritative
+    ? authoritative.policy
+    : Math.min(stepClauses, MAX_EVIDENCE_POOL_ITEMS)
+  const notices = authoritative ? authoritative.notice : stepNotices
+  const effectiveHit =
+    clauses > 0 ||
+    notices > 0 ||
+    diffs > 0 ||
+    hasProcess ||
+    (!authoritative && hasLookupHit)
+
+  if (props.live) {
+    const liveParts = ['正在处理']
+    if (clauses > 0) {
+      liveParts.push(`已查阅 ${clauses} 条条款`)
+    }
+    if (notices > 0) {
+      liveParts.push(`已查阅 ${notices} 条通知`)
+    }
+    return `${liveParts.join(' · ')}…`
   }
 
   const parts: string[] = []
@@ -138,7 +178,7 @@ const summary = computed(() => {
   if (notices) {
     parts.push(`已查阅 ${notices} 条通知`)
   }
-  if (hasClauseRead && !clauses) {
+  if (hasClauseRead && !clauses && !authoritative) {
     parts.push('读取条款原文')
   }
   if (hasProcess) {
@@ -147,7 +187,7 @@ const summary = computed(() => {
   if (hasClarification && !parts.length) {
     parts.push('需补充信息后继续')
   }
-  if (!parts.length && hasLookup && !hasLookupHit) {
+  if (!parts.length && hasLookup && !effectiveHit) {
     parts.push(hasLookupError ? '部分检索步骤异常' : '未命中相关依据')
   }
   if (!parts.length && props.steps.length) {

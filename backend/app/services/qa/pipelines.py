@@ -9,9 +9,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.models.policy import PolicyChunk
 from app.services.agent.planner_executor import PlannerExecutor
 from app.services.agent.state import AgentState
 from app.services.agent.tools import ToolContext
@@ -35,9 +37,15 @@ from app.services.qa.prompts import (
 from app.services.qa.router import (
     RouteDecision,
     format_route_display_summary,
+    is_broad_summary_query,
+    is_sparse_comprehensive_question,
     route_query,
 )
-from app.services.retrieval.hybrid_retriever import RetrievalError
+from app.services.retrieval.hybrid_retriever import (
+    FULL_DOC_MAX_CHUNKS,
+    SPECIFIC_CLAUSE_RE,
+    RetrievalError,
+)
 from app.services.retrieval.types import (
     Evidence,
     QuerySlots,
@@ -47,6 +55,7 @@ from app.services.retrieval.types import (
     retrieval_channel_statuses,
     retrieval_failure_detail,
     retrieval_trace_failed,
+    summarize_evidence_counts,
 )
 from app.services.retrieval.version_resolver import VersionResolver
 
@@ -64,6 +73,7 @@ TRUNCATED_ANSWER_NOTE = (
     "\n\n[提示：回答达到生成长度上限，可能未完整呈现，请缩小问题范围或重试]"
 )
 TRUNCATED_WARNING = "回答内容较长，可能未完整呈现，请缩小问题范围或重试。"
+SPARSE_G2_MAX_POLICY_EVIDENCE = 2
 
 _STAGE_TITLES: dict[str, str] = {
     "routing": "智能路由",
@@ -274,6 +284,8 @@ class PipelineOutcome:
     calls: list[CallMetadata] = field(default_factory=list)
     clarification: dict[str, Any] | None = None
     fallback_to_g2: bool = False
+    deferred_generation: bool = False
+    deferred_escalation_reason: str | None = None
 
 
 @dataclass(slots=True)
@@ -732,6 +744,7 @@ async def execute_g1(
         status=retrieval_status,
         summary=retrieval_summary,
         elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+        evidence_counts=summarize_evidence_counts(evidence),
         trace_steps=collector,
     )
     await emit_citations(hooks, evidence)
@@ -794,6 +807,146 @@ async def execute_g1(
     )
 
 
+async def _max_hit_document_chunk_count(
+    db: AsyncSession | None,
+    evidence: list[Evidence],
+) -> int:
+    """查询命中政策所属文档的最大切片数，兼容未实现 execute 的简化测试桩。"""
+
+    if db is None or not callable(getattr(db, "execute", None)):
+        return 0
+    doc_ids = sorted({item.doc_id for item in evidence if item.doc_id is not None})
+    if not doc_ids:
+        return 0
+    try:
+        rows = (
+            await db.execute(
+                select(PolicyChunk.document_id, func.count(PolicyChunk.id))
+                .where(PolicyChunk.document_id.in_(doc_ids))
+                .group_by(PolicyChunk.document_id)
+            )
+        ).all()
+    except Exception:
+        logger.debug("查询命中文档切片总数失败，跳过大文档稀疏升级判定", exc_info=True)
+        return 0
+    return max((int(count) for _, count in rows if count is not None), default=0)
+
+
+async def _evaluate_sparse_g2_escalation(
+    db: AsyncSession | None,
+    *,
+    question: str,
+    slots: QuerySlots,
+    policy_evidence: list[Evidence],
+    notice_evidence: list[Evidence],
+    retrieval_trace: dict[str, Any] | None,
+) -> str | None:
+    """G2 仅命中极少政策条款且有跨条款/大文档补读价值时返回升级原因。"""
+
+    if slots.intent != "policy_qa":
+        return None
+    if notice_evidence:
+        return None
+    if not (1 <= len(policy_evidence) <= SPARSE_G2_MAX_POLICY_EVIDENCE):
+        return None
+    if SPECIFIC_CLAUSE_RE.search(question):
+        return None
+    policy_trace = (
+        (retrieval_trace or {}).get("policy")
+        if isinstance(retrieval_trace, dict)
+        else None
+    )
+    if isinstance(policy_trace, dict) and policy_trace.get("anchor_completion") == "full_document":
+        return None
+
+    if is_broad_summary_query(question, slots):
+        return (
+            f"G2 仅命中 {len(policy_evidence)} 条条款，"
+            "宽泛汇总类问题触发深度检索补全"
+        )
+
+    if is_sparse_comprehensive_question(question, slots):
+        raw_max_chunks = 0
+        if isinstance(policy_trace, dict):
+            raw_max_chunks = policy_trace.get("max_hit_doc_chunks") or 0
+        if not raw_max_chunks and isinstance(retrieval_trace, dict):
+            raw_max_chunks = retrieval_trace.get("max_hit_doc_chunks") or 0
+        max_chunks = (
+            int(raw_max_chunks)
+            if isinstance(raw_max_chunks, (int, float))
+            else 0
+        )
+        if max_chunks <= 0:
+            max_chunks = await _max_hit_document_chunk_count(db, policy_evidence)
+        if max_chunks > FULL_DOC_MAX_CHUNKS:
+            return (
+                f"G2 仅命中大文档的 {len(policy_evidence)} 条条款"
+                f"（文档共 {max_chunks} 条），触发深度检索补读"
+            )
+    return None
+
+
+async def _complete_g2_generation(
+    host: PipelineHost,
+    outcome: PipelineOutcome,
+    *,
+    question: str,
+    slots: QuerySlots,
+    hooks: PipelineHooks | None,
+    stream_tokens: bool,
+    config: AblationConfig,
+    trace_steps: list[dict[str, Any]],
+) -> PipelineOutcome:
+    """对 G2 已召回证据执行引用下发、生成与校验（支持升级失败后延迟补完）。"""
+
+    evidence = outcome.evidence
+    version_context = outcome.version_context or VersionContext()
+    process_context = outcome.process_context
+    await emit_citations(hooks, evidence)
+    generated = await generate_and_finalize(
+        host,
+        build_g2_messages(
+            question,
+            slots,
+            evidence,
+            version_context,
+            process_context,
+        ),
+        evidence,
+        list(outcome.warnings),
+        hooks=hooks,
+        stream_tokens=stream_tokens,
+        verify_citations_enabled=not config.disable_citation_verify,
+        degraded_warning=(
+            "生成服务暂不可用，已改为返回检索到的原文条款、版本关系与流程清单。"
+        ),
+        log_label="G2",
+        fallback_label="返回纯检索结果",
+        version_context=version_context,
+        process_context=process_context,
+        trace_steps=trace_steps,
+    )
+    outcome.trace["citation_check"] = generated.citation_trace
+    if generated.truncated_by_max_tokens:
+        outcome.trace["truncated_by_max_tokens"] = True
+    if generated.degraded_mode:
+        outcome.trace["degraded_mode"] = generated.degraded_mode
+    outcome.trace["steps"] = list(trace_steps)
+    outcome.answer = generated.answer
+    outcome.citations = generated.citations
+    outcome.is_abstained = generated.is_abstained
+    outcome.degraded = generated.degraded
+    outcome.warnings = generated.warnings
+    outcome.calls = (
+        [generated.metadata]
+        if generated.metadata is not None and generated.degraded_mode is None
+        else []
+    )
+    outcome.deferred_generation = False
+    outcome.deferred_escalation_reason = None
+    return outcome
+
+
 async def execute_g2(
     host: PipelineHost,
     db: AsyncSession,
@@ -804,6 +957,7 @@ async def execute_g2(
     stream_tokens: bool,
     ablation: AblationConfig | None = None,
     emit_no_evidence: bool = True,
+    allow_sparse_escalation: bool = False,
     trace_steps: list[dict[str, Any]] | None = None,
 ) -> PipelineOutcome:
     config = ablation or AblationConfig()
@@ -860,9 +1014,9 @@ async def execute_g2(
         status=retrieval_status,
         summary=_format_retrieval_display_summary(bundle),
         elapsed_ms=int((time.perf_counter() - step_started) * 1000),
+        evidence_counts=summarize_evidence_counts(evidence),
         trace_steps=collector,
     )
-    await emit_citations(hooks, evidence)
     warnings = list(version_context.warnings)
     warnings.extend(
         f"通知「{item.doc_title}」已过期，仅可作为历史参考。"
@@ -870,6 +1024,7 @@ async def execute_g2(
         if item.is_expired
     )
     if not evidence:
+        await emit_citations(hooks, evidence)
         answer = build_no_evidence_answer(
             version_context=version_context,
             process_context=process_context,
@@ -897,51 +1052,39 @@ async def execute_g2(
             warnings=list(dict.fromkeys(warnings)),
         )
 
-    generated = await generate_and_finalize(
-        host,
-        build_g2_messages(
-            question,
-            slots,
-            evidence,
-            version_context,
-            process_context,
-        ),
-        evidence,
-        warnings,
-        hooks=hooks,
-        stream_tokens=stream_tokens,
-        verify_citations_enabled=not config.disable_citation_verify,
-        degraded_warning=(
-            "生成服务暂不可用，已改为返回检索到的原文条款、版本关系与流程清单。"
-        ),
-        log_label="G2",
-        fallback_label="返回纯检索结果",
-        version_context=version_context,
-        process_context=process_context,
-        trace_steps=collector,
-    )
-    trace["citation_check"] = generated.citation_trace
-    if generated.truncated_by_max_tokens:
-        trace["truncated_by_max_tokens"] = True
-    if generated.degraded_mode:
-        trace["degraded_mode"] = generated.degraded_mode
-    trace["steps"] = list(collector)
-    return PipelineOutcome(
-        answer=generated.answer,
-        citations=generated.citations,
+    outcome = PipelineOutcome(
         evidence=evidence,
         version_context=version_context,
         process_context=process_context,
         trace=trace,
         has_version_conflict=version_context.version_conflict,
-        is_abstained=generated.is_abstained,
-        degraded=generated.degraded,
-        warnings=generated.warnings,
-        calls=(
-            [generated.metadata]
-            if generated.metadata is not None and generated.degraded_mode is None
-            else []
-        ),
+        warnings=warnings,
+    )
+    if allow_sparse_escalation and not _retrieval_trace_failed(bundle.trace):
+        escalation_reason = await _evaluate_sparse_g2_escalation(
+            db,
+            question=question,
+            slots=slots,
+            policy_evidence=bundle.policy_evidence,
+            notice_evidence=bundle.notice_evidence,
+            retrieval_trace=bundle.trace,
+        )
+        if escalation_reason:
+            # 延后引用下发与生成，避免升级 G3 时出现 SSE 双重吐字与重复 LLM 调用。
+            trace["steps"] = list(collector)
+            outcome.deferred_generation = True
+            outcome.deferred_escalation_reason = escalation_reason
+            return outcome
+
+    return await _complete_g2_generation(
+        host,
+        outcome,
+        question=question,
+        slots=slots,
+        hooks=hooks,
+        stream_tokens=stream_tokens,
+        config=config,
+        trace_steps=collector,
     )
 
 
@@ -1299,12 +1442,46 @@ async def execute_auto(
         hooks=hooks,
         stream_tokens=stream_tokens,
         ablation=ablation,
-        # AUTO 先抑制零证据文案，升级失败时再统一输出，避免 G2/G3 文本叠加。
+        # AUTO 先抑制零证据文案与稀疏命中生成，升级失败时再统一输出，避免双重吐字。
         emit_no_evidence=False,
+        allow_sparse_escalation=True,
         trace_steps=collector,
     )
 
-    if outcome.evidence or outcome.clarification or _retrieval_failed(outcome):
+    escalation_reason: str | None = None
+    if not outcome.clarification and not _retrieval_failed(outcome):
+        if not outcome.evidence:
+            escalation_reason = "G2 零证据触发低置信度升级，调用 G3 Agent 重查"
+        elif outcome.deferred_escalation_reason:
+            escalation_reason = outcome.deferred_escalation_reason
+        else:
+            policy_ev = [
+                item for item in outcome.evidence if item.source_type == "正式政策"
+            ]
+            notice_ev = [
+                item for item in outcome.evidence if item.source_type != "正式政策"
+            ]
+            escalation_reason = await _evaluate_sparse_g2_escalation(
+                db,
+                question=question,
+                slots=slots,
+                policy_evidence=policy_ev,
+                notice_evidence=notice_ev,
+                retrieval_trace=outcome.trace.get("retrieval"),
+            )
+
+    if escalation_reason is None:
+        if outcome.deferred_generation and outcome.evidence:
+            outcome = await _complete_g2_generation(
+                host,
+                outcome,
+                question=question,
+                slots=slots,
+                hooks=hooks,
+                stream_tokens=stream_tokens,
+                config=ablation or AblationConfig(),
+                trace_steps=collector,
+            )
         if (
             _retrieval_failed(outcome)
             and not outcome.evidence
@@ -1325,8 +1502,9 @@ async def execute_auto(
         outcome.trace["steps"] = list(collector)
         return outcome
 
+    g2_evidence_count = len(outcome.evidence)
     decision.escalated_from_g2 = True
-    decision.reasons.append("G2 零证据触发低置信度升级，调用 G3 Agent 重查")
+    decision.reasons.append(escalation_reason)
     await emit_trace(
         hooks,
         stage="routing",
@@ -1375,6 +1553,8 @@ async def execute_auto(
         g3_outcome.trace["auto_escalation"] = {
             "escalated": True,
             "used_g3": True,
+            "reason": escalation_reason,
+            "g2_evidence_count": g2_evidence_count,
             "g3_evidence_count": len(g3_outcome.evidence),
         }
         g3_outcome.trace["auto_execution_mode"] = (
@@ -1383,17 +1563,29 @@ async def execute_auto(
         g3_outcome.trace["steps"] = list(collector)
         return g3_outcome
 
-    # G3 仍失败或无证据：直接复用初次 G2 结果，绝不再次回跑 G2。
-    await emit_trace(
-        hooks,
-        stage="citation_check",
-        status="skipped",
-        summary="未命中可用依据，跳过引用核验",
-        elapsed_ms=0,
-        trace_steps=collector,
-    )
-    if stream_tokens:
-        await emit_text_chunks(hooks, outcome.answer)
+    # G3 仍失败或无证据：复用初次 G2 结果（若之前延迟了生成则补完生成），绝不重跑检索。
+    if outcome.evidence and outcome.deferred_generation:
+        outcome = await _complete_g2_generation(
+            host,
+            outcome,
+            question=question,
+            slots=slots,
+            hooks=hooks,
+            stream_tokens=stream_tokens,
+            config=ablation or AblationConfig(),
+            trace_steps=collector,
+        )
+    elif not outcome.evidence:
+        await emit_trace(
+            hooks,
+            stage="citation_check",
+            status="skipped",
+            summary="未命中可用依据，跳过引用核验",
+            elapsed_ms=0,
+            trace_steps=collector,
+        )
+        if stream_tokens:
+            await emit_text_chunks(hooks, outcome.answer)
     if g3_outcome is not None:
         outcome.calls = [*outcome.calls, *g3_outcome.calls]
     outcome.trace["routing"] = decision.to_trace()
@@ -1401,6 +1593,7 @@ async def execute_auto(
         "escalated": True,
         "used_g3": False,
         "reason": "G3 未返回有效证据，复用初次 G2 结果",
+        "g2_evidence_count": g2_evidence_count,
         "g3_evidence_count": len(g3_outcome.evidence) if g3_outcome else 0,
     }
     outcome.trace["auto_execution_mode"] = "G2"
@@ -1511,6 +1704,7 @@ def build_result_metrics(
     trace["prompt_tokens"] = prompt_tokens
     trace["completion_tokens"] = completion_tokens
     trace["citation_count"] = len(outcome.citations)
+    trace["evidence_counts"] = summarize_evidence_counts(outcome.evidence)
     trace["model_calls"] = [call.model_dump() for call in outcome.calls]
     trace["fallback_to_g2"] = outcome.fallback_to_g2
     if outcome.clarification:
@@ -1563,6 +1757,7 @@ def build_eval_result(
     trace["prompt_tokens"] = prompt_tokens
     trace["completion_tokens"] = completion_tokens
     trace["citation_count"] = len(outcome.citations)
+    trace["evidence_counts"] = summarize_evidence_counts(outcome.evidence)
     trace["model_calls"] = [call.model_dump() for call in outcome.calls]
     trace["fallback_to_g2"] = outcome.fallback_to_g2
 

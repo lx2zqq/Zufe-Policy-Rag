@@ -6,7 +6,13 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from app.services.ingestion.chunker import estimate_token_count
-from app.services.retrieval.types import Evidence, QuerySlots, VersionContext
+from app.services.retrieval.types import (
+    Evidence,
+    QuerySlots,
+    VersionContext,
+    evidence_identity_key,
+    summarize_evidence_counts,
+)
 
 ClarificationSlot = Literal["grade", "student_type", "topic"]
 TraceStepStatus = Literal["ok", "empty", "error", "skipped"]
@@ -441,6 +447,7 @@ class AgentState:
             "fallback_reason": self.fallback_reason,
             "steps": [step.to_dict() for step in self.trace_steps],
             "evidence_count": len(self.evidence_pool),
+            "evidence_counts": summarize_evidence_counts(self.evidence_pool),
             "evidence": [
                 {
                     "index": item.index,
@@ -460,15 +467,4 @@ class AgentState:
 
 
 def _evidence_key(evidence: Evidence) -> tuple[Any, ...]:
-    if evidence.chunk_id is not None:
-        return ("policy", evidence.chunk_id)
-    if evidence.notice_chunk_id is not None:
-        return ("notice_chunk", evidence.notice_chunk_id)
-    if evidence.notice_id is not None:
-        return ("notice", evidence.notice_id)
-    return (
-        evidence.source_type,
-        evidence.doc_title,
-        evidence.clause_number,
-        evidence.content[:120],
-    )
+    return evidence_identity_key(evidence)

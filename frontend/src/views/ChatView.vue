@@ -832,6 +832,8 @@ function tokenTitle(message: ChatMessage): string {
                         message.fallbackReason
                       "
                       :steps="message.traceSteps"
+                      :evidence-counts="message.evidenceCounts"
+                      :citations="message.citations"
                       :fallback-reason="message.fallbackReason"
                       :live="message.status === 'streaming'"
                     />

@@ -46,6 +46,11 @@ NOTICE_BM25_TOP_K = 20
 NOTICE_RERANK_MIN_SCORE = 0.1
 NOTICE_POLICY_QUERY_MIN_SCORE = 0.5
 POLICY_RERANK_MIN_SCORE = 0.1
+POLICY_RERANK_SAME_DOC_MIN_SCORE = 0.005
+POLICY_RERANK_SOFT_MIN_SCORE = 0.03
+POLICY_RERANK_SOFT_MAX_SCORE = 0.06
+POLICY_RERANK_RELATIVE_RATIO = 0.25
+POLICY_RERANK_RESCUE_TARGET = 6
 # 通知常按长文切片，末尾片段命中最容易丢掉开头的标题、背景与总时间窗口。
 NOTICE_FIRST_CHUNK_COMPLETION_LIMIT = 3
 CALENDAR_EXPAND_MAX_CHUNKS = 4
@@ -62,7 +67,8 @@ ANCHOR_TOKEN_BUDGET = 4000
 # 综述/条件/流程类问题需要完整条款，不能只靠零散高相关片段。
 COMPREHENSIVE_QUESTION_RE = re.compile(
     r"怎么样|怎么|如何|条件|要求|资格|流程|步骤|材料|申请|办理|评定|评审|"
-    r"认定|标准|有哪些|有什么|需要|规定"
+    r"认定|标准|有哪些|有什么|需要|规定|"
+    r"多少钱|多少|金额|额度|奖金|几等|档次|等级|种类|类别"
 )
 # 点名具体条款时按精确取证处理，不触发整篇补全。
 SPECIFIC_CLAUSE_RE = re.compile(r"第[零〇一二三四五六七八九十百\d]+条")
@@ -396,6 +402,7 @@ class HybridRetriever:
                     query_embedding,
                     doc_ids=cross_scope,
                     rerank_top_n=CROSS_RERANK_TOP_K,
+                    allow_low_score_rescue=False,
                 )
                 if cross_trace.get("rerank_status") in {"ok", "fallback_ok"}:
                     cross_documents = [
@@ -492,6 +499,7 @@ class HybridRetriever:
         *,
         doc_ids: set[int] | None,
         rerank_top_n: int,
+        allow_low_score_rescue: bool = True,
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         """在指定文档集合内完成双路召回与精排，返回精排后的候选。"""
 
@@ -552,14 +560,12 @@ class HybridRetriever:
         )
         trace.update(rerank_trace)
         if rerank_trace.get("rerank_status") in {"ok", "fallback_ok"}:
-            before_filter = len(reranked)
-            reranked = [
-                candidate
-                for candidate in reranked
-                if candidate.rerank_score is not None
-                and candidate.rerank_score >= POLICY_RERANK_MIN_SCORE
-            ]
-            trace["low_score_filtered"] = before_filter - len(reranked)
+            reranked, filtered_count, rescued_count = _filter_policy_reranked(
+                reranked,
+                allow_rescue=allow_low_score_rescue,
+            )
+            trace["low_score_filtered"] = filtered_count
+            trace["low_score_rescued"] = rescued_count
         return reranked, trace
 
     async def _load_full_document_candidates(
@@ -1163,6 +1169,56 @@ def _relevance_scores(candidates: list[RetrievalCandidate]) -> list[float]:
         else candidate.rrf_score
         for candidate in candidates
     ]
+
+
+def _filter_policy_reranked(
+    reranked: list[RetrievalCandidate],
+    *,
+    allow_rescue: bool = True,
+) -> tuple[list[RetrievalCandidate], int, int]:
+    """先按硬阈值筛出高置信命中，仅在已有命中但候选过少时保底补回长条款。"""
+
+    passed = [
+        candidate
+        for candidate in reranked
+        if candidate.rerank_score is not None
+        and candidate.rerank_score >= POLICY_RERANK_MIN_SCORE
+    ]
+    # 无任何候选跨过硬阈值时严禁放水，守住库外不可回答题拒答准确率。
+    if not passed:
+        return [], len(reranked), 0
+    if not allow_rescue or len(passed) >= POLICY_RERANK_RESCUE_TARGET:
+        return passed, len(reranked) - len(passed), 0
+
+    matched_doc_ids = {
+        candidate.doc_id for candidate in passed if candidate.doc_id is not None
+    }
+    top_score = passed[0].rerank_score or POLICY_RERANK_MIN_SCORE
+    cross_soft_threshold = max(
+        POLICY_RERANK_SOFT_MIN_SCORE,
+        min(
+            POLICY_RERANK_SOFT_MAX_SCORE,
+            top_score * POLICY_RERANK_RELATIVE_RATIO,
+        ),
+    )
+    selected = list(passed)
+    selected_keys = {candidate.key for candidate in selected}
+    for candidate in reranked:
+        if len(selected) >= POLICY_RERANK_RESCUE_TARGET:
+            break
+        if candidate.key in selected_keys or candidate.rerank_score is None:
+            continue
+        same_doc_hit = (
+            candidate.doc_id is not None
+            and candidate.doc_id in matched_doc_ids
+            and candidate.rerank_score >= POLICY_RERANK_SAME_DOC_MIN_SCORE
+        )
+        cross_doc_soft_hit = candidate.rerank_score >= cross_soft_threshold
+        if same_doc_hit or cross_doc_soft_hit:
+            selected.append(candidate)
+            selected_keys.add(candidate.key)
+
+    return selected, len(reranked) - len(selected), len(selected) - len(passed)
 
 
 def _append_with_budget(

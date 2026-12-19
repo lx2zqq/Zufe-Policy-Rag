@@ -21,7 +21,11 @@ from app.services.agent.tools import (
     ToolValidationError,
 )
 from app.services.llm.client import CallMetadata
-from app.services.retrieval.types import Evidence, VersionContext
+from app.services.retrieval.types import (
+    Evidence,
+    VersionContext,
+    summarize_evidence_counts,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -454,6 +458,7 @@ async def _emit_agent_trace(
             "summary": step.summary,
             "step_count": state.step_count,
             "fallback_to_g2": state.fallback_to_g2,
+            "evidence_counts": summarize_evidence_counts(state.evidence_pool),
         }
     )
 

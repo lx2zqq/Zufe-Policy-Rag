@@ -3593,3 +3593,176 @@ async def test_anchor_neighbor_candidates_preserve_seed_scores(
     assert by_chunk_id[chunks[3].id].rrf_score == 0.0
 
 
+@pytest.mark.asyncio
+async def test_g3_evidence_counts_are_deduplicated_across_trace_sse_and_history(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with api_db() as session:
+        doc = PolicyDocument(
+            title="浙江财经大学去重计数测试办法",
+            source_portal="open",
+            category="本科生管理类",
+            status="effective",
+            applicable_grades=["all"],
+            applicable_student_types=["本科生"],
+            content_hash="8" * 64,
+        )
+        session.add(doc)
+        await session.flush()
+        chunks = [
+            PolicyChunk(
+                document_id=doc.id,
+                clause_number=f"第{idx + 1}条",
+                section_title="第一章 总则",
+                content=f"第{idx + 1}条 去重计数测试条款。",
+                chunk_index=idx,
+                metadata_json={},
+            )
+            for idx in range(16)
+        ]
+        session.add_all(chunks)
+        notice = NoticeSnapshot(
+            title="去重计数测试通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/dedup-notice.htm",
+            publish_date=date(2026, 9, 1),
+            fetched_at=datetime(2026, 11, 29, 7, 0, 0, tzinfo=UTC),
+            content="通知正文",
+            attachment_links=[],
+            is_expired=False,
+            embedding=None,
+        )
+        session.add(notice)
+        await session.commit()
+        doc_id = doc.id
+        chunk_ids = [chunk.id for chunk in chunks]
+        notice_id = notice.id
+
+    policy_items = [
+        Evidence(
+            index=idx + 1,
+            source_type="正式政策",
+            content=f"第{idx + 1}条 去重计数测试条款。",
+            doc_title="浙江财经大学去重计数测试办法",
+            clause_number=f"第{idx + 1}条",
+            status="effective",
+            doc_id=doc_id,
+            chunk_id=chunk_ids[idx],
+            score=round(1.0 - idx * 0.04, 2),
+        )
+        for idx in range(16)
+    ]
+    notice_items = [
+        Evidence(
+            index=1,
+            source_type="时效通知",
+            content="通知切片一",
+            doc_title="去重计数测试通知",
+            status="active",
+            notice_id=notice_id,
+            notice_chunk_id=9001,
+        ),
+        Evidence(
+            index=2,
+            source_type="时效通知",
+            content="通知切片二",
+            doc_title="去重计数测试通知",
+            status="active",
+            notice_id=notice_id,
+            notice_chunk_id=9002,
+        ),
+    ]
+    responses = [
+        json.dumps(
+            {
+                "thought": "广域检索政策",
+                "action": "tool",
+                "tool_name": "search_policy",
+                "tool_args": {"query": "奖学金标准", "top_k": 16},
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "thought": "精读重叠与新增条款",
+                "action": "tool",
+                "tool_name": "get_policy_clauses",
+                "tool_args": {
+                    "doc_id": doc_id,
+                    "clause_numbers": ["第11条", "第12条", "第13条"],
+                    "context_window": 0,
+                },
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "thought": "检索通知",
+                "action": "tool",
+                "tool_name": "search_notices_and_calendar",
+                "tool_args": {"query": "奖学金通知", "top_k": 2},
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "thought": "完成",
+                "action": "final",
+                "tool_name": None,
+                "tool_args": {},
+            },
+            ensure_ascii=False,
+        ),
+        "综合说明如下[1][14]。",
+    ]
+    service = QAService(
+        deepseek=ScriptedDeepSeek(responses),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory(policy_items, notice_items, []),
+    )
+    state = {"user": _user(1, "admin")}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "奖学金有哪些标准？",
+                "mode": "G3",
+                "student_type": "本科生",
+            },
+        )
+    assert response.status_code == 200
+    events = _parse_sse(response.text)
+    tool_events = [
+        data
+        for name, data in events
+        if name == "trace" and data.get("stage") == "agent_step" and data.get("phase") == "tool"
+    ]
+    assert [ev["tool_name"] for ev in tool_events] == [
+        "search_policy",
+        "get_policy_clauses",
+        "search_notices_and_calendar",
+    ]
+    assert [ev["evidence_counts"] for ev in tool_events] == [
+        {"policy": 12, "notice": 0, "total": 12},
+        {"policy": 13, "notice": 0, "total": 13},
+        {"policy": 13, "notice": 2, "total": 15},
+    ]
+    done = events[-1][1]
+    assert done["evidence_counts"] == {"policy": 13, "notice": 2, "total": 15}
+    async with api_db() as session:
+        record = await session.get(QaRecord, done["qa_record_id"])
+        assert record is not None
+        assert record.trace_json["evidence_counts"] == {
+            "policy": 13,
+            "notice": 2,
+            "total": 15,
+        }
+        assert record.trace_json["agent"]["evidence_counts"] == {
+            "policy": 13,
+            "notice": 2,
+            "total": 15,
+        }
+
+

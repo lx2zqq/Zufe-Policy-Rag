@@ -1,4 +1,4 @@
-import type { StreamTracePayload } from '@/api/qa'
+import type { Citation, EvidenceCounts, StreamTracePayload } from '@/api/qa'
 
 import { STAGE_LABELS, TOOL_LABELS } from './display'
 
@@ -148,6 +148,132 @@ export function traceStepsFromHistory(trace: Record<string, unknown>): TraceStep
   }
 
   return steps
+}
+
+export function parseEvidenceCounts(value: unknown): EvidenceCounts | null {
+  const record = asRecord(value)
+  if (!record) {
+    return null
+  }
+  const hasPolicy = typeof record.policy === 'number' && Number.isFinite(record.policy)
+  const hasNotice = typeof record.notice === 'number' && Number.isFinite(record.notice)
+  if (!hasPolicy && !hasNotice) {
+    return null
+  }
+  const policy = hasPolicy ? Math.max(0, Math.floor(record.policy as number)) : 0
+  const notice = hasNotice ? Math.max(0, Math.floor(record.notice as number)) : 0
+  return {
+    policy,
+    notice,
+    total: policy + notice,
+  }
+}
+
+export function evidenceCountsFromCitations(citations: Citation[]): EvidenceCounts {
+  const seen = new Set<string>()
+  let policy = 0
+  let notice = 0
+  for (const item of citations) {
+    const key = citationIdentityKey(item)
+    if (seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    if (item.source_type === '正式政策') {
+      policy += 1
+    } else {
+      notice += 1
+    }
+  }
+  return {
+    policy,
+    notice,
+    total: policy + notice,
+  }
+}
+
+export function traceEvidenceCounts(
+  trace: Record<string, unknown>,
+  citations?: Citation[],
+): EvidenceCounts | null {
+  const topLevel = parseEvidenceCounts(trace.evidence_counts)
+  if (topLevel) {
+    return topLevel
+  }
+  if (trace.fallback_to_g2 !== true) {
+    const agent = asRecord(trace.agent)
+    const agentCounts = parseEvidenceCounts(agent?.evidence_counts)
+    if (agentCounts) {
+      return agentCounts
+    }
+    if (Array.isArray(agent?.evidence) && agent.evidence.length > 0) {
+      return evidenceCountsFromAgentItems(agent.evidence)
+    }
+  }
+  const retrieval = asRecord(trace.retrieval)
+  if (
+    retrieval &&
+    ('policy_evidence_count' in retrieval || 'notice_evidence_count' in retrieval)
+  ) {
+    const policy = Math.max(0, Math.floor(numberValue(retrieval.policy_evidence_count)))
+    const notice = Math.max(0, Math.floor(numberValue(retrieval.notice_evidence_count)))
+    return {
+      policy,
+      notice,
+      total: policy + notice,
+    }
+  }
+  if (citations && citations.length > 0) {
+    return evidenceCountsFromCitations(citations)
+  }
+  return null
+}
+
+function citationIdentityKey(item: Citation): string {
+  if (typeof item.chunk_id === 'number') {
+    return `policy:${item.chunk_id}`
+  }
+  if (typeof item.notice_chunk_id === 'number') {
+    return `notice_chunk:${item.notice_chunk_id}`
+  }
+  if (typeof item.notice_id === 'number') {
+    return `notice:${item.notice_id}`
+  }
+  return `idx:${item.source_type}:${item.doc_title}:${item.clause_number ?? ''}:${item.index}`
+}
+
+function evidenceCountsFromAgentItems(items: unknown[]): EvidenceCounts {
+  const seen = new Set<string>()
+  let policy = 0
+  let notice = 0
+  items.forEach((raw, idx) => {
+    const record = asRecord(raw)
+    if (!record) {
+      return
+    }
+    const sourceType = typeof record.source_type === 'string' ? record.source_type : '正式政策'
+    const docTitle = typeof record.doc_title === 'string' ? record.doc_title : ''
+    const docNumber = typeof record.doc_number === 'string' ? record.doc_number : ''
+    const clauseNumber = typeof record.clause_number === 'string' ? record.clause_number : ''
+    const index = typeof record.index === 'number' ? record.index : idx + 1
+    const key = docTitle
+      ? `${sourceType}:${docTitle}:${docNumber}:${clauseNumber}:${index}`
+      : `agent:${index}`
+    if (seen.has(key)) {
+      return
+    }
+    seen.add(key)
+    if (sourceType === '正式政策') {
+      policy += 1
+    } else {
+      notice += 1
+    }
+  })
+  return {
+    policy,
+    notice,
+    total: policy + notice,
+  }
 }
 
 export function traceFallbackReason(trace: Record<string, unknown>): string | null {

@@ -944,3 +944,259 @@ async def test_g3_fallback_stream_event_includes_display_reason(
     ]
     assert len(fallback_events) == 1
     assert fallback_events[0]["fallback_reason"] == "规划输出格式异常"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "奖学金有多少钱",
+        "本科生有哪些奖学金？",
+        "各类补助标准是多少？",
+        "助学金分几档？",
+    ],
+)
+def test_broad_summary_and_amount_queries_route_to_g3(question: str) -> None:
+    decision = route_query(question, _slots(question, "本科生"))
+    assert decision.target_mode == "G3"
+    assert any("跨条款汇总" in reason for reason in decision.reasons)
+    summary = format_route_display_summary(decision)
+    assert "汇总" in summary
+    for term in ("G0", "G1", "G2", "G3", "Agent", "Planner", "槽位"):
+        assert term not in summary
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "文华奖学金的评选名额和奖励金额分别是多少？",
+        "优秀学生一等奖学金的评选比例和奖励金额是多少？",
+        "单项奖学金的评选比例和奖励金额是多少？",
+        "校级优秀毕业生的评选比例是多少？",
+        "校园网的收费标准是多少？",
+    ],
+)
+def test_single_point_fact_and_unanswerable_queries_stay_g2(question: str) -> None:
+    decision = route_query(question, _slots(question, "本科生"))
+    assert decision.target_mode == "G2"
+
+
+async def _seed_large_policy_doc(
+    factory: async_sessionmaker[AsyncSession],
+) -> tuple[int, int]:
+    from app.models.policy import PolicyChunk, PolicyDocument
+
+    async with factory() as session:
+        doc = PolicyDocument(
+            title="浙江财经大学本科学生违纪处分办法",
+            source_portal="open",
+            category="本科生管理类",
+            source_url="https://open.zufe.edu.cn/info/discipline.htm",
+            status="effective",
+            applicable_grades=["all"],
+            applicable_student_types=["本科生"],
+            content_hash="9" * 64,
+        )
+        session.add(doc)
+        await session.flush()
+        chunks = [
+            PolicyChunk(
+                document_id=doc.id,
+                clause_number=f"第{idx + 1}条",
+                section_title="第一章",
+                content=f"第{idx + 1}条 违纪处分相关规定内容。",
+                chunk_index=idx,
+                metadata_json={},
+            )
+            for idx in range(15)
+        ]
+        session.add_all(chunks)
+        await session.commit()
+        return doc.id, chunks[0].id
+
+
+@pytest.mark.asyncio
+async def test_sparse_g2_hit_on_large_doc_defers_generation_and_escalates(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc_id, chunk_id = await _seed_large_policy_doc(api_db)
+    sparse_hit = Evidence(
+        index=1,
+        source_type="正式政策",
+        content="第一条 违纪处分规定。",
+        doc_title="浙江财经大学本科学生违纪处分办法",
+        clause_number="第一条",
+        doc_id=doc_id,
+        chunk_id=chunk_id,
+    )
+    g3_calls: list[bool | None] = []
+    streamed_tokens: list[str] = []
+
+    async def fake_g3(*_: Any, **kwargs: Any) -> PipelineOutcome:
+        g3_calls.append(kwargs.get("allow_fallback_to_g2"))
+        return PipelineOutcome(
+            answer="G3 补读回答[1][2][3]。",
+            evidence=[
+                sparse_hit,
+                Evidence(
+                    index=2,
+                    source_type="正式政策",
+                    content="第二条 处分影响。",
+                    doc_title="浙江财经大学本科学生违纪处分办法",
+                    clause_number="第二条",
+                    doc_id=doc_id,
+                    chunk_id=chunk_id + 1,
+                ),
+                Evidence(
+                    index=3,
+                    source_type="正式政策",
+                    content="第三条 处分解除。",
+                    doc_title="浙江财经大学本科学生违纪处分办法",
+                    clause_number="第三条",
+                    doc_id=doc_id,
+                    chunk_id=chunk_id + 2,
+                ),
+            ],
+            trace={"mode": "G3"},
+        )
+
+    async def on_token(delta: str) -> None:
+        streamed_tokens.append(delta)
+
+    deepseek = api_helpers.ScriptedDeepSeek(["不应由 G2 生成。"])
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    host = SimpleNamespace(
+        deepseek=deepseek,
+        embedding=None,
+        reranker=None,
+        bm25=None,
+        retriever_factory=api_helpers._retriever_factory([sparse_hit], [], []),
+        version_resolver=api_helpers.VersionResolver(),
+        registry_factory=api_helpers.build_default_registry,
+        agent_max_steps=4,
+    )
+    question = "本科生违纪处分会有什么后果？"
+    async with api_db() as session:
+        outcome = await execute_auto(
+            host,  # type: ignore[arg-type]
+            session,
+            question=question,
+            slots=_slots(question, "本科生"),
+            clarification_asked=False,
+            prior_context=[],
+            hooks=PipelineHooks(on_token=on_token),
+            stream_tokens=True,
+        )
+
+    assert g3_calls == [False]
+    assert deepseek.calls == []
+    assert streamed_tokens == []
+    assert outcome.trace["routing"]["escalated_from_g2"] is True
+    assert outcome.trace["auto_escalation"]["used_g3"] is True
+    assert outcome.trace["auto_escalation"]["g2_evidence_count"] == 1
+    assert outcome.trace["auto_escalation"]["g3_evidence_count"] == 3
+    assert outcome.trace["auto_execution_mode"] == "G3"
+
+
+@pytest.mark.asyncio
+async def test_sparse_g2_escalation_reuses_deferred_g2_when_g3_empty(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc_id, chunk_id = await _seed_large_policy_doc(api_db)
+    sparse_hit = Evidence(
+        index=1,
+        source_type="正式政策",
+        content="第一条 违纪处分规定。",
+        doc_title="浙江财经大学本科学生违纪处分办法",
+        clause_number="第一条",
+        doc_id=doc_id,
+        chunk_id=chunk_id,
+    )
+    retriever_calls: list[str] = []
+
+    async def fake_g3(*_: Any, **__: Any) -> PipelineOutcome:
+        return PipelineOutcome(answer="G3 无证据", trace={"mode": "G3"})
+
+    deepseek = api_helpers.ScriptedDeepSeek(["违纪处分规定如下[1]。"])
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    host = SimpleNamespace(
+        deepseek=deepseek,
+        embedding=None,
+        reranker=None,
+        bm25=None,
+        retriever_factory=api_helpers._retriever_factory(
+            [sparse_hit], [], retriever_calls
+        ),
+        version_resolver=api_helpers.VersionResolver(),
+        registry_factory=api_helpers.build_default_registry,
+        agent_max_steps=4,
+    )
+    question = "本科生违纪处分会有什么后果？"
+    async with api_db() as session:
+        outcome = await execute_auto(
+            host,  # type: ignore[arg-type]
+            session,
+            question=question,
+            slots=_slots(question, "本科生"),
+            clarification_asked=False,
+            prior_context=[],
+            hooks=None,
+            stream_tokens=False,
+        )
+
+    assert retriever_calls == ["retrieve"]
+    assert len(deepseek.calls) == 1
+    assert outcome.answer == "违纪处分规定如下[1]。"
+    assert len(outcome.citations) == 1
+    assert outcome.trace["routing"]["escalated_from_g2"] is True
+    assert outcome.trace["auto_escalation"]["used_g3"] is False
+    assert outcome.trace["auto_escalation"]["g2_evidence_count"] == 1
+    assert outcome.trace["auto_execution_mode"] == "G2"
+
+
+@pytest.mark.asyncio
+async def test_narrow_fact_on_large_doc_skips_sparse_escalation(
+    api_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc_id, chunk_id = await _seed_large_policy_doc(api_db)
+    sparse_hit = Evidence(
+        index=1,
+        source_type="正式政策",
+        content="第九条 校级优秀毕业生评选比例为10%。",
+        doc_title="浙江财经大学本科学生违纪处分办法",
+        clause_number="第九条",
+        doc_id=doc_id,
+        chunk_id=chunk_id,
+    )
+
+    async def fake_g3(*_: Any, **__: Any) -> PipelineOutcome:
+        raise AssertionError("窄事实单点题不应触发稀疏升级 G3")
+
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    host = SimpleNamespace(
+        deepseek=api_helpers.ScriptedDeepSeek(["评选比例为10%[1]。"]),
+        embedding=None,
+        reranker=None,
+        bm25=None,
+        retriever_factory=api_helpers._retriever_factory([sparse_hit], [], []),
+        version_resolver=api_helpers.VersionResolver(),
+        registry_factory=api_helpers.build_default_registry,
+        agent_max_steps=4,
+    )
+    question = "校级优秀毕业生的评选比例是多少？"
+    async with api_db() as session:
+        outcome = await execute_auto(
+            host,  # type: ignore[arg-type]
+            session,
+            question=question,
+            slots=_slots(question, "本科生"),
+            clarification_asked=False,
+            prior_context=[],
+            hooks=None,
+            stream_tokens=False,
+        )
+
+    assert outcome.trace["routing"]["escalated_from_g2"] is False
+    assert outcome.trace["auto_execution_mode"] == "G2"

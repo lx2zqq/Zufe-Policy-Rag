@@ -94,6 +94,12 @@ export interface QaSessionDetailResponse {
   records: QaRecordItem[]
 }
 
+export interface EvidenceCounts {
+  policy: number
+  notice: number
+  total?: number
+}
+
 export interface StreamTracePayload {
   stage: string
   title?: string
@@ -106,6 +112,7 @@ export interface StreamTracePayload {
   step_count?: number
   fallback_to_g2?: boolean
   fallback_reason?: string | null
+  evidence_counts?: EvidenceCounts
   [key: string]: unknown
 }
 
@@ -116,6 +123,7 @@ export interface StreamDonePayload {
   mode?: QaMode
   answer?: string
   citations?: Citation[]
+  evidence_counts?: EvidenceCounts
   has_version_conflict: boolean
   is_abstained: boolean
   latency_ms: number

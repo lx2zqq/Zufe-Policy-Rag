@@ -847,3 +847,191 @@ async def test_no_evidence_abstains_without_calling_generation(
     assert result.citations == []
     assert fake_deepseek.chat_calls == 0
     assert result.trace["citation_check"]["mode"] == "no_evidence"
+
+
+@pytest.mark.asyncio
+async def test_policy_rerank_rescues_long_same_doc_clauses_and_keeps_noise_out() -> None:
+    from app.services.retrieval.hybrid_retriever import _is_comprehensive_question
+
+    assert _is_comprehensive_question("奖学金有多少钱") is True
+    assert _is_comprehensive_question("奖学金分几等") is True
+    assert _is_comprehensive_question("奖学金有哪些种类") is True
+    assert _is_comprehensive_question("《奖学金办法》第十条有多少钱") is False
+    assert _is_comprehensive_question("本科生奖学金") is False
+
+    entries = [
+        Bm25PolicyEntry(
+            chunk_id=101,
+            document_id=1,
+            title="浙江财经大学本科学生奖学金评审办法",
+            doc_number=None,
+            clause_number="第十七条",
+            section_title=None,
+            content="第十七条 创业奖学金奖励金额为0.2万元/人。",
+            status="effective",
+            source_url="https://example.edu/s",
+            source_portal="open",
+        ),
+        Bm25PolicyEntry(
+            chunk_id=102,
+            document_id=1,
+            title="浙江财经大学本科学生奖学金评审办法",
+            doc_number=None,
+            clause_number="第十条",
+            section_title=None,
+            content="第十条 优秀学生一/二/三等奖学金奖励金额分别为0.25/0.15/0.1万元/人。"
+            + "申请条件与计算公式细则。" * 10,
+            status="effective",
+            source_url="https://example.edu/s",
+            source_portal="open",
+        ),
+        Bm25PolicyEntry(
+            chunk_id=103,
+            document_id=1,
+            title="浙江财经大学本科学生奖学金评审办法",
+            doc_number=None,
+            clause_number="第十一条",
+            section_title=None,
+            content="第十一条 单项奖学金奖励金额为0.07万元/人。" + "评定细则。" * 10,
+            status="effective",
+            source_url="https://example.edu/s",
+            source_portal="open",
+        ),
+        Bm25PolicyEntry(
+            chunk_id=104,
+            document_id=1,
+            title="浙江财经大学本科学生奖学金评审办法",
+            doc_number=None,
+            clause_number="第三十条",
+            section_title=None,
+            content="第三十条 本办法由学生处负责解释。",
+            status="effective",
+            source_url="https://example.edu/s",
+            source_portal="open",
+        ),
+        Bm25PolicyEntry(
+            chunk_id=201,
+            document_id=2,
+            title="无关管理办法",
+            doc_number=None,
+            clause_number="第一条",
+            section_title=None,
+            content="第一条 无关条款。",
+            status="effective",
+            source_url="https://example.edu/other",
+            source_portal="open",
+        ),
+    ]
+    scores = {0: 0.42, 1: 0.03, 2: 0.015, 3: 0.001, 4: 0.02}
+
+    class StaticBM25:
+        def search_policy(self, *_: Any, **__: Any) -> list[Bm25Hit]:
+            return [Bm25Hit(entry=entry, score=1.0) for entry in entries]
+
+    class ScoreReranker:
+        is_configured = True
+
+        async def rerank(
+            self,
+            query: str,
+            documents: list[str],
+            *,
+            top_n: int,
+        ) -> RerankOutcome:
+            items = [
+                RerankItem(index=idx, score=scores[idx])
+                for idx in range(len(documents))
+            ]
+            return RerankOutcome(
+                items=items[:top_n],
+                metadata=CallMetadata(provider="fake", model="fake-reranker"),
+                fallback_used=False,
+            )
+
+    retriever = HybridRetriever(
+        None,  # type: ignore[arg-type]
+        embedding_client=None,
+        reranker=ScoreReranker(),
+        deepseek=None,
+        bm25=StaticBM25(),
+    )
+    rescued, trace = await retriever._retrieve_policy_ranked(  # noqa: SLF001
+        "奖学金有多少钱",
+        None,
+        doc_ids={1, 2},
+        rerank_top_n=15,
+    )
+    assert [item.chunk_id for item in rescued] == [101, 102, 103]
+    assert trace["low_score_rescued"] == 2
+    assert trace["low_score_filtered"] == 2
+
+    strict, strict_trace = await retriever._retrieve_policy_ranked(  # noqa: SLF001
+        "奖学金有多少钱",
+        None,
+        doc_ids={1, 2},
+        rerank_top_n=15,
+        allow_low_score_rescue=False,
+    )
+    assert [item.chunk_id for item in strict] == [101]
+    assert strict_trace["low_score_rescued"] == 0
+    assert strict_trace["low_score_filtered"] == 4
+
+
+@pytest.mark.asyncio
+async def test_policy_rerank_returns_empty_when_all_candidates_below_min_score() -> None:
+    entries = [
+        Bm25PolicyEntry(
+            chunk_id=idx + 1,
+            document_id=1,
+            title="无关政策",
+            doc_number=None,
+            clause_number=f"第{idx + 1}条",
+            section_title=None,
+            content=f"无关内容 {idx}",
+            status="effective",
+            source_url="https://example.edu/other",
+            source_portal="open",
+        )
+        for idx in range(3)
+    ]
+
+    class StaticBM25:
+        def search_policy(self, *_: Any, **__: Any) -> list[Bm25Hit]:
+            return [Bm25Hit(entry=entry, score=1.0) for entry in entries]
+
+    class LowScoreReranker:
+        is_configured = True
+
+        async def rerank(
+            self,
+            query: str,
+            documents: list[str],
+            *,
+            top_n: int,
+        ) -> RerankOutcome:
+            return RerankOutcome(
+                items=[
+                    RerankItem(index=0, score=0.06),
+                    RerankItem(index=1, score=0.04),
+                    RerankItem(index=2, score=0.02),
+                ][:top_n],
+                metadata=CallMetadata(provider="fake", model="fake-reranker"),
+                fallback_used=False,
+            )
+
+    retriever = HybridRetriever(
+        None,  # type: ignore[arg-type]
+        embedding_client=None,
+        reranker=LowScoreReranker(),
+        deepseek=None,
+        bm25=StaticBM25(),
+    )
+    kept, trace = await retriever._retrieve_policy_ranked(  # noqa: SLF001
+        "学校各食堂的营业时间是什么？",
+        None,
+        doc_ids={1},
+        rerank_top_n=15,
+    )
+    assert kept == []
+    assert trace["low_score_rescued"] == 0
+    assert trace["low_score_filtered"] == 3

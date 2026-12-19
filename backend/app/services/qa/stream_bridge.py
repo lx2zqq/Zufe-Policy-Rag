@@ -47,6 +47,8 @@ def build_done_payload(result: QAResult) -> dict[str, Any]:
         "degraded": result.degraded,
         "clarification": result.clarification,
         "warnings": result.warnings,
+        "evidence_counts": result.trace.get("evidence_counts")
+        or {"policy": 0, "notice": 0, "total": 0},
     }
 
 
