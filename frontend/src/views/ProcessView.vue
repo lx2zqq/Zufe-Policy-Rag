@@ -198,11 +198,16 @@ onDeactivated(() => {
 
 onActivated(() => {
   if (route.name === 'processes') {
-    if (
-      Object.keys(route.query).length === 0 &&
-      (activeCategory.value !== '全部' || activeId.value !== null)
-    ) {
-      syncRouteQuery()
+    if (Object.keys(route.query).length === 0) {
+      if (activeCategory.value !== '全部' || activeId.value !== null) {
+        syncRouteQuery()
+      }
+    } else if (processes.value.length) {
+      const targetCategory = readQueryString(route.query.category) || '全部'
+      const targetId = routeProcessId()
+      if (targetCategory !== activeCategory.value || targetId !== activeId.value) {
+        applyRouteSelectionFromLoaded()
+      }
     }
     const pending = assistance.consumePendingRestore('processes')
     if (pending && auth.isAuthenticated) {

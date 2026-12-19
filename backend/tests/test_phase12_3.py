@@ -591,3 +591,72 @@ async def test_rechunk_single_and_batch_is_idempotent(
         chunks = list(await session.scalars(select(PolicyChunk)))
         assert len(chunks) == batch_payload["chunk_count"]
         assert all(chunk.embedding for chunk in chunks)
+
+
+@pytest.mark.asyncio
+async def test_rechunk_batch_rollback_does_not_trigger_missing_greenlet(
+    full_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_one = "第一条 第一篇文档原文内容。"
+    raw_two = "第一条 第二篇文档第一条。\n第二条 第二篇文档第二条。"
+    async with full_db() as session:
+        first = _policy("失败文档", raw_text=raw_one)
+        second = _policy("成功文档", source_portal="jwc", raw_text=raw_two)
+        session.add_all([first, second])
+        await session.flush()
+        session.add_all(
+            [
+                PolicyChunk(
+                    document_id=first.id,
+                    content="第一篇原切片",
+                    chunk_index=0,
+                    metadata_json={},
+                ),
+                PolicyChunk(
+                    document_id=second.id,
+                    content="第二篇旧切片",
+                    chunk_index=0,
+                    metadata_json={},
+                ),
+            ]
+        )
+        await session.commit()
+        first_id, second_id = first.id, second.id
+
+    original_rechunk = admin_module.rechunk_policy_document
+
+    async def flaky_rechunk(session: AsyncSession, document: PolicyDocument) -> int:
+        if document.id == first_id:
+            raise RuntimeError("模拟重切异常")
+        return await original_rechunk(session, document)
+
+    monkeypatch.setattr(admin_module, "rechunk_policy_document", flaky_rechunk)
+
+    async with _client(full_db) as client:
+        response = await client.post("/api/v1/admin/policies/rechunk", json={})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["policy_ids"] == [second_id]
+    assert payload["chunk_count"] > 0
+    assert any(f"政策 #{first_id} 重切失败" in warning for warning in payload["warnings"])
+
+    async with full_db() as session:
+        first_chunks = list(
+            await session.scalars(
+                select(PolicyChunk.content)
+                .where(PolicyChunk.document_id == first_id)
+                .order_by(PolicyChunk.chunk_index)
+            )
+        )
+        second_chunks = list(
+            await session.scalars(
+                select(PolicyChunk.content)
+                .where(PolicyChunk.document_id == second_id)
+                .order_by(PolicyChunk.chunk_index)
+            )
+        )
+        assert first_chunks == ["第一篇原切片"]
+        assert second_chunks != ["第二篇旧切片"]
+        assert any("第二篇文档第二条" in content for content in second_chunks)

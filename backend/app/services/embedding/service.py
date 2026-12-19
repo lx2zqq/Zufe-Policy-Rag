@@ -23,7 +23,7 @@ DEFAULT_BATCH_SIZE = 16
 @dataclass(slots=True)
 class _EmbeddingTask:
     kind: Literal["policy", "notice"]
-    record: PolicyChunk | NoticeChunk
+    record_id: int
     text: str
 
 
@@ -78,39 +78,40 @@ async def embed_missing(
     started = time.perf_counter()
     stats = EmbeddingStats()
 
-    policy_stmt = select(PolicyChunk).order_by(PolicyChunk.id)
-    if not force:
-        policy_stmt = policy_stmt.where(PolicyChunk.embedding.is_(None))
-    policy_chunks = list(await session.scalars(policy_stmt))
-    stats.policy_candidates = len(policy_chunks)
-
     # 切片表上线前的存量通知先补切并提交，避免首批向量化失败回滚已补切结果。
     ensured_count = await ensure_notice_chunks(session)
     if ensured_count:
         await session.commit()
-    notice_stmt = select(NoticeChunk).order_by(
+
+    policy_stmt = select(PolicyChunk.id, PolicyChunk.content).order_by(PolicyChunk.id)
+    if not force:
+        policy_stmt = policy_stmt.where(PolicyChunk.embedding.is_(None))
+    policy_rows = list((await session.execute(policy_stmt)).all())
+    stats.policy_candidates = len(policy_rows)
+
+    notice_stmt = select(NoticeChunk.id, NoticeChunk.content).order_by(
         NoticeChunk.notice_id,
         NoticeChunk.chunk_index,
     )
     if not force:
         notice_stmt = notice_stmt.where(NoticeChunk.embedding.is_(None))
-    notice_chunks = list(await session.scalars(notice_stmt))
-    stats.notice_candidates = len(notice_chunks)
+    notice_rows = list((await session.execute(notice_stmt)).all())
+    stats.notice_candidates = len(notice_rows)
 
     tasks: list[_EmbeddingTask] = []
-    for chunk in policy_chunks:
-        content = (chunk.content or "").strip()
+    for chunk_id, raw_content in policy_rows:
+        content = (raw_content or "").strip()
         if not content:
             stats.skipped_empty += 1
             continue
-        tasks.append(_EmbeddingTask(kind="policy", record=chunk, text=content))
+        tasks.append(_EmbeddingTask(kind="policy", record_id=int(chunk_id), text=content))
 
-    for chunk in notice_chunks:
-        text = (chunk.content or "").strip()
+    for chunk_id, raw_content in notice_rows:
+        text = (raw_content or "").strip()
         if not text:
             stats.skipped_empty += 1
             continue
-        tasks.append(_EmbeddingTask(kind="notice", record=chunk, text=text))
+        tasks.append(_EmbeddingTask(kind="notice", record_id=int(chunk_id), text=text))
 
     for start in range(0, len(tasks), batch_size):
         batch = tasks[start : start + batch_size]
@@ -121,8 +122,36 @@ async def embed_missing(
             )
             if len(outcome.vectors) != len(batch):
                 raise LLMError("Embedding 返回数量与批次不一致", provider="zhipu")
+            policy_ids = [task.record_id for task in batch if task.kind == "policy"]
+            notice_ids = [task.record_id for task in batch if task.kind == "notice"]
+            policy_map = (
+                {
+                    int(chunk.id): chunk
+                    for chunk in await session.scalars(
+                        select(PolicyChunk).where(PolicyChunk.id.in_(policy_ids))
+                    )
+                }
+                if policy_ids
+                else {}
+            )
+            notice_map = (
+                {
+                    int(chunk.id): chunk
+                    for chunk in await session.scalars(
+                        select(NoticeChunk).where(NoticeChunk.id.in_(notice_ids))
+                    )
+                }
+                if notice_ids
+                else {}
+            )
             for task, vector in zip(batch, outcome.vectors, strict=True):
-                _store_embedding(session, task.record, vector)
+                record = (
+                    policy_map.get(task.record_id)
+                    if task.kind == "policy"
+                    else notice_map.get(task.record_id)
+                )
+                if record is not None:
+                    _store_embedding(session, record, vector)
             await session.commit()
             stats.embedded += len(batch)
             stats.policy_embedded += sum(
@@ -160,22 +189,24 @@ async def embed_document_chunks(
 
     started = time.perf_counter()
     stats = EmbeddingStats()
-    chunks = list(
-        await session.scalars(
-            select(PolicyChunk)
-            .where(
-                PolicyChunk.document_id == document_id,
-                PolicyChunk.embedding.is_(None),
+    rows = list(
+        (
+            await session.execute(
+                select(PolicyChunk.id, PolicyChunk.content)
+                .where(
+                    PolicyChunk.document_id == document_id,
+                    PolicyChunk.embedding.is_(None),
+                )
+                .order_by(PolicyChunk.id)
             )
-            .order_by(PolicyChunk.id)
-        )
+        ).all()
     )
+    stats.policy_candidates = len(rows)
     tasks = [
-        (chunk, (chunk.content or "").strip())
-        for chunk in chunks
+        (int(chunk_id), text)
+        for chunk_id, raw_content in rows
+        if (text := (raw_content or "").strip())
     ]
-    stats.policy_candidates = len(tasks)
-    tasks = [(chunk, text) for chunk, text in tasks if text]
     stats.skipped_empty = stats.policy_candidates - len(tasks)
 
     for start in range(0, len(tasks), batch_size):
@@ -187,8 +218,17 @@ async def embed_document_chunks(
             )
             if len(outcome.vectors) != len(batch):
                 raise LLMError("Embedding 返回数量与批次不一致", provider="zhipu")
-            for (chunk, _), vector in zip(batch, outcome.vectors, strict=True):
-                _store_embedding(session, chunk, vector)
+            batch_ids = [chunk_id for chunk_id, _ in batch]
+            chunk_map = {
+                int(chunk.id): chunk
+                for chunk in await session.scalars(
+                    select(PolicyChunk).where(PolicyChunk.id.in_(batch_ids))
+                )
+            }
+            for (chunk_id, _), vector in zip(batch, outcome.vectors, strict=True):
+                chunk = chunk_map.get(chunk_id)
+                if chunk is not None:
+                    _store_embedding(session, chunk, vector)
             await session.commit()
             stats.embedded += len(batch)
             stats.policy_embedded += len(batch)
@@ -230,23 +270,23 @@ async def embed_notice_snapshots(
     if ensured_count:
         await session.commit()
 
-    statement = select(NoticeChunk).order_by(
+    statement = select(NoticeChunk.id, NoticeChunk.content).order_by(
         NoticeChunk.notice_id,
         NoticeChunk.chunk_index,
     )
     if notice_ids is not None:
         statement = statement.where(NoticeChunk.notice_id.in_(list(notice_ids)))
     statement = statement.where(NoticeChunk.embedding.is_(None))
-    chunks = list(await session.scalars(statement))
-    stats.notice_candidates = len(chunks)
+    rows = list((await session.execute(statement)).all())
+    stats.notice_candidates = len(rows)
 
-    tasks: list[tuple[NoticeChunk, str]] = []
-    for chunk in chunks:
-        text = (chunk.content or "").strip()
+    tasks: list[tuple[int, str]] = []
+    for chunk_id, raw_content in rows:
+        text = (raw_content or "").strip()
         if not text:
             stats.skipped_empty += 1
             continue
-        tasks.append((chunk, text))
+        tasks.append((int(chunk_id), text))
 
     for start in range(0, len(tasks), batch_size):
         batch = tasks[start : start + batch_size]
@@ -257,8 +297,17 @@ async def embed_notice_snapshots(
             )
             if len(outcome.vectors) != len(batch):
                 raise LLMError("Embedding 返回数量与批次不一致", provider="zhipu")
-            for (chunk, _), vector in zip(batch, outcome.vectors, strict=True):
-                _store_embedding(session, chunk, vector)
+            batch_ids = [chunk_id for chunk_id, _ in batch]
+            chunk_map = {
+                int(chunk.id): chunk
+                for chunk in await session.scalars(
+                    select(NoticeChunk).where(NoticeChunk.id.in_(batch_ids))
+                )
+            }
+            for (chunk_id, _), vector in zip(batch, outcome.vectors, strict=True):
+                chunk = chunk_map.get(chunk_id)
+                if chunk is not None:
+                    _store_embedding(session, chunk, vector)
             await session.commit()
             stats.embedded += len(batch)
             stats.notice_embedded += len(batch)

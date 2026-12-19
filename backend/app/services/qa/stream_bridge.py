@@ -108,6 +108,7 @@ def build_error_payload(
     citations: list[dict[str, Any]] | None = None,
     mode: str | None = None,
     latency_ms: int = 0,
+    evidence_counts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     return {
         "status": "failed",
@@ -126,9 +127,46 @@ def build_error_payload(
         "degraded": True,
         "clarification": None,
         "warnings": [],
-        "evidence_counts": {"policy": 0, "notice": 0, "total": 0},
+        "evidence_counts": evidence_counts
+        or {"policy": 0, "notice": 0, "total": 0},
         "error": {"code": code, "message": message},
     }
+
+
+def build_terminal_trace_events(record: QaRecord) -> list[StreamEvent]:
+    """从数据库终态记录回放 trace 步骤，补齐内存缓冲逐出或重启后的续流展示。"""
+
+    trace = record.trace_json if isinstance(record.trace_json, dict) else {}
+    raw_steps = trace.get("steps")
+    if not isinstance(raw_steps, list):
+        return []
+    fallback_suppressed = trace.get("fallback_suppressed") is True
+    if record.status == "failed":
+        settled_running = "error"
+    elif record.status == "aborted":
+        settled_running = "skipped"
+    else:
+        settled_running = "completed"
+
+    events: list[StreamEvent] = []
+    for raw in raw_steps:
+        if not isinstance(raw, dict):
+            continue
+        stage = raw.get("stage")
+        if stage == "fallback_suppressed":
+            continue
+        if fallback_suppressed and (
+            raw.get("phase") == "fallback"
+            or (stage == "agent_step" and raw.get("title") == "检索回退")
+        ):
+            continue
+        payload = dict(raw)
+        if not isinstance(stage, str) or not stage:
+            payload["stage"] = "agent_step"
+        if payload.get("status") == "running":
+            payload["status"] = settled_running
+        events.append(StreamEvent("trace", payload))
+    return events
 
 
 def build_done_payload_from_record(record: QaRecord) -> dict[str, Any]:

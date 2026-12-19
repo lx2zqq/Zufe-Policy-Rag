@@ -213,7 +213,7 @@ function hydrateFiltersFromRoute(): boolean {
     changed = true
   }
   const nextKeyword = readQueryString(route.query.keyword)
-  if (filters.keyword !== nextKeyword) {
+  if (filters.keyword.trim() !== nextKeyword) {
     filters.keyword = nextKeyword
     changed = true
   }
@@ -322,10 +322,30 @@ onActivated(() => {
         })
       }
     } else {
+      const hasFilters = hasExplicitFilterQuery()
+      const isCompareQuery =
+        readQueryString(route.query.mode) === 'compare' ||
+        Boolean(parsePositiveId(route.query.old)) ||
+        Boolean(parsePositiveId(route.query.new))
       const docId = routeDocId()
-      locatingRouteDoc =
-        docId !== null && !result.value.items.some((item) => item.id === docId)
-      void openRouteDocument()
+      if (hasFilters && hydrateFiltersFromRoute()) {
+        if (!isCompareQuery) {
+          viewMode.value = 'reader'
+        }
+        locatingRouteDoc = true
+        void loadPolicies({ syncSelection: !docId && !isCompareQuery })
+        if (
+          docId !== null &&
+          loadingDocId.value !== docId &&
+          detail.value?.document.id !== docId
+        ) {
+          void openDetail(docId, { scroll: false })
+        }
+      } else {
+        locatingRouteDoc =
+          docId !== null && !result.value.items.some((item) => item.id === docId)
+        void openRouteDocument()
+      }
       void openRouteComparison()
     }
   }
@@ -709,6 +729,17 @@ function goToPage(page: number): void {
   void loadPolicies()
 }
 
+function currentCompareSignature(): string {
+  if (
+    compareOldId.value &&
+    compareNewId.value &&
+    compareOldId.value !== compareNewId.value
+  ) {
+    return `${compareOldId.value}-${compareNewId.value}`
+  }
+  return ''
+}
+
 function resetComparison(): void {
   // 递增序号让仍在飞行中的对比请求失效，避免旧结果覆盖新选择。
   compareRequestSeq += 1
@@ -721,12 +752,14 @@ function resetComparison(): void {
 function changeCompareOldId(value: number | null): void {
   compareOldId.value = value
   resetComparison()
+  appliedCompareQuery = currentCompareSignature()
   syncCompareQuery()
 }
 
 function changeCompareNewId(value: number | null): void {
   compareNewId.value = value
   resetComparison()
+  appliedCompareQuery = currentCompareSignature()
   syncCompareQuery()
 }
 
@@ -735,6 +768,7 @@ function swapCompareSides(): void {
   compareOldId.value = compareNewId.value
   compareNewId.value = previousOldId
   resetComparison()
+  appliedCompareQuery = currentCompareSignature()
   syncCompareQuery()
 }
 
@@ -793,6 +827,7 @@ async function openDetail(
 
 async function openCompareMode(): Promise<void> {
   viewMode.value = 'compare'
+  appliedCompareQuery = currentCompareSignature()
   syncCompareQuery()
   await nextTick()
   if (window.matchMedia('(max-width: 1100px)').matches) {

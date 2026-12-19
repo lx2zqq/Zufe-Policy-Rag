@@ -284,11 +284,16 @@ class QAService:
         async def _emit(kind: str, data: dict[str, Any]) -> None:
             run.record_and_broadcast(StreamEvent(kind, data))
 
+        async def _update_mode(execution_mode: str) -> None:
+            if execution_mode in {"G0", "G1", "G2", "G3"}:
+                run.mode = execution_mode
+
         hooks = PipelineHooks(
             on_trace=lambda data: _emit("trace", data),
             on_citations=lambda data: _emit("citations", {"citations": data}),
             on_clarification=lambda data: _emit("clarification", data),
             on_token=lambda data: _emit("token", {"delta": data}),
+            on_mode=_update_mode,
         )
 
         async def _persist_terminal(
@@ -324,6 +329,7 @@ class QAService:
                         trace=partial_trace,
                         latency_ms=run.elapsed_ms(),
                         error_message=error_message,
+                        mode=run.mode,
                     )
             except Exception:
                 logger.exception(
@@ -398,26 +404,51 @@ class QAService:
                         session_factory=bg_session_factory,
                     )
             except asyncio.CancelledError:
-                await _persist_terminal(
-                    status="aborted",
-                    error_code="STREAM_ABORTED",
-                    error_message="已停止生成",
-                    settle_status="skipped",
-                )
-                run.finish(
-                    StreamEvent(
-                        "done",
-                        build_aborted_payload(
-                            session_id=run.session_id,
-                            record_id=run.record_id,
-                            mode=run.mode,
-                            answer=run.accumulated_text,
-                            citations=list(run.latest_citations or []),
-                            latency_ms=run.elapsed_ms(),
-                            evidence_counts=run.evidence_counts,
-                        ),
+                if run.cancelled:
+                    await _persist_terminal(
+                        status="aborted",
+                        error_code="STREAM_ABORTED",
+                        error_message="已停止生成",
+                        settle_status="skipped",
                     )
-                )
+                    run.finish(
+                        StreamEvent(
+                            "done",
+                            build_aborted_payload(
+                                session_id=run.session_id,
+                                record_id=run.record_id,
+                                mode=run.mode,
+                                answer=run.accumulated_text,
+                                citations=list(run.latest_citations or []),
+                                latency_ms=run.elapsed_ms(),
+                                evidence_counts=run.evidence_counts,
+                            ),
+                        )
+                    )
+                else:
+                    restart_message = "服务重启，流式回答已中断，请重试"
+                    await _persist_terminal(
+                        status="failed",
+                        error_code="STREAM_INTERRUPTED",
+                        error_message=restart_message,
+                        settle_status="error",
+                    )
+                    run.finish(
+                        StreamEvent(
+                            "done",
+                            build_error_payload(
+                                "STREAM_INTERRUPTED",
+                                restart_message,
+                                session_id=run.session_id,
+                                record_id=run.record_id,
+                                answer=run.accumulated_text,
+                                citations=run.latest_citations,
+                                mode=run.mode,
+                                latency_ms=run.elapsed_ms(),
+                                evidence_counts=run.evidence_counts,
+                            ),
+                        )
+                    )
             except AppError as exc:
                 await _persist_terminal(
                     status="failed",
@@ -437,6 +468,7 @@ class QAService:
                             citations=run.latest_citations,
                             mode=run.mode,
                             latency_ms=run.elapsed_ms(),
+                            evidence_counts=run.evidence_counts,
                         ),
                     )
                 )
@@ -464,6 +496,7 @@ class QAService:
                             citations=run.latest_citations,
                             mode=run.mode,
                             latency_ms=run.elapsed_ms(),
+                            evidence_counts=run.evidence_counts,
                         ),
                     )
                 )
@@ -481,6 +514,7 @@ class QAService:
                                 citations=run.latest_citations,
                                 mode=run.mode,
                                 latency_ms=run.elapsed_ms(),
+                                evidence_counts=run.evidence_counts,
                             ),
                         )
                     )
@@ -500,6 +534,7 @@ class QAService:
     ) -> QaRecord | None:
         """显式取消指定记录的后台流式任务并确保数据库中状态为 aborted。"""
 
+        existing_run = self.stream_manager.get(record_id)
         await self.stream_manager.cancel(record_id)
         db.expire_all()
         record = await db.get(QaRecord, record_id)
@@ -515,6 +550,7 @@ class QAService:
                 trace=dict(record.trace_json or {}),
                 latency_ms=record.latency_ms,
                 error_message="已停止生成",
+                mode=existing_run.mode if existing_run is not None else None,
             )
         return record
 

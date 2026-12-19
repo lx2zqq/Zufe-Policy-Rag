@@ -468,6 +468,7 @@ async def mark_qa_record_terminal(
     trace: dict[str, Any],
     latency_ms: int | None,
     error_message: str | None = None,
+    mode: str | None = None,
 ) -> QaRecord | None:
     """显式停止或生成异常时将记录收口为终态，保留已生成部分内容。"""
 
@@ -480,6 +481,8 @@ async def mark_qa_record_terminal(
     record.trace_json = trace
     record.latency_ms = latency_ms
     record.error_message = error_message
+    if mode in {"G0", "G1", "G2", "G3"}:
+        record.mode = mode
     qa_session = await db.get(QaSession, record.session_id)
     if qa_session is not None:
         qa_session.updated_at = datetime.now(UTC)

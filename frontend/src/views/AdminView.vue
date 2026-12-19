@@ -270,7 +270,9 @@ async function loadSyncStatus(options: { silent?: boolean } = {}): Promise<void>
     syncStatus.value = nextStatus
     if (nextStatus.running) {
       wasSyncRunning = true
-      startSyncPolling()
+      if (viewActive && route.name === 'admin') {
+        startSyncPolling()
+      }
       return
     }
     stopSyncPolling()

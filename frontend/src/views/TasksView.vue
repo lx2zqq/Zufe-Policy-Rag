@@ -268,7 +268,10 @@ onActivated(() => {
       const targetEvalId = routeEvalId()
       if (targetTaskId !== null && targetSection !== 'evaluations') {
         void applyRouteTaskSelection(targetTaskId)
-      } else if (targetEvalId !== null && targetSection === 'evaluations') {
+      } else if (
+        targetEvalId !== null &&
+        (targetSection === 'evaluations' || targetTaskId === null)
+      ) {
         void applyRouteEvalSelection(targetEvalId)
       } else if (targetSection && targetSection !== activeSection.value) {
         activeSection.value = targetSection
@@ -436,11 +439,17 @@ async function loadEvaluations(silent = false): Promise<void> {
     const items = await listEvaluations()
     evaluations.value = items
     if (targetId && items.some((item) => item.id === targetId)) {
-      activeEvalId.value = targetId
-      void loadEvaluationDetail(targetId)
+      if (activeEvalId.value === targetId) {
+        void loadEvaluationDetail(targetId)
+      } else {
+        activeEvalId.value = targetId
+      }
     } else if (prevId && items.some((item) => item.id === prevId)) {
-      activeEvalId.value = prevId
-      void loadEvaluationDetail(prevId)
+      if (activeEvalId.value === prevId) {
+        void loadEvaluationDetail(prevId)
+      } else {
+        activeEvalId.value = prevId
+      }
     } else {
       activeEvalId.value = items[0]?.id ?? null
     }

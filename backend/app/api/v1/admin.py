@@ -572,23 +572,30 @@ async def rechunk_policies(
     _: User = Depends(require_admin),
 ) -> PolicyRechunkResponse:
     if payload.policy_id is not None:
-        document = await db.get(PolicyDocument, payload.policy_id)
-        if document is None:
-            raise AppError(404, "POLICY_NOT_FOUND", "政策文档不存在")
-        documents = [document]
-    else:
-        documents = list(
-            await db.scalars(select(PolicyDocument).order_by(PolicyDocument.id))
+        exists = await db.scalar(
+            select(PolicyDocument.id).where(PolicyDocument.id == payload.policy_id)
         )
+        if exists is None:
+            raise AppError(404, "POLICY_NOT_FOUND", "政策文档不存在")
+        candidate_ids = [int(exists)]
+    else:
+        candidate_ids = [
+            int(doc_id)
+            for doc_id in await db.scalars(
+                select(PolicyDocument.id).order_by(PolicyDocument.id)
+            )
+        ]
 
     warnings: list[str] = []
     targets: list[tuple[int, int]] = []
     skipped = 0
-    for document in documents:
+    for doc_id in candidate_ids:
+        document = await db.get(PolicyDocument, doc_id)
+        if document is None:
+            continue
         if not (document.raw_text or "").strip():
             skipped += 1
             continue
-        doc_id = document.id
         try:
             chunk_count = await rechunk_policy_document(db, document)
             # 按篇提交，防止全量重切中途异常丢弃已完成文档的切分成果。

@@ -361,8 +361,15 @@ onActivated(() => {
       assistance.clearPendingRestore()
       void consumeRouteDraft()
     } else {
-      if (routeSessionId() === null && chat.currentSessionId !== null) {
+      const targetSessionId = routeSessionId()
+      if (targetSessionId === null && chat.currentSessionId !== null) {
         syncSessionQuery(chat.currentSessionId)
+      } else if (
+        targetSessionId !== null &&
+        targetSessionId !== chat.currentSessionId &&
+        auth.isAuthenticated
+      ) {
+        void openSessionFromRoute(targetSessionId)
       }
       const pending = assistance.consumePendingRestore('chat')
       if (pending && auth.isAuthenticated) {
@@ -758,14 +765,16 @@ async function createSession(): Promise<void> {
 
 async function openSession(sessionId: number): Promise<void> {
   sessionDrawer.value = false
-  syncSessionQuery(sessionId)
   const outcome = await chat.openSession(sessionId)
   if (!outcome.ok) {
     if (outcome.status === 404 || outcome.status === 403) {
-      clearSessionQuery()
+      if (chat.currentSessionId === sessionId || routeSessionId() === sessionId) {
+        clearSessionQuery()
+      }
     }
     return
   }
+  syncSessionQuery(sessionId)
   draft.value = chat.getDraft(sessionId)
   stickToBottom.value = true
   scrollToLatestAnswer('auto')

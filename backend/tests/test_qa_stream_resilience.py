@@ -14,16 +14,21 @@ from sqlalchemy.pool import StaticPool
 
 from app.api.v1 import qa as qa_module
 from app.models.base import Base
+from app.models.notice import NoticeChunk, NoticeSnapshot
+from app.models.policy import PolicyChunk, PolicyDocument
 from app.models.qa import QaRecord, QaSession
 from app.schemas.qa import AskRequest
+from app.services.embedding.service import embed_missing
 from app.services.llm.client import CallMetadata
 from app.services.llm.deepseek import ChatResult, ChatStreamChunk
+from app.services.llm.zhipu import EmbeddingOutcome
 from app.services.qa.rate_limit import QaRateLimiter
 from app.services.qa.service import QAService
 from app.services.qa.session_store import (
     read_prior_context,
     recover_orphaned_streaming_records,
 )
+from app.services.qa.stream_bridge import subscribe_run_events
 from tests import test_agent_and_api as api_helpers
 
 
@@ -226,12 +231,15 @@ async def test_resume_stream_live_completed_and_forbidden(
         assert "完整结论[1]" in joined_tokens
         assert live_events[-1][1]["status"] == "completed"
 
-        # 完成后继续访问续流接口，直接返回终态 done。
+        # 完成后继续访问续流接口，回放 trace 步骤并返回终态 done。
         service.stream_manager._runs.pop(run.record_id, None)
         terminal_response = await client.get(f"/api/v1/qa/records/{run.record_id}/stream")
         assert terminal_response.status_code == 200
         terminal_events = api_helpers._parse_sse(terminal_response.text)
-        assert [name for name, _ in terminal_events] == ["session", "done"]
+        terminal_names = [name for name, _ in terminal_events]
+        assert terminal_names[0] == "session"
+        assert "trace" in terminal_names[1:-1]
+        assert terminal_names[-1] == "done"
         assert terminal_events[-1][1]["status"] == "completed"
         assert "完整结论[1]" in terminal_events[-1][1]["answer"]
 
@@ -443,3 +451,289 @@ async def test_ask_and_evaluate_remain_compatible(
         persisted = await db.get(QaRecord, ask_result.record_id)
         assert persisted is not None
         assert persisted.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_marks_active_stream_failed_not_aborted(
+    stream_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await api_helpers._seed_corpus(stream_db)
+    deepseek = SlowStreamingDeepSeek()
+    service = _build_slow_service(stream_db, deepseek, ids["old"])
+    owner = api_helpers._user(1, "admin")
+
+    async with stream_db() as db:
+        run = await service.start_stream(
+            db,
+            question="勤工助学申请截止日期是什么时候？",
+            mode="G2",
+            user_id=owner.id,
+            student_type="本科生",
+        )
+    await asyncio.wait_for(deepseek.first_emitted.wait(), timeout=2.0)
+
+    received: list[tuple[str, dict[str, Any]]] = []
+
+    async def consume() -> None:
+        async for event in subscribe_run_events(run):
+            received.append((event.event, event.data))
+
+    consumer_task = asyncio.create_task(consume())
+    await asyncio.sleep(0.05)
+
+    await service.stream_manager.shutdown()
+    await asyncio.wait_for(consumer_task, timeout=2.0)
+
+    assert deepseek.cancelled.is_set()
+    assert received[-1][0] == "done"
+    assert received[-1][1]["status"] == "failed"
+    assert received[-1][1]["error"] == {
+        "code": "STREAM_INTERRUPTED",
+        "message": "服务重启，流式回答已中断，请重试",
+    }
+    assert received[-1][1]["evidence_counts"]["total"] >= 1
+
+    async with stream_db() as db:
+        record = await db.get(QaRecord, run.record_id)
+        assert record is not None
+        assert record.status == "failed"
+        assert record.error_message == "服务重启，流式回答已中断，请重试"
+        assert record.answer == "第一段"
+
+
+@pytest.mark.asyncio
+async def test_terminal_resume_replays_persisted_trace_steps(
+    stream_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await api_helpers._seed_corpus(stream_db)
+    owner = api_helpers._user(1, "admin")
+    async with stream_db() as db:
+        record = QaRecord(
+            session_id=ids["session"],
+            question="历史 trace 回放问题",
+            answer="已落库完整回答[1]。",
+            mode="G2",
+            status="completed",
+            citations_json=[],
+            trace_json={
+                "steps": [
+                    {
+                        "stage": "routing",
+                        "title": "智能路由",
+                        "status": "completed",
+                        "summary": "常规政策与通知查询，使用标准检索",
+                    },
+                    {
+                        "stage": "agent_step",
+                        "phase": "fallback",
+                        "title": "检索回退",
+                        "status": "completed",
+                        "summary": "应被抑制的回退步骤",
+                    },
+                    {
+                        "stage": "fallback_suppressed",
+                        "title": "检索回退",
+                        "status": "completed",
+                        "summary": "已抑制",
+                    },
+                    {
+                        "stage": "retrieval",
+                        "title": "混合检索",
+                        "status": "completed",
+                        "summary": "命中政策依据 1 条",
+                    },
+                ],
+                "fallback_suppressed": True,
+                "evidence_counts": {"policy": 1, "notice": 0, "total": 1},
+            },
+        )
+        db.add(record)
+        await db.commit()
+        record_id = record.id
+
+    service = QAService(deepseek=None, embedding=None, reranker=None)
+    state: dict[str, Any] = {"user": owner}
+    async with api_helpers._api_client(stream_db, state, qa_service=service) as client:
+        response = await client.get(f"/api/v1/qa/records/{record_id}/stream")
+
+    assert response.status_code == 200
+    events = api_helpers._parse_sse(response.text)
+    assert [name for name, _ in events] == ["session", "trace", "trace", "done"]
+    assert [(data["stage"], data["summary"]) for name, data in events if name == "trace"] == [
+        ("routing", "常规政策与通知查询，使用标准检索"),
+        ("retrieval", "命中政策依据 1 条"),
+    ]
+    assert events[-1][1]["status"] == "completed"
+    assert events[-1][1]["answer"] == "已落库完整回答[1]。"
+
+
+@pytest.mark.asyncio
+async def test_auto_mode_routed_to_g2_cancelled_mid_stream_persists_g2(
+    stream_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await api_helpers._seed_corpus(stream_db)
+    deepseek = SlowStreamingDeepSeek()
+    service = _build_slow_service(stream_db, deepseek, ids["old"])
+    owner = api_helpers._user(1, "admin")
+
+    async with stream_db() as db:
+        run = await service.start_stream(
+            db,
+            question="勤工助学岗位报酬发放时间是什么时候？",
+            mode="AUTO",
+            user_id=owner.id,
+            student_type="本科生",
+        )
+    await asyncio.wait_for(deepseek.first_emitted.wait(), timeout=2.0)
+
+    state: dict[str, Any] = {"user": owner}
+    async with api_helpers._api_client(stream_db, state, qa_service=service) as client:
+        cancel_resp = await client.post(f"/api/v1/qa/records/{run.record_id}/cancel")
+        assert cancel_resp.status_code == 200
+        assert cancel_resp.json()["status"] == "aborted"
+
+    async with stream_db() as db:
+        record = await db.get(QaRecord, run.record_id)
+        assert record is not None
+        assert record.status == "aborted"
+        assert record.mode == "G2"
+        assert record.trace_json["execution_mode"] == "G2"
+
+    await service.stream_manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_rollback_continues_without_missing_greenlet() -> None:
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=True)
+
+    async with factory() as db:
+        doc = PolicyDocument(
+            title="向量化回滚测试政策",
+            source_portal="open",
+            raw_text="测试正文",
+            content_hash="embed-rollback-test-hash",
+        )
+        notice = NoticeSnapshot(
+            title="向量化回滚测试通知",
+            source_portal="open",
+            notice_type="notice",
+            source_url="https://example.edu.cn/notice-embed-rollback",
+            content="这是一条需要自动补切的通知正文。",
+        )
+        db.add_all([doc, notice])
+        await db.flush()
+        db.add_all(
+            [
+                PolicyChunk(
+                    document_id=doc.id,
+                    content="第一条政策切片",
+                    token_count=4,
+                    chunk_index=0,
+                ),
+                PolicyChunk(
+                    document_id=doc.id,
+                    content="第二条政策切片",
+                    token_count=4,
+                    chunk_index=1,
+                ),
+            ]
+        )
+        await db.commit()
+
+    class FlakyEmbeddingClient:
+        is_configured = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def embed_texts(
+            self,
+            texts: list[str],
+            *,
+            batch_size: int = 16,
+        ) -> EmbeddingOutcome:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("模拟首批向量化失败")
+            return EmbeddingOutcome(
+                vectors=[[0.1, 0.2, 0.3] for _ in texts],
+                metadata=CallMetadata(
+                    provider="zhipu",
+                    model="embedding-3",
+                    latency_ms=5,
+                    prompt_tokens=8,
+                    completion_tokens=0,
+                    fallback_used=False,
+                ),
+                request_count=1,
+            )
+
+    try:
+        async with factory() as db:
+            stats = await embed_missing(
+                db,
+                client=FlakyEmbeddingClient(),
+                batch_size=1,
+            )
+            assert stats.failed == 1
+            assert stats.embedded == 2
+            assert stats.policy_embedded == 1
+            assert stats.notice_embedded == 1
+
+        async with factory() as db:
+            policy_chunks = list(
+                await db.scalars(select(PolicyChunk).order_by(PolicyChunk.chunk_index))
+            )
+            notice_chunks = list(await db.scalars(select(NoticeChunk)))
+            assert policy_chunks[0].embedding is None
+            assert policy_chunks[1].embedding is not None
+            assert len(notice_chunks) == 1
+            assert notice_chunks[0].embedding is not None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cancel_deleted_record_returns_404_without_missing_greenlet(
+    stream_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = await api_helpers._seed_corpus(stream_db)
+    owner = api_helpers._user(1, "admin")
+    async with stream_db() as db:
+        record = QaRecord(
+            session_id=ids["session"],
+            question="并发删除测试问题",
+            answer="",
+            mode="G2",
+            status="streaming",
+        )
+        db.add(record)
+        await db.commit()
+        record_id = record.id
+
+    service = QAService(deepseek=None, embedding=None, reranker=None)
+
+    async def simulate_concurrent_delete(
+        db: AsyncSession,
+        *,
+        record_id: int,
+    ) -> QaRecord | None:
+        db.expire_all()
+        return None
+
+    monkeypatch.setattr(service, "cancel_record_stream", simulate_concurrent_delete)
+
+    state: dict[str, Any] = {"user": owner}
+    async with api_helpers._api_client(stream_db, state, qa_service=service) as client:
+        response = await client.post(f"/api/v1/qa/records/{record_id}/cancel")
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "RECORD_NOT_FOUND"

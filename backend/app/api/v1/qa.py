@@ -40,6 +40,7 @@ from app.services.qa.stream_bridge import (
     build_done_payload_from_record,
     build_error_payload,
     build_session_payload,
+    build_terminal_trace_events,
     subscribe_run_events,
 )
 
@@ -280,19 +281,21 @@ async def resume_record_stream(
         if recovered:
             await db.refresh(record)
 
+    session_event = StreamEvent(
+        "session",
+        build_session_payload(
+            session_id=record.session_id,
+            record_id=record.id,
+        ),
+    )
+    trace_events = build_terminal_trace_events(record)
+    done_event = StreamEvent("done", build_done_payload_from_record(record))
+
     async def terminal_generator():
-        yield _format_sse_event(
-            StreamEvent(
-                "session",
-                build_session_payload(
-                    session_id=record.session_id,
-                    record_id=record.id,
-                ),
-            )
-        )
-        yield _format_sse_event(
-            StreamEvent("done", build_done_payload_from_record(record))
-        )
+        yield _format_sse_event(session_event)
+        for trace_event in trace_events:
+            yield _format_sse_event(trace_event)
+        yield _format_sse_event(done_event)
 
     return _sse_response(terminal_generator())
 
@@ -308,14 +311,15 @@ async def cancel_record_stream(
     current_user: User = Depends(get_current_user),
     service: QAService = Depends(get_qa_service),
 ) -> QaRecordCancelResponse:
-    record, qa_session = await _owned_record(db, record_id, current_user.id)
+    _, qa_session = await _owned_record(db, record_id, current_user.id)
     session_id = qa_session.id
     updated = await service.cancel_record_stream(db, record_id=record_id)
-    final_record = updated or record
+    if updated is None:
+        raise AppError(404, "RECORD_NOT_FOUND", "问答记录不存在")
     return QaRecordCancelResponse(
-        record_id=final_record.id,
+        record_id=updated.id,
         session_id=session_id,
-        status=final_record.status,
+        status=updated.status,
     )
 
 

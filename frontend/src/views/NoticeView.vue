@@ -128,7 +128,7 @@ function hydrateFromRoute(): boolean {
     explicitSemester !== null ? explicitSemester : !keyword
   const nextPage = readQueryPage(route.query.page)
 
-  if (filters.keyword !== keyword) {
+  if (filters.keyword.trim() !== keyword) {
     filters.keyword = keyword
     changed = true
   }
@@ -223,6 +223,10 @@ onActivated(() => {
       syncRouteQuery()
     } else {
       routeApplied = applyRouteKeyword(true)
+      if (!routeApplied && hydrateFromRoute()) {
+        void loadNotices()
+        routeApplied = true
+      }
     }
   }
   if (seenNoticesVersion.value !== freshness.noticesVersion) {

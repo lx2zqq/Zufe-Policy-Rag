@@ -243,6 +243,7 @@ class PipelineHooks:
     on_citations: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None
     on_clarification: Callable[[dict[str, Any]], Awaitable[None]] | None = None
     on_token: Callable[[str], Awaitable[None]] | None = None
+    on_mode: Callable[[str], Awaitable[None]] | None = None
 
     async def trace(self, data: dict[str, Any]) -> None:
         if self.on_trace is not None:
@@ -259,6 +260,10 @@ class PipelineHooks:
     async def token(self, delta: str) -> None:
         if self.on_token is not None and delta:
             await self.on_token(delta)
+
+    async def mode(self, execution_mode: str) -> None:
+        if self.on_mode is not None and execution_mode:
+            await self.on_mode(execution_mode)
 
 
 @dataclass(slots=True)
@@ -1217,6 +1222,7 @@ async def execute_g3(
     if agent_result.fallback_to_g2:
         trace["fallback_reason"] = agent_result.fallback_reason
         if allow_fallback_to_g2:
+            await emit_mode(hooks, "G2")
             trace["fallback_to_g2"] = True
             await emit_trace(
                 hooks,
@@ -1400,6 +1406,7 @@ async def execute_auto(
         prior_context=prior_context,
         clarification_asked=clarification_asked,
     )
+    await emit_mode(hooks, decision.target_mode)
     await emit_trace(
         hooks,
         stage="routing",
@@ -1505,6 +1512,7 @@ async def execute_auto(
     g2_evidence_count = len(outcome.evidence)
     decision.escalated_from_g2 = True
     decision.reasons.append(escalation_reason)
+    await emit_mode(hooks, "G3")
     await emit_trace(
         hooks,
         stage="routing",
@@ -1564,6 +1572,7 @@ async def execute_auto(
         return g3_outcome
 
     # G3 仍失败或无证据：复用初次 G2 结果（若之前延迟了生成则补完生成），绝不重跑检索。
+    await emit_mode(hooks, "G2")
     if outcome.evidence and outcome.deferred_generation:
         outcome = await _complete_g2_generation(
             host,
@@ -1675,6 +1684,12 @@ async def emit_token(hooks: PipelineHooks | None, delta: str) -> None:
     if hooks is None:
         return
     await hooks.token(delta)
+
+
+async def emit_mode(hooks: PipelineHooks | None, mode: str) -> None:
+    if hooks is None or not mode:
+        return
+    await hooks.mode(mode)
 
 
 async def emit_text_chunks(
