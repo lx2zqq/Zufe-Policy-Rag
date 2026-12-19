@@ -43,6 +43,10 @@ from app.services.retrieval.types import (
     QuerySlots,
     RetrievalBundle,
     VersionContext,
+    channel_failed,
+    retrieval_channel_statuses,
+    retrieval_failure_detail,
+    retrieval_trace_failed,
 )
 from app.services.retrieval.version_resolver import VersionResolver
 
@@ -189,61 +193,11 @@ def _format_fallback_display_reason(reason: str | None) -> str:
     return "检索未收敛"
 
 
-def _channel_failed(channel: dict[str, Any]) -> bool:
-    """BM25 失败且向量通道未成功时，该检索通道视为整体失败。"""
-
-    return channel.get("bm25_status") == "error" and channel.get("vector_status") != "ok"
-
-
-def _retrieval_channel_statuses(retrieval: dict[str, Any]) -> list[tuple[str, bool]]:
-    channels: list[tuple[str, bool]] = []
-    policy = retrieval.get("policy")
-    if isinstance(policy, dict):
-        channels.append(("policy", _channel_failed(policy)))
-    elif "bm25_status" in retrieval or "vector_status" in retrieval:
-        channels.append(("policy", _channel_failed(retrieval)))
-    notices = retrieval.get("notices")
-    if (
-        isinstance(notices, dict)
-        and notices.get("status") != "disabled_by_ablation"
-        and ("bm25_status" in notices or "vector_status" in notices)
-    ):
-        channels.append(("notices", _channel_failed(notices)))
-    return channels
-
-
-def _retrieval_trace_failed(retrieval: Any) -> bool:
-    """仅当全部可用通道都失败时判定检索故障，避免单路降级被误报为异常。"""
-
-    if not isinstance(retrieval, dict):
-        return False
-    if retrieval.get("error") or retrieval.get("status") == "error":
-        return True
-    channels = _retrieval_channel_statuses(retrieval)
-    if not channels:
-        return False
-    return all(failed for _, failed in channels)
-
-
-def _retrieval_failure_detail(retrieval: dict[str, Any]) -> str:
-    top_error = retrieval.get("error")
-    if isinstance(top_error, str) and top_error.strip():
-        return top_error.strip()
-    details: list[str] = []
-    query_embedding = retrieval.get("query_embedding")
-    if isinstance(query_embedding, dict) and query_embedding.get("status") == "error":
-        error = query_embedding.get("error")
-        if isinstance(error, str) and error.strip():
-            details.append(error.strip())
-    for key in ("policy", "notices"):
-        channel = retrieval.get(key)
-        if not isinstance(channel, dict) or not _channel_failed(channel):
-            continue
-        for error_key in ("bm25_error", "vector_error"):
-            error = channel.get(error_key)
-            if isinstance(error, str) and error.strip():
-                details.append(error.strip())
-    return "；".join(dict.fromkeys(details)) or "检索服务暂时不可用"
+# 保留既有内部别名，供回归测试直接复用共享检索故障判定逻辑。
+_channel_failed = channel_failed
+_retrieval_channel_statuses = retrieval_channel_statuses
+_retrieval_trace_failed = retrieval_trace_failed
+_retrieval_failure_detail = retrieval_failure_detail
 
 
 def _format_retrieval_display_summary(bundle: RetrievalBundle) -> str:
@@ -763,15 +717,20 @@ async def execute_g1(
     trace["retrieval"] = bundle.trace
     evidence = bundle.all_evidence
     retrieval_error = bundle.trace.get("error")
+    if retrieval_error:
+        retrieval_status = "error"
+        retrieval_summary = f"向量检索失败：{retrieval_error}"
+    elif evidence:
+        retrieval_status = "completed"
+        retrieval_summary = f"向量检索命中 {len(evidence)} 条依据"
+    else:
+        retrieval_status = "empty"
+        retrieval_summary = "未找到相关政策依据"
     await emit_trace(
         hooks,
         stage="retrieval",
-        status="error" if retrieval_error else "completed",
-        summary=(
-            f"向量检索失败：{retrieval_error}"
-            if retrieval_error
-            else f"向量检索命中 {len(evidence)} 条依据"
-        ),
+        status=retrieval_status,
+        summary=retrieval_summary,
         elapsed_ms=int((time.perf_counter() - step_started) * 1000),
         trace_steps=collector,
     )
@@ -889,10 +848,16 @@ async def execute_g2(
     bundle = await retriever.retrieve(question, slots, version_context)
     trace["retrieval"] = bundle.trace
     evidence = bundle.all_evidence
+    if _retrieval_trace_failed(bundle.trace):
+        retrieval_status = "error"
+    elif evidence:
+        retrieval_status = "completed"
+    else:
+        retrieval_status = "empty"
     await emit_trace(
         hooks,
         stage="retrieval",
-        status="error" if _retrieval_trace_failed(bundle.trace) else "completed",
+        status=retrieval_status,
         summary=_format_retrieval_display_summary(bundle),
         elapsed_ms=int((time.perf_counter() - step_started) * 1000),
         trace_steps=collector,
@@ -1118,6 +1083,9 @@ async def execute_g3(
                     f"（{_format_fallback_display_reason(agent_result.fallback_reason)}）"
                 ),
                 fallback_to_g2=True,
+                fallback_reason=_format_fallback_display_reason(
+                    agent_result.fallback_reason
+                ),
                 elapsed_ms=0,
                 trace_steps=collector,
             )
@@ -1210,7 +1178,7 @@ async def execute_g3(
                 version_context and version_context.version_conflict
             ),
             is_abstained=True,
-            warnings=list(dict.fromkeys([*warnings, "未检索到可用于回答的依据。"])),
+            warnings=list(dict.fromkeys(warnings)),
             calls=calls,
         )
 

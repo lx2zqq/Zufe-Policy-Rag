@@ -2,7 +2,19 @@ import type { StreamTracePayload } from '@/api/qa'
 
 import { STAGE_LABELS, TOOL_LABELS } from './display'
 
-export type TraceStatus = 'ok' | 'error' | 'running' | 'skipped'
+export type TraceStatus = 'ok' | 'empty' | 'error' | 'running' | 'skipped'
+
+const GENERIC_FALLBACK_REASONS = new Set([
+  '已切换基础检索',
+  '已回退基础检索',
+  '回退基础检索',
+])
+
+const ERROR_DETAIL_RE = /异常|失败|未通过|不可用|超时|参数/
+const LEGACY_EMPTY_TOOL_SUMMARY_RE =
+  /^(?:命中\s*0\s*条|未命中|未找到|政策文档\s+\d+\s+不存在$|找到单个文档但没有可用的版本关系)|中未找到指定条款$/
+const LEGACY_EMPTY_RETRIEVAL_SUMMARY_RE =
+  /^(?:未命中相关政策或通知依据|向量检索命中\s*0\s*条|未找到相关政策依据)/
 
 export interface TraceStepView {
   key: string
@@ -23,12 +35,18 @@ export function traceStepFromEvent(
     typeof payload.title === 'string' && payload.title.trim()
       ? payload.title.trim()
       : titleFor(payload.stage, payload.phase, payload.tool_name)
+  const summary = payload.summary || '执行中'
   return {
     key: `${payload.stage}-${payload.step ?? sequence}-${sequence}`,
     stage: payload.stage,
     title,
-    summary: payload.summary || '执行中',
-    status: normalizeStatus(payload.status),
+    summary,
+    status: coerceStepStatus(payload.status, {
+      stage: payload.stage,
+      phase: payload.phase,
+      toolName: payload.tool_name ?? null,
+      summary,
+    }),
     elapsedMs: typeof payload.elapsed_ms === 'number' ? payload.elapsed_ms : undefined,
     toolName: payload.tool_name ?? null,
     phase: payload.phase,
@@ -51,12 +69,18 @@ export function traceStepsFromHistory(trace: Record<string, unknown>): TraceStep
         typeof step.title === 'string' && step.title.trim()
           ? step.title.trim()
           : titleFor(stage, phase, toolName)
-      const normalized = normalizeStatus(step.status)
+      const summary = typeof step.summary === 'string' ? step.summary : '检索步骤'
+      const normalized = coerceStepStatus(step.status, {
+        stage,
+        phase,
+        toolName,
+        summary,
+      })
       mapped.push({
         key: `${stage}-${step.step ?? index}-${index}`,
         stage,
         title,
-        summary: typeof step.summary === 'string' ? step.summary : '检索步骤',
+        summary,
         status: normalized === 'running' ? 'ok' : normalized,
         elapsedMs: typeof step.elapsed_ms === 'number' ? step.elapsed_ms : undefined,
         toolName,
@@ -88,12 +112,18 @@ export function traceStepsFromHistory(trace: Record<string, unknown>): TraceStep
       }
       const phase = typeof step.phase === 'string' ? step.phase : undefined
       const toolName = typeof step.tool_name === 'string' ? step.tool_name : null
+      const summary = typeof step.summary === 'string' ? step.summary : '检索步骤'
       steps.push({
         key: `agent-${step.step ?? index}-${index}`,
         stage: 'agent_step',
         title: titleFor('agent_step', phase, toolName),
-        summary: typeof step.summary === 'string' ? step.summary : '检索步骤',
-        status: normalizeStatus(step.status),
+        summary,
+        status: coerceStepStatus(step.status, {
+          stage: 'agent_step',
+          phase,
+          toolName,
+          summary,
+        }),
         elapsedMs: typeof step.elapsed_ms === 'number' ? step.elapsed_ms : undefined,
         toolName,
         phase,
@@ -127,8 +157,32 @@ export function traceFallbackReason(trace: Record<string, unknown>): string | nu
 }
 
 export function traceHasFallback(trace: Record<string, unknown>): boolean {
+  if (trace.fallback_suppressed === true) {
+    return false
+  }
   const agent = asRecord(trace.agent)
   return trace.fallback_to_g2 === true || agent?.fallback_to_g2 === true
+}
+
+export function extractFallbackReasonFromSteps(steps: TraceStepView[]): string | null {
+  for (const step of steps) {
+    if (step.phase === 'fallback') {
+      const reason = step.summary.trim()
+      if (reason && !GENERIC_FALLBACK_REASONS.has(reason)) {
+        return reason
+      }
+    }
+  }
+  for (const step of steps) {
+    if (step.stage === 'fallback_to_g2' || step.title === '回退基础检索') {
+      const match = step.summary.match(/（([^（）]+)）/)
+      const reason = match?.[1]?.trim() ?? ''
+      if (reason && !GENERIC_FALLBACK_REASONS.has(reason)) {
+        return reason
+      }
+    }
+  }
+  return null
 }
 
 function synthesizeStageSteps(trace: Record<string, unknown>): TraceStepView[] {
@@ -166,7 +220,7 @@ function synthesizeStageSteps(trace: Record<string, unknown>): TraceStepView[] {
       stage: 'retrieval',
       title: '混合检索',
       summary: retrievalSummary,
-      status: error ? 'error' : 'ok',
+      status: error ? 'error' : policyCount + noticeCount > 0 ? 'ok' : 'empty',
     })
   }
 
@@ -234,9 +288,48 @@ function titleFor(
   return STAGE_LABELS[stage] ?? stage
 }
 
+function coerceStepStatus(
+  rawStatus: unknown,
+  meta: {
+    stage?: string
+    phase?: string
+    toolName?: string | null
+    summary: string
+  },
+): TraceStatus {
+  const normalized = normalizeStatus(rawStatus)
+  const trimmed = meta.summary.trim()
+
+  // 兼容历史已落库旧 trace：正常 0 命中/未找到曾被写成 status="error"。
+  if (
+    normalized === 'error' &&
+    meta.phase !== 'fallback' &&
+    meta.phase !== 'planner' &&
+    (Boolean(meta.toolName) || meta.phase === 'tool') &&
+    !ERROR_DETAIL_RE.test(trimmed) &&
+    LEGACY_EMPTY_TOOL_SUMMARY_RE.test(trimmed)
+  ) {
+    return 'empty'
+  }
+
+  // 兼容历史 G1/G2 检索步骤：0 命中曾被写成 completed/ok。
+  if (
+    meta.stage === 'retrieval' &&
+    normalized === 'ok' &&
+    LEGACY_EMPTY_RETRIEVAL_SUMMARY_RE.test(trimmed)
+  ) {
+    return 'empty'
+  }
+
+  return normalized
+}
+
 function normalizeStatus(status: unknown): TraceStatus {
   if (status === 'ok' || status === 'completed') {
     return 'ok'
+  }
+  if (status === 'empty' || status === 'no_match') {
+    return 'empty'
   }
   if (status === 'error') {
     return 'error'

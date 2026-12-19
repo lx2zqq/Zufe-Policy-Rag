@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -25,6 +25,7 @@ from app.services.agent.state import AgentState, ClarificationRequest
 from app.services.ingestion.metadata_extractor import normalize_doc_number
 from app.services.ingestion.process_defaults import normalize_checklist_fields
 from app.services.policy_diff import (
+    PolicyDiffArgumentError,
     PolicyDiffError,
     compare_policy_ids,
     document_summary,
@@ -35,7 +36,12 @@ from app.services.qa.process_matcher import (
     match_process_checklists,
 )
 from app.services.retrieval.slot_extractor import extract_slots
-from app.services.retrieval.types import Evidence, VersionContext
+from app.services.retrieval.types import (
+    Evidence,
+    VersionContext,
+    retrieval_failure_detail,
+    retrieval_trace_failed,
+)
 
 
 class ToolValidationError(ValueError):
@@ -54,15 +60,20 @@ class ToolContext:
     disable_version_filter: bool = False
 
 
+ToolStatus = Literal["ok", "empty", "error", "skipped"]
+
+
 @dataclass(slots=True)
 class ToolResult:
     tool_name: str
     ok: bool
     summary: str
+    status: ToolStatus = "ok"
     data: dict[str, Any] = field(default_factory=dict)
     evidence: list[Evidence] = field(default_factory=list)
     version_context: VersionContext | None = None
     process_context: dict[str, Any] | None = None
+    error: str | None = None
 
 
 @dataclass(slots=True)
@@ -124,15 +135,17 @@ class ToolRegistry:
             state.version_context = result.version_context
         if result.process_context is not None:
             state.add_process_context(result.process_context)
-        state.add_observation(
-            {
-                "tool_name": result.tool_name,
-                "ok": result.ok,
-                "summary": result.summary,
-                "evidence_count": len(result.evidence),
-                "data": _compact_tool_data(result.data),
-            }
-        )
+        observation: dict[str, Any] = {
+            "tool_name": result.tool_name,
+            "ok": result.ok,
+            "status": result.status,
+            "summary": result.summary,
+            "evidence_count": len(result.evidence),
+            "data": _compact_tool_data(result.data),
+        }
+        if result.error:
+            observation["error"] = result.error
+        state.add_observation(observation)
         return result
 
 
@@ -251,13 +264,39 @@ async def _search_policy(
         top_k=args.top_k,
         original_question=state.question,
     )
+    if retrieval_trace_failed(bundle.trace):
+        detail = retrieval_failure_detail(bundle.trace)
+        return ToolResult(
+            tool_name="search_policy",
+            ok=False,
+            status="error",
+            summary=f"检索异常：{detail}",
+            error=detail,
+            data={
+                "query": args.query,
+                "error": detail,
+                "warnings": version_context.warnings,
+                "matched_documents": [
+                    document.to_dict() for document in version_context.matched_documents
+                ],
+                "trace": bundle.trace,
+            },
+            evidence=[],
+            version_context=version_context,
+        )
     evidence = bundle.policy_evidence
-    summary = f"命中 {len(evidence)} 条政策条款"
-    if version_context.version_conflict:
-        summary += "，检测到多版本冲突"
+    if evidence:
+        summary = f"命中 {len(evidence)} 条政策条款"
+        if version_context.version_conflict:
+            summary += "，检测到多版本冲突"
+        status: ToolStatus = "ok"
+    else:
+        summary = "未找到相关政策条款"
+        status = "empty"
     return ToolResult(
         tool_name="search_policy",
-        ok=bool(evidence),
+        ok=True,
+        status=status,
         summary=summary,
         data={
             "query": args.query,
@@ -288,7 +327,8 @@ async def _get_policy_clauses(
     if document is None or document.category == STUDENT_QA_EXCLUDED_CATEGORY:
         return ToolResult(
             tool_name="get_policy_clauses",
-            ok=False,
+            ok=True,
+            status="empty",
             summary="未找到指定政策文档",
             data={"doc_id": args.doc_id, "doc_number": args.doc_number},
         )
@@ -304,7 +344,8 @@ async def _get_policy_clauses(
     if not matched_positions:
         return ToolResult(
             tool_name="get_policy_clauses",
-            ok=False,
+            ok=True,
+            status="empty",
             summary=f"《{document.title}》中未找到指定条款",
             data={
                 "document": document_summary(document),
@@ -361,10 +402,13 @@ async def _compare_policy_versions(
             old_doc_id=old_document.id,
             new_doc_id=new_document.id,
         )
+    except PolicyDiffArgumentError as exc:
+        raise ToolValidationError(str(exc)) from exc
     except PolicyDiffError as exc:
         return ToolResult(
             tool_name="compare_policy_versions",
-            ok=False,
+            ok=True,
+            status="empty",
             summary=str(exc),
             data={"topic_or_doc_number": args.topic_or_doc_number},
         )
@@ -420,6 +464,37 @@ async def _search_notices_and_calendar(
         notice_type=args.notice_type,
         top_k=args.top_k,
     )
+    if bundle.trace.get("status") == "disabled_by_ablation":
+        return ToolResult(
+            tool_name="search_notices_and_calendar",
+            ok=True,
+            status="skipped",
+            summary="未启用通知检索",
+            data={
+                "query": args.query,
+                "notice_type": args.notice_type,
+                "only_active": args.only_active,
+                "items": [],
+                "trace": bundle.trace,
+            },
+        )
+    if retrieval_trace_failed(bundle.trace):
+        detail = retrieval_failure_detail(bundle.trace)
+        return ToolResult(
+            tool_name="search_notices_and_calendar",
+            ok=False,
+            status="error",
+            summary=f"检索异常：{detail}",
+            error=detail,
+            data={
+                "query": args.query,
+                "notice_type": args.notice_type,
+                "only_active": args.only_active,
+                "error": detail,
+                "items": [],
+                "trace": bundle.trace,
+            },
+        )
     evidence = _deduplicate_notice_evidence(bundle.notice_evidence)[: args.top_k]
 
     notice_ids = [item.notice_id for item in evidence if item.notice_id is not None]
@@ -443,8 +518,13 @@ async def _search_notices_and_calendar(
         )
     return ToolResult(
         tool_name="search_notices_and_calendar",
-        ok=bool(evidence),
-        summary=f"命中 {len(evidence)} 条通知/指南/校历快照",
+        ok=True,
+        status="ok" if evidence else "empty",
+        summary=(
+            f"命中 {len(evidence)} 条通知/指南/校历"
+            if evidence
+            else "未找到相关通知或校历"
+        ),
         data={
             "query": args.query,
             "notice_type": args.notice_type,
@@ -512,7 +592,8 @@ async def _get_process_checklist(
         )
         return ToolResult(
             tool_name="get_process_checklist",
-            ok=False,
+            ok=True,
+            status="empty",
             summary=summary,
             data={
                 "process_name": args.process_name,
@@ -1052,6 +1133,7 @@ __all__ = [
     "ToolRegistry",
     "ToolResult",
     "ToolSpec",
+    "ToolStatus",
     "ToolValidationError",
     "build_default_registry",
 ]

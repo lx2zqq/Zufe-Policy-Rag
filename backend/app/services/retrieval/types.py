@@ -224,3 +224,60 @@ class RetrievalCandidate:
             notice_chunk_id=self.notice_chunk_id,
             source_portal=self.source_portal,
         )
+
+
+def channel_failed(channel: dict[str, Any]) -> bool:
+    """BM25 失败且向量通道未成功时，该检索通道视为整体失败。"""
+
+    return channel.get("bm25_status") == "error" and channel.get("vector_status") != "ok"
+
+
+def retrieval_channel_statuses(retrieval: dict[str, Any]) -> list[tuple[str, bool]]:
+    channels: list[tuple[str, bool]] = []
+    policy = retrieval.get("policy")
+    if isinstance(policy, dict):
+        channels.append(("policy", channel_failed(policy)))
+    elif "bm25_status" in retrieval or "vector_status" in retrieval:
+        channels.append(("policy", channel_failed(retrieval)))
+    notices = retrieval.get("notices")
+    if (
+        isinstance(notices, dict)
+        and notices.get("status") != "disabled_by_ablation"
+        and ("bm25_status" in notices or "vector_status" in notices)
+    ):
+        channels.append(("notices", channel_failed(notices)))
+    return channels
+
+
+def retrieval_trace_failed(retrieval: Any) -> bool:
+    """仅当全部可用通道都失败时判定检索故障，避免单路降级被误报为异常。"""
+
+    if not isinstance(retrieval, dict):
+        return False
+    if retrieval.get("error") or retrieval.get("status") == "error":
+        return True
+    channels = retrieval_channel_statuses(retrieval)
+    if not channels:
+        return False
+    return all(failed for _, failed in channels)
+
+
+def retrieval_failure_detail(retrieval: dict[str, Any]) -> str:
+    top_error = retrieval.get("error")
+    if isinstance(top_error, str) and top_error.strip():
+        return top_error.strip()
+    details: list[str] = []
+    query_embedding = retrieval.get("query_embedding")
+    if isinstance(query_embedding, dict) and query_embedding.get("status") == "error":
+        error = query_embedding.get("error")
+        if isinstance(error, str) and error.strip():
+            details.append(error.strip())
+    for key in ("policy", "notices"):
+        channel = retrieval.get(key)
+        if not isinstance(channel, dict) or not channel_failed(channel):
+            continue
+        for error_key in ("bm25_error", "vector_error"):
+            error = channel.get(error_key)
+            if isinstance(error, str) and error.strip():
+                details.append(error.strip())
+    return "；".join(dict.fromkeys(details)) or "检索服务暂时不可用"

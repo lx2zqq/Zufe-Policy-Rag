@@ -23,6 +23,7 @@ import type {
 } from '@/api/qa'
 import { errorMessage, sanitizeWarningText } from '@/utils/display'
 import {
+  extractFallbackReasonFromSteps,
   traceFallbackReason,
   traceHasFallback,
   traceStepFromEvent,
@@ -423,8 +424,9 @@ export const useChatStore = defineStore('chat', () => {
               return
             }
             if (trace.stage === 'fallback_suppressed') {
-              // AUTO 升级后禁止回退时，同步移除此前已发出的“检索回退”步骤，统一实时与历史展示。
+              // AUTO 升级后禁止回退时，同步移除此前已发出的“检索回退”步骤并清空回退原因，统一实时与历史展示。
               removeFallbackSteps(assistant.traceSteps)
+              assistant.fallbackReason = null
               return
             }
             // 仅过滤纯内部运维/降级抑制节点，保留路由与检索步骤展示。
@@ -432,6 +434,17 @@ export const useChatStore = defineStore('chat', () => {
               return
             }
             upsertTraceStep(assistant.traceSteps, trace)
+            if (trace.stage === 'fallback_to_g2' || trace.phase === 'fallback') {
+              const explicitReason =
+                typeof trace.fallback_reason === 'string'
+                  ? trace.fallback_reason.trim()
+                  : ''
+              const reason =
+                explicitReason || extractFallbackReasonFromSteps(assistant.traceSteps)
+              if (reason) {
+                assistant.fallbackReason = reason
+              }
+            }
           },
           onCitations: (citations: Citation[]) => {
             if (!isCurrentRun()) {
@@ -546,7 +559,10 @@ export const useChatStore = defineStore('chat', () => {
     assistant.warnings = (done.warnings ?? [])
       .map(sanitizeWarningText)
       .filter(Boolean)
-    assistant.fallbackReason = fallbackReasonFromLiveTrace(assistant.traceSteps)
+    assistant.fallbackReason =
+      extractFallbackReasonFromSteps(assistant.traceSteps) ??
+      assistant.fallbackReason ??
+      null
     if (done.clarification) {
       assistant.clarification = done.clarification
       assistant.clarificationOrigin =
@@ -630,7 +646,9 @@ export const useChatStore = defineStore('chat', () => {
         warnings,
         status: 'complete',
         feedback: record.user_feedback ?? null,
-        fallbackReason: traceHasFallback(trace) ? traceFallbackReason(trace) : null,
+        fallbackReason: traceHasFallback(trace)
+          ? (traceFallbackReason(trace) ?? extractFallbackReasonFromSteps(traceSteps))
+          : null,
         createdAt: record.created_at,
       })
     }
@@ -708,14 +726,6 @@ function removeFallbackSteps(steps: TraceStepView[]): void {
       steps.splice(index, 1)
     }
   }
-}
-
-function fallbackReasonFromLiveTrace(steps: TraceStepView[]): string | null {
-  const fallback = steps.find(
-    (step) =>
-      step.stage === 'fallback_to_g2' || step.title === '回退基础检索',
-  )
-  return fallback ? '已切换基础检索' : null
 }
 
 function parseClarification(value: unknown): Clarification | null {

@@ -26,12 +26,22 @@ const fallbackActive = computed(
         step.title === '回退基础检索',
     ),
 )
-const fallbackNote = computed(() =>
-  fallbackActive.value ? '部分检索步骤未完成，已切换基础检索继续回答。' : '',
-)
-const cleanedFallbackReason = computed(() => {
-  const reason = props.fallbackReason?.trim()
-  return reason ? cleanSummary(reason) : ''
+const GENERIC_FALLBACK_REASONS = new Set([
+  '已切换基础检索',
+  '已回退基础检索',
+  '回退基础检索',
+])
+
+const fallbackBanner = computed(() => {
+  if (!fallbackActive.value) {
+    return ''
+  }
+  const raw = props.fallbackReason?.trim()
+  const cleaned = raw ? cleanSummary(raw) : ''
+  if (!cleaned || GENERIC_FALLBACK_REASONS.has(cleaned)) {
+    return '部分检索步骤未完成，已切换基础检索继续回答。'
+  }
+  return `部分检索步骤未完成（${cleaned}），已切换基础检索继续回答。`
 })
 
 const totalElapsed = computed(() =>
@@ -48,20 +58,73 @@ const summary = computed(() => {
   let notices = 0
   let hasProcess = false
   let hasClauseRead = false
+  let hasClarification = false
+  let hasLookup = false
+  let hasLookupError = false
+  let hasLookupHit = false
 
   for (const step of props.steps) {
-    if (step.toolName === 'search_policy') {
-      clauses += extractNumber(step.summary, /(\d+)\s*条/)
+    if (step.phase === 'clarification' && step.status === 'ok') {
+      hasClarification = true
+    }
+    const isRetrievalStep =
+      step.stage === 'retrieval' ||
+      step.toolName === 'search_policy' ||
+      step.toolName === 'search_notices_and_calendar' ||
+      step.toolName === 'get_process_checklist' ||
+      step.toolName === 'get_policy_clauses' ||
+      step.toolName === 'compare_policy_versions'
+
+    if (isRetrievalStep && step.status !== 'skipped') {
+      hasLookup = true
+      if (step.status === 'error') {
+        hasLookupError = true
+      }
+    }
+
+    if (step.status !== 'ok') {
+      continue
+    }
+
+    if (step.stage === 'retrieval') {
+      const policyCount = extractNumber(step.summary, /政策依据\s*(\d+)\s*条/)
+      const noticeCount = extractNumber(step.summary, /通知\/校历依据\s*(\d+)\s*条/)
+      const vectorCount = extractNumber(step.summary, /向量检索命中\s*(\d+)\s*条/)
+      clauses += policyCount + vectorCount
+      notices += noticeCount
+      if (policyCount + noticeCount + vectorCount > 0) {
+        hasLookupHit = true
+      }
+    } else if (step.toolName === 'search_policy') {
+      const count = extractNumber(step.summary, /(\d+)\s*条/)
+      clauses += count
+      if (count > 0) {
+        hasLookupHit = true
+      }
     } else if (step.toolName === 'compare_policy_versions') {
-      diffs += extractNumber(step.summary, /(\d+)\s*处/)
+      const count = extractNumber(step.summary, /(\d+)\s*处/)
+      diffs += count
+      if (count > 0 || !step.summary.includes('未找到')) {
+        hasLookupHit = true
+      }
     } else if (step.toolName === 'search_notices_and_calendar') {
-      notices += extractNumber(step.summary, /(\d+)\s*条/)
+      const count = extractNumber(step.summary, /(\d+)\s*条/)
+      notices += count
+      if (count > 0) {
+        hasLookupHit = true
+      }
     } else if (step.toolName === 'get_process_checklist') {
-      hasProcess = true
+      if (!step.summary.includes('未找到')) {
+        hasProcess = true
+        hasLookupHit = true
+      }
     } else if (step.toolName === 'get_policy_clauses') {
       // 条款原文读取也计入查阅总数，避免与检索命中数叠加后显示偏少。
-      clauses += extractNumber(step.summary, /(\d+)\s*条/)
-      hasClauseRead = true
+      if (!step.summary.includes('未找到')) {
+        clauses += extractNumber(step.summary, /(\d+)\s*条/)
+        hasClauseRead = true
+        hasLookupHit = true
+      }
     }
   }
 
@@ -81,11 +144,14 @@ const summary = computed(() => {
   if (hasProcess) {
     parts.push('核对办理流程')
   }
+  if (hasClarification && !parts.length) {
+    parts.push('需补充信息后继续')
+  }
+  if (!parts.length && hasLookup && !hasLookupHit) {
+    parts.push(hasLookupError ? '部分检索步骤异常' : '未命中相关依据')
+  }
   if (!parts.length && props.steps.length) {
     parts.push(`完成 ${props.steps.length} 个步骤`)
-  }
-  if (fallbackActive.value) {
-    parts.push('已回退基础检索')
   }
 
   if (totalElapsed.value > 0) {
@@ -115,6 +181,7 @@ function formatDuration(ms: number): string {
 function statusLabel(status: TraceStepView['status']): string {
   const labels: Record<TraceStepView['status'], string> = {
     ok: '',
+    empty: '未命中',
     error: '异常',
     running: '进行中',
     skipped: '跳过',
@@ -165,10 +232,7 @@ function cleanSummary(text: string): string {
     </button>
 
     <div v-if="open" class="trace-detail">
-      <p v-if="fallbackNote" class="fallback-note">{{ fallbackNote }}</p>
-      <p v-if="cleanedFallbackReason" class="fallback-reason">
-        {{ cleanedFallbackReason }}
-      </p>
+      <p v-if="fallbackBanner" class="fallback-note">{{ fallbackBanner }}</p>
 
       <p v-if="!steps.length" class="trace-empty">
         {{ live ? '正在初始化检索…' : '本轮没有记录检索步骤' }}
@@ -303,15 +367,6 @@ function cleanSummary(text: string): string {
   line-height: 1.6;
 }
 
-.fallback-reason {
-  padding: 0 2px;
-  margin: 0 0 7px;
-  color: var(--ink-faint);
-  font-size: 12px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
 .trace-empty {
   margin: 2px 0;
   color: var(--ink-faint);
@@ -348,6 +403,11 @@ function cleanSummary(text: string): string {
 .trace-step.is-ok .step-dot {
   background: var(--indigo);
   box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.06);
+}
+
+.trace-step.is-empty .step-dot {
+  background: transparent;
+  border: 1.5px solid var(--ink-muted);
 }
 
 .trace-step.is-error .step-dot {
@@ -389,6 +449,10 @@ function cleanSummary(text: string): string {
   flex: 0 0 auto;
   color: var(--ink-muted);
   font-size: 12px;
+}
+
+.trace-step.is-empty .step-state {
+  color: var(--ink-muted);
 }
 
 .trace-step.is-error .step-state {

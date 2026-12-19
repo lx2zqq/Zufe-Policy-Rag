@@ -293,7 +293,9 @@ async def test_get_process_checklist_rejects_identity_conflict(
             context=context,
         )
 
-    assert result.ok is False
+    assert result.ok is True
+    assert result.status == "empty"
+    assert result.process_context is None
     assert "适用于当前学生类别" in result.summary
 
 

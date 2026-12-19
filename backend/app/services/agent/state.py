@@ -9,6 +9,7 @@ from app.services.ingestion.chunker import estimate_token_count
 from app.services.retrieval.types import Evidence, QuerySlots, VersionContext
 
 ClarificationSlot = Literal["grade", "student_type", "topic"]
+TraceStepStatus = Literal["ok", "empty", "error", "skipped"]
 DEFAULT_TOKEN_BUDGET = 4500
 MAX_EVIDENCE_ITEMS = 16
 
@@ -31,7 +32,7 @@ class ClarificationRequest:
 class AgentTraceStep:
     step: int
     phase: Literal["planner", "tool", "fallback", "clarification"]
-    status: Literal["ok", "error", "skipped"]
+    status: TraceStepStatus
     elapsed_ms: int
     summary: str
     tool_name: str | None = None
@@ -74,7 +75,7 @@ class AgentState:
         self,
         *,
         phase: Literal["planner", "tool", "fallback", "clarification"],
-        status: Literal["ok", "error", "skipped"],
+        status: TraceStepStatus,
         elapsed_ms: int,
         summary: str,
         tool_name: str | None = None,

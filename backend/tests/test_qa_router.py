@@ -835,3 +835,112 @@ async def test_planner_executor_trace_summaries_are_plain_chinese(
         _assert_plain_chinese(empty_final_res)
         assert empty_final_res.fallback_to_g2 is True
         assert empty_final_res.fallback_reason == "未收集到可用于回答的依据"
+
+
+@pytest.mark.asyncio
+async def test_auto_g2_zero_evidence_escalates_to_g3_empty_without_fallback_noise(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    import json
+
+    await api_helpers._seed_corpus(api_db)
+    calls: list[str] = []
+    service = QAService(
+        deepseek=api_helpers.ScriptedDeepSeek(
+            [
+                json.dumps(
+                    {
+                        "thought": "广域查政策",
+                        "action": "tool",
+                        "tool_name": "search_policy",
+                        "tool_args": {"query": "校园卡收费标准"},
+                    },
+                    ensure_ascii=False,
+                ),
+                json.dumps(
+                    {
+                        "thought": "广域查通知",
+                        "action": "tool",
+                        "tool_name": "search_notices_and_calendar",
+                        "tool_args": {"query": "校园卡收费标准"},
+                    },
+                    ensure_ascii=False,
+                ),
+                json.dumps(
+                    {
+                        "thought": "无依据结束",
+                        "action": "final",
+                        "tool_name": None,
+                        "tool_args": {},
+                    },
+                    ensure_ascii=False,
+                ),
+            ]
+        ),
+        embedding=None,
+        reranker=None,
+        retriever_factory=api_helpers._retriever_factory([], [], calls),
+    )
+    async with api_db() as session:
+        result = await service.ask(
+            session,
+            question="校园卡收费标准是多少？",
+            mode="AUTO",
+            student_type="本科生",
+            user_id=1,
+        )
+
+    assert result.mode == "G2"
+    assert result.is_abstained is True
+    assert result.trace["routing"]["escalated_from_g2"] is True
+    assert result.trace["fallback_to_g2"] is False
+    assert result.trace.get("fallback_suppressed") is not True
+    assert calls.count("retrieve") == 1
+    steps = result.trace["steps"]
+    retrieval_steps = [step for step in steps if step.get("stage") == "retrieval"]
+    assert retrieval_steps and all(step["status"] == "empty" for step in retrieval_steps)
+    tool_steps = [step for step in steps if step.get("phase") == "tool"]
+    assert [step["status"] for step in tool_steps] == ["empty", "empty"]
+    assert not any(
+        step.get("phase") == "fallback"
+        or step.get("stage") in {"fallback_to_g2", "fallback_suppressed"}
+        for step in steps
+    )
+
+
+@pytest.mark.asyncio
+async def test_g3_fallback_stream_event_includes_display_reason(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await api_helpers._seed_corpus(api_db)
+    service = QAService(
+        deepseek=api_helpers.ScriptedDeepSeek(
+            ["not json", "still not json", "2020版已废止[1]。"]
+        ),
+        embedding=None,
+        reranker=None,
+        retriever_factory=api_helpers._retriever_factory(
+            [api_helpers._policy_evidence(ids["old"], chunk_id=3)],
+            [],
+            [],
+        ),
+    )
+    state = {"user": api_helpers._user(1, "admin")}
+    async with api_helpers._api_client(api_db, state, qa_service=service) as client:
+        response = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "勤工助学管理办法新旧版本有什么区别？",
+                "mode": "G3",
+                "student_type": "本科生",
+            },
+        )
+    assert response.status_code == 200
+    events = api_helpers._parse_sse(response.text)
+    fallback_events = [
+        data
+        for name, data in events
+        if name == "trace" and data.get("stage") == "fallback_to_g2"
+    ]
+    assert len(fallback_events) == 1
+    assert fallback_events[0]["fallback_reason"] == "规划输出格式异常"

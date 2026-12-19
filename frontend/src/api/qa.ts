@@ -105,6 +105,7 @@ export interface StreamTracePayload {
   step?: number
   step_count?: number
   fallback_to_g2?: boolean
+  fallback_reason?: string | null
   [key: string]: unknown
 }
 

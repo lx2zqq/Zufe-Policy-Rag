@@ -2257,3 +2257,523 @@ def test_openapi_contains_all_66_operations() -> None:
         ("POST", "/api/v1/admin/assistance/recheck-sources"),
     }
     assert expected <= operations
+
+
+@pytest.mark.asyncio
+async def test_tools_return_empty_status_on_zero_hits_and_skipped_when_disabled(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.agent.prompts import PLANNER_SYSTEM_PROMPT
+
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+    state = AgentState(
+        question="校园卡丢了怎么办",
+        slots=QuerySlots(student_type="本科生", intent="process_query"),
+    )
+
+    class DisabledNoticesRetriever(FakeRetriever):
+        async def retrieve_notices_only(self, *args: Any, **kwargs: Any) -> RetrievalBundle:
+            return RetrievalBundle(trace={"status": "disabled_by_ablation"})
+
+    async with api_db() as session:
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever([], [], []),
+            version_resolver=VersionResolver(),
+        )
+        policy_res = await registry.execute(
+            "search_policy",
+            {"query": "校园卡补办"},
+            state=state,
+            context=context,
+        )
+        assert policy_res.ok is True
+        assert policy_res.status == "empty"
+        assert policy_res.summary == "未找到相关政策条款"
+        assert state.observations[-1]["status"] == "empty"
+        assert state.observations[-1]["ok"] is True
+
+        notice_res = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "校园卡补办"},
+            state=state,
+            context=context,
+        )
+        assert notice_res.ok is True
+        assert notice_res.status == "empty"
+        assert notice_res.summary == "未找到相关通知或校历"
+        assert state.observations[-1]["status"] == "empty"
+
+        disabled_ctx = ToolContext(
+            db=session,
+            retriever=DisabledNoticesRetriever([], [], []),
+            version_resolver=VersionResolver(),
+        )
+        skipped_res = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "校园卡补办"},
+            state=state,
+            context=disabled_ctx,
+        )
+        assert skipped_res.ok is True
+        assert skipped_res.status == "skipped"
+        assert skipped_res.summary == "未启用通知检索"
+
+        process_res = await registry.execute(
+            "get_process_checklist",
+            {"process_name": "校园卡补办"},
+            state=state,
+            context=context,
+        )
+        assert process_res.ok is True
+        assert process_res.status == "empty"
+        assert "未找到" in process_res.summary
+
+        missing_doc_res = await registry.execute(
+            "get_policy_clauses",
+            {"doc_id": 999999, "clause_numbers": ["第一条"]},
+            state=state,
+            context=context,
+        )
+        assert missing_doc_res.ok is True
+        assert missing_doc_res.status == "empty"
+
+        missing_clause_res = await registry.execute(
+            "get_policy_clauses",
+            {"doc_id": ids["active"], "clause_numbers": ["第九十九条"]},
+            state=state,
+            context=context,
+        )
+        assert missing_clause_res.ok is True
+        assert missing_clause_res.status == "empty"
+
+        compare_empty_res = await registry.execute(
+            "compare_policy_versions",
+            {"topic_or_doc_number": "校园卡管理规定"},
+            state=state,
+            context=context,
+        )
+        assert compare_empty_res.ok is True
+        assert compare_empty_res.status == "empty"
+
+        with pytest.raises(ToolValidationError):
+            await registry.execute(
+                "compare_policy_versions",
+                {
+                    "topic_or_doc_number": "勤工助学",
+                    "old_doc_id": ids["old"],
+                    "new_doc_id": ids["old"],
+                },
+                state=state,
+                context=context,
+            )
+
+    payload = json.loads(build_planner_messages(state, registry)[1]["content"])
+    assert any(obs.get("status") == "empty" for obs in payload["tool_observations"])
+    assert 'status="empty"' in PLANNER_SYSTEM_PROMPT
+    assert "notice_type" in PLANNER_SYSTEM_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_search_tools_distinguish_single_channel_degradation_from_total_failure(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    await _seed_corpus(api_db)
+    registry = build_default_registry()
+
+    class TraceRetriever:
+        def __init__(self, trace: dict[str, Any]) -> None:
+            self.trace = trace
+
+        async def retrieve_policy_only(self, *args: Any, **kwargs: Any) -> RetrievalBundle:
+            return RetrievalBundle(trace=self.trace)
+
+        async def retrieve_notices_only(self, *args: Any, **kwargs: Any) -> RetrievalBundle:
+            return RetrievalBundle(trace=self.trace)
+
+    degraded_trace = {
+        "policy": {
+            "vector_status": "error",
+            "vector_error": "embedding timeout",
+            "bm25_status": "ok",
+        }
+    }
+    total_failure_trace = {
+        "policy": {
+            "vector_status": "error",
+            "vector_error": "embedding down",
+            "bm25_status": "error",
+            "bm25_error": "bm25 down",
+        }
+    }
+    notice_failure_trace = {
+        "notices": {
+            "vector_status": "unavailable",
+            "bm25_status": "error",
+            "bm25_error": "notice bm25 down",
+        }
+    }
+
+    async with api_db() as session:
+        # 1. 单通道降级且 0 命中 -> 仍为 normal empty
+        degraded_state = AgentState(
+            question="校园卡丢了怎么办",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        res = await registry.execute(
+            "search_policy",
+            {"query": "校园卡"},
+            state=degraded_state,
+            context=ToolContext(
+                db=session,
+                retriever=TraceRetriever(degraded_trace),
+                version_resolver=VersionResolver(),
+            ),
+        )
+        assert res.ok is True
+        assert res.status == "empty"
+
+        # 2. 政策与通知全通道故障 -> status=error，且保留错误详情
+        fail_state = AgentState(
+            question="校园卡丢了怎么办",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        fail_ctx = ToolContext(
+            db=session,
+            retriever=TraceRetriever(total_failure_trace),
+            version_resolver=VersionResolver(),
+        )
+        fail_res = await registry.execute(
+            "search_policy",
+            {"query": "校园卡"},
+            state=fail_state,
+            context=fail_ctx,
+        )
+        assert fail_res.ok is False
+        assert fail_res.status == "error"
+        assert fail_res.summary.startswith("检索异常：")
+        assert fail_state.observations[-1]["error"]
+
+        notice_fail_res = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "校园卡"},
+            state=fail_state,
+            context=ToolContext(
+                db=session,
+                retriever=TraceRetriever(notice_failure_trace),
+                version_resolver=VersionResolver(),
+            ),
+        )
+        assert notice_fail_res.ok is False
+        assert notice_fail_res.status == "error"
+        assert notice_fail_res.summary.startswith("检索异常：")
+
+        # 3. 未恢复检索错误后 final -> 仍触发 fallback_to_g2
+        unresolved_run = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    json.dumps(
+                        {
+                            "thought": "查政策",
+                            "action": "tool",
+                            "tool_name": "search_policy",
+                            "tool_args": {"query": "校园卡"},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        {
+                            "thought": "结束",
+                            "action": "final",
+                            "tool_name": None,
+                            "tool_args": {},
+                        },
+                        ensure_ascii=False,
+                    ),
+                ]
+            ),
+            registry=registry,
+        ).run(
+            AgentState(
+                question="校园卡丢了怎么办",
+                slots=QuerySlots(student_type="本科生"),
+            ),
+            context=fail_ctx,
+        )
+        assert unresolved_run.fallback_to_g2 is True
+        assert unresolved_run.fallback_reason == "未收集到可用于回答的依据"
+
+        # 4. 连续两次全通道检索错误 -> fallback_reason="检索调用异常"
+        double_fail_run = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    json.dumps(
+                        {
+                            "thought": "重试",
+                            "action": "tool",
+                            "tool_name": "search_policy",
+                            "tool_args": {"query": "校园卡"},
+                        },
+                        ensure_ascii=False,
+                    )
+                    for _ in range(2)
+                ]
+            ),
+            registry=registry,
+        ).run(
+            AgentState(
+                question="校园卡丢了怎么办",
+                slots=QuerySlots(student_type="本科生"),
+            ),
+            context=fail_ctx,
+        )
+        assert double_fail_run.fallback_to_g2 is True
+        assert double_fail_run.fallback_reason == "检索调用异常"
+
+        # 5. 连续两次 ToolExecutionError -> fallback_reason="检索调用异常"
+        repeat_clarify = json.dumps(
+            {
+                "thought": "重复追问",
+                "action": "tool",
+                "tool_name": "ask_clarification",
+                "tool_args": {
+                    "missing_slot": "grade",
+                    "question_to_user": "请选择年级",
+                    "options": ["2024级"],
+                },
+            },
+            ensure_ascii=False,
+        )
+        exec_err_run = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek([repeat_clarify, repeat_clarify]),
+            registry=registry,
+        ).run(
+            AgentState(
+                question="我能申请吗？",
+                slots=QuerySlots(student_type="本科生"),
+                clarification_asked=True,
+            ),
+            context=ToolContext(
+                db=session,
+                retriever=FakeRetriever([], [], []),
+                version_resolver=VersionResolver(),
+            ),
+        )
+        assert exec_err_run.fallback_to_g2 is True
+        assert exec_err_run.fallback_reason == "检索调用异常"
+
+
+@pytest.mark.asyncio
+async def test_out_of_scope_g3_clean_empty_skips_fallback_and_matches_sse_history(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    await _seed_corpus(api_db)
+    calls: list[str] = []
+    responses = [
+        json.dumps(
+            {
+                "thought": "广域检索政策",
+                "action": "tool",
+                "tool_name": "search_policy",
+                "tool_args": {"query": "校园卡遗失补办"},
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "thought": "广域检索通知指南校历",
+                "action": "tool",
+                "tool_name": "search_notices_and_calendar",
+                "tool_args": {"query": "校园卡遗失补办"},
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "thought": "库内无相关依据，结束规划",
+                "action": "final",
+                "tool_name": None,
+                "tool_args": {},
+            },
+            ensure_ascii=False,
+        ),
+    ]
+    service = QAService(
+        deepseek=ScriptedDeepSeek(responses),
+        embedding=None,
+        reranker=None,
+        retriever_factory=_retriever_factory([], [], calls),
+    )
+    state = {"user": _user(1, "admin")}
+    async with _api_client(api_db, state, qa_service=service) as client:
+        stream_resp = await client.post(
+            "/api/v1/qa/stream",
+            json={
+                "question": "校园卡丢了怎么办",
+                "mode": "G3",
+                "student_type": "本科生",
+            },
+        )
+        assert stream_resp.status_code == 200
+        events = _parse_sse(stream_resp.text)
+        trace_events = [data for name, data in events if name == "trace"]
+        done = events[-1][1]
+
+        assert done["mode"] == "G3"
+        assert done["is_abstained"] is True
+        assert done["citations"] == []
+        assert done["warnings"] == []
+        assert "retrieve" not in calls
+        assert not any(
+            ev.get("stage") == "fallback_to_g2" or ev.get("phase") == "fallback"
+            for ev in trace_events
+        )
+        tool_events = [ev for ev in trace_events if ev.get("phase") == "tool"]
+        assert [ev["status"] for ev in tool_events] == ["empty", "empty"]
+        planner_events = [ev for ev in trace_events if ev.get("phase") == "planner"]
+        assert planner_events[-1]["status"] == "ok"
+        assert planner_events[-1]["summary"] == "已完成检索，未找到相关依据"
+
+        history_resp = await client.get(f"/api/v1/qa/sessions/{done['session_id']}")
+        assert history_resp.status_code == 200
+        record_trace = history_resp.json()["records"][-1]["trace"]
+        assert record_trace["fallback_to_g2"] is False
+        history_steps = record_trace["steps"]
+        assert len(history_steps) == len(trace_events)
+        for live_ev, persisted in zip(trace_events, history_steps, strict=True):
+            assert persisted["stage"] == live_ev["stage"]
+            assert persisted["title"] == live_ev["title"]
+            assert persisted["status"] == live_ev["status"]
+            assert persisted["summary"] == live_ev["summary"]
+
+
+@pytest.mark.asyncio
+async def test_g3_max_steps_and_fallback_boundaries_on_zero_hits(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+    async with api_db() as session:
+        empty_ctx = ToolContext(
+            db=session,
+            retriever=FakeRetriever([], [], []),
+            version_resolver=VersionResolver(),
+        )
+
+        # 1. 跑满 4 步且覆盖广域政策 + 通知双通道无错误 -> 不回退 G2
+        dual_channel_steps = [
+            json.dumps(
+                {
+                    "thought": "查政策",
+                    "action": "tool",
+                    "tool_name": "search_policy",
+                    "tool_args": {"query": "校园卡"},
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "thought": "查通知",
+                    "action": "tool",
+                    "tool_name": "search_notices_and_calendar",
+                    "tool_args": {"query": "校园卡"},
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "thought": "再查清单",
+                    "action": "tool",
+                    "tool_name": "get_process_checklist",
+                    "tool_args": {"process_name": "校园卡"},
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "thought": "再查通知",
+                    "action": "tool",
+                    "tool_name": "search_notices_and_calendar",
+                    "tool_args": {"query": "一卡通补办"},
+                },
+                ensure_ascii=False,
+            ),
+        ]
+        dual_res = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(dual_channel_steps),
+            registry=registry,
+            max_steps=4,
+        ).run(
+            AgentState(question="校园卡丢了怎么办", slots=QuerySlots(student_type="本科生")),
+            context=empty_ctx,
+        )
+        assert dual_res.fallback_to_g2 is False
+        assert dual_res.state.final_ready is True
+        assert dual_res.state.trace_steps[-1].summary == "已完成多轮检索，未找到相关依据"
+
+        # 2. 仅传窄 doc_id 检索 0 命中后 final -> 仍触发 G2 兜底
+        narrow_res = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    json.dumps(
+                        {
+                            "thought": "只查单份文档",
+                            "action": "tool",
+                            "tool_name": "search_policy",
+                            "tool_args": {"query": "校园卡", "doc_id": ids["active"]},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        {
+                            "thought": "结束",
+                            "action": "final",
+                            "tool_name": None,
+                            "tool_args": {},
+                        },
+                        ensure_ascii=False,
+                    ),
+                ]
+            ),
+            registry=registry,
+            max_steps=4,
+        ).run(
+            AgentState(question="校园卡丢了怎么办", slots=QuerySlots(student_type="本科生")),
+            context=empty_ctx,
+        )
+        assert narrow_res.fallback_to_g2 is True
+        assert narrow_res.fallback_reason == "未收集到可用于回答的依据"
+
+        # 3. 仅查流程清单未命中后 final -> 仍触发 G2 兜底
+        checklist_only_res = await PlannerExecutor(
+            deepseek=ScriptedDeepSeek(
+                [
+                    json.dumps(
+                        {
+                            "thought": "只查流程清单",
+                            "action": "tool",
+                            "tool_name": "get_process_checklist",
+                            "tool_args": {"process_name": "校园卡补办"},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        {
+                            "thought": "结束",
+                            "action": "final",
+                            "tool_name": None,
+                            "tool_args": {},
+                        },
+                        ensure_ascii=False,
+                    ),
+                ]
+            ),
+            registry=registry,
+            max_steps=4,
+        ).run(
+            AgentState(question="校园卡丢了怎么办", slots=QuerySlots(student_type="本科生")),
+            context=empty_ctx,
+        )
+        assert checklist_only_res.fallback_to_g2 is True
+        assert checklist_only_res.fallback_reason == "未收集到可用于回答的依据"

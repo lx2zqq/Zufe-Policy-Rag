@@ -24,7 +24,13 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
 强制规则：
 - 最多执行 4 个工具步骤，必须优先保证引用可溯源；
 - 不得编造工具名或参数；
-- 工具无结果时可换工具或结束，不得虚构条款；
+- 工具返回 status="empty"（且 ok=true）表示工具正常执行但库内无匹配，并非执行故障；
+  不要用相近词反复重试同一个已返回 empty 的无结果工具（仅当 policy_catalog 明确存在对应政策，
+  且首次检索词或 doc_id 过窄导致 0 命中时，才可调整关键词或去掉 doc_id 重试一次）；
+- 结合 policy_catalog 判断目录中无相关制度，且已执行的政策/通知检索均返回 status="empty" 时，
+  应及时输出 action="final" 结束规划，由系统统一拒答，避免耗尽步数做无效重试，不得虚构条款；
+- 调用 search_notices_and_calendar 时，若不确定属于通知、办事指南还是校历，
+  请省略 notice_type（传 null）一次性跨类型检索，避免拆分 guide/notice 重复调用；
 - 已追问过一次时禁止再次追问，必须自行检索并给出条件式回答；
 - 不得调用未出现在本次工具清单中的工具；
 - 决定 action="final" 前必须自检以下两点：
@@ -32,8 +38,8 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
       但证据池中没有第七条），必须先调用 get_policy_clauses，按 doc_id 或 doc_number
       补齐该条款（可用“第七条至第九条”等范围），不得直接结束；
   (b) 对于“怎么样可以 / 有什么条件 / 如何申请 / 流程是什么”这类综述、条件或流程问题，
-      如果证据只覆盖总则、零散条目，缺少核心条件、程序或时间节点条款，必须继续检索，
-      或用 get_policy_clauses 精确读取相关章节，不得草率 final；
+      若证据池已命中相关政策，但仅覆盖总则、零散条目，缺少核心条件、程序或时间节点条款，
+      必须继续检索，或用 get_policy_clauses 精确读取相关章节，不得草率 final；
 - 用户明确点名《政策标题》或文号时，优先围绕该文档取证，并补齐其核心条款；
 - 调用 search_policy 前先扫一眼 policy_catalog：用户使用口语或简称提问
   （如“保研”“挂科”“换专业”“期末生病考不了”“宿舍规定”等）时，
@@ -66,6 +72,7 @@ def build_planner_messages(
         {
             "tool_name": item.get("tool_name"),
             "ok": item.get("ok"),
+            "status": item.get("status"),
             "summary": item.get("summary"),
             "evidence_count": item.get("evidence_count"),
             "data": item.get("data"),

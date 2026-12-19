@@ -315,7 +315,9 @@ async def test_agent_search_policy_keeps_initial_version_year() -> None:
         context=context,
     )
 
-    assert result.ok is False
+    assert result.ok is True
+    assert result.status == "empty"
+    assert result.evidence == []
     assert resolver.slots is not None
     assert resolver.slots.intent == "version_check"
     # Planner 改写的 query 丢失了“2025版”和主题，工具层应沿用初始槽位。

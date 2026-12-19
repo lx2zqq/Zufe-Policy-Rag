@@ -102,6 +102,7 @@ class PlannerExecutor:
                     {
                         "tool_name": "planner",
                         "ok": False,
+                        "status": "error",
                         "summary": "Planner 模型调用失败",
                         "error": _summarize_exception(exc),
                     }
@@ -127,6 +128,7 @@ class PlannerExecutor:
                     {
                         "tool_name": "planner",
                         "ok": False,
+                        "status": "error",
                         "summary": (
                             "Planner 输出不是合法 JSON 或不符合决策 Schema，"
                             "请修正后重新规划"
@@ -149,14 +151,24 @@ class PlannerExecutor:
             consecutive_invalid_json = 0
             if decision.action == "final":
                 state.final_ready = True
-                state.add_trace(
-                    phase="planner",
-                    status="ok",
-                    elapsed_ms=elapsed_ms,
-                    summary="已收集足够依据，准备生成回答",
-                    thought=decision.thought,
-                )
-                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                if state.evidence_pool or state.process_context:
+                    state.add_trace(
+                        phase="planner",
+                        status="ok",
+                        elapsed_ms=elapsed_ms,
+                        summary="已收集足够依据，准备生成回答",
+                        thought=decision.thought,
+                    )
+                    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                elif _can_conclude_no_evidence_on_final(state):
+                    state.add_trace(
+                        phase="planner",
+                        status="ok",
+                        elapsed_ms=elapsed_ms,
+                        summary="已完成检索，未找到相关依据",
+                        thought=decision.thought,
+                    )
+                    await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                 break
 
             state.step_count += 1
@@ -175,6 +187,7 @@ class PlannerExecutor:
                     {
                         "tool_name": decision.tool_name or "未知工具",
                         "ok": False,
+                        "status": "error",
                         "summary": "工具参数校验或执行失败，请根据错误原因修正后重试",
                         "error": _summarize_exception(exc),
                     }
@@ -196,7 +209,12 @@ class PlannerExecutor:
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
                 if consecutive_tool_errors >= 2:
-                    await _finish_or_fallback(state, "检索参数异常", trace_emitter)
+                    fallback_reason = (
+                        "检索参数异常"
+                        if isinstance(exc, ToolValidationError)
+                        else "检索调用异常"
+                    )
+                    await _finish_or_fallback(state, fallback_reason, trace_emitter)
                     break
                 continue
             except Exception as exc:
@@ -206,6 +224,7 @@ class PlannerExecutor:
                     {
                         "tool_name": decision.tool_name or "未知工具",
                         "ok": False,
+                        "status": "error",
                         "summary": "工具执行异常，请根据错误原因调整参数或改用其他工具",
                         "error": _summarize_exception(exc),
                     }
@@ -226,11 +245,28 @@ class PlannerExecutor:
                     break
                 continue
 
+            if tool_result.status == "error":
+                consecutive_tool_errors += 1
+                state.add_trace(
+                    phase="tool",
+                    status="error",
+                    elapsed_ms=int((time.perf_counter() - tool_started) * 1000),
+                    summary=tool_result.summary,
+                    tool_name=decision.tool_name,
+                    arguments=decision.tool_args,
+                    thought=decision.thought,
+                )
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+                if consecutive_tool_errors >= 2:
+                    await _finish_or_fallback(state, "检索调用异常", trace_emitter)
+                    break
+                continue
+
             consecutive_tool_errors = 0
             phase = "clarification" if tool_result.tool_name == "ask_clarification" else "tool"
             state.add_trace(
                 phase=phase,
-                status="ok" if tool_result.ok else "error",
+                status=tool_result.status,
                 elapsed_ms=int((time.perf_counter() - tool_started) * 1000),
                 summary=tool_result.summary,
                 tool_name=decision.tool_name,
@@ -254,6 +290,15 @@ class PlannerExecutor:
                     summary="已完成多轮检索，基于已收集依据准备生成回答",
                 )
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
+            elif _can_conclude_no_evidence_on_max_steps(state):
+                state.final_ready = True
+                state.add_trace(
+                    phase="planner",
+                    status="ok",
+                    elapsed_ms=0,
+                    summary="已完成多轮检索，未找到相关依据",
+                )
+                await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
             else:
                 state.mark_fallback("达到最大步数且未收集到有效证据")
                 await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
@@ -261,11 +306,58 @@ class PlannerExecutor:
             not state.fallback_to_g2
             and not state.evidence_pool
             and not state.process_context
+            and not _can_conclude_no_evidence_on_final(state)
         ):
             state.mark_fallback("未收集到可用于回答的依据")
             await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)
 
         return _build_result(state, model_calls)
+
+
+def _has_unresolved_retrieval_error(state: AgentState) -> bool:
+    """检查政策与通知检索通道最后一次调用是否仍处于错误状态。"""
+
+    latest_status: dict[str, str] = {}
+    for step in state.trace_steps:
+        if step.phase == "tool" and step.tool_name in {
+            "search_policy",
+            "search_notices_and_calendar",
+        }:
+            latest_status[step.tool_name] = step.status
+    return any(status == "error" for status in latest_status.values())
+
+
+def _has_clean_policy_search(state: AgentState) -> bool:
+    return any(
+        step.phase == "tool"
+        and step.tool_name == "search_policy"
+        and step.status == "empty"
+        and step.arguments.get("doc_id") is None
+        for step in state.trace_steps
+    )
+
+
+def _has_clean_notice_search(state: AgentState) -> bool:
+    return any(
+        step.phase == "tool"
+        and step.tool_name == "search_notices_and_calendar"
+        and step.status in {"empty", "skipped"}
+        for step in state.trace_steps
+    )
+
+
+def _can_conclude_no_evidence_on_final(state: AgentState) -> bool:
+    return not _has_unresolved_retrieval_error(state) and (
+        _has_clean_policy_search(state) or _has_clean_notice_search(state)
+    )
+
+
+def _can_conclude_no_evidence_on_max_steps(state: AgentState) -> bool:
+    return (
+        not any(step.status == "error" for step in state.trace_steps)
+        and _has_clean_policy_search(state)
+        and _has_clean_notice_search(state)
+    )
 
 
 def _build_result(
