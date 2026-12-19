@@ -3029,3 +3029,567 @@ def test_retrieval_failure_detail_extracts_flat_trace_errors() -> None:
         "query embedding failed；bm25 flat down"
     )
 
+
+@pytest.mark.asyncio
+async def test_search_policy_reserves_quota_for_followup_tools(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.agent.state import MAX_EVIDENCE_ITEMS, SEARCH_POLICY_MAX_ITEMS_PER_CALL
+
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+    # 构造 16 条检索结果，其中末尾 2 条相关性最高，验证按相关性挑选而非盲切前 12 条。
+    search_items = [
+        Evidence(
+            index=idx + 1,
+            source_type="正式政策",
+            content=f"第{idx + 1}条 课程考核管理条款内容。",
+            doc_title=ACTIVE_TITLE,
+            clause_number=f"第{idx + 1}条",
+            status="effective",
+            doc_id=ids["active"],
+            chunk_id=1000 + idx,
+            score=(
+                0.99
+                if idx == 15
+                else 0.95
+                if idx == 14
+                else round(0.50 - idx * 0.01, 2)
+            ),
+        )
+        for idx in range(16)
+    ]
+    notice_items = [
+        Evidence(
+            index=1,
+            source_type="时效通知",
+            content="2026年课程缓考办理通知。",
+            doc_title="缓考办理通知",
+            status="active",
+            notice_id=ids["active_notice"],
+            notice_chunk_id=501,
+        ),
+        Evidence(
+            index=2,
+            source_type="校历",
+            content="2026-2027学年考试周安排。",
+            doc_title="2026-2027学年校历",
+            status="active",
+            notice_id=ids["expired_notice"],
+            notice_chunk_id=502,
+        ),
+    ]
+    state = AgentState(
+        question="课程考核与缓考怎么办理？",
+        slots=QuerySlots(student_type="本科生"),
+    )
+    async with api_db() as session:
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever(search_items, notice_items, []),
+            version_resolver=VersionResolver(),
+        )
+        search_res = await registry.execute(
+            "search_policy",
+            {"query": "课程考核管理", "top_k": 16},
+            state=state,
+            context=context,
+        )
+        assert search_res.ok is True
+        search_obs = state.observations[-1]
+        assert search_obs["evidence_count"] == 16
+        assert search_obs["added_evidence_count"] == SEARCH_POLICY_MAX_ITEMS_PER_CALL
+        assert search_obs["dropped_evidence_count"] == 4
+        assert search_obs["evidence_truncated"] is True
+        assert search_obs["truncation_reason"] == "search_quota_reserved"
+        assert search_obs["evidence_pool_count"] == SEARCH_POLICY_MAX_ITEMS_PER_CALL
+        assert search_obs["evidence_pool_full"] is False
+        retained_chunk_ids = {item.chunk_id for item in state.evidence_pool}
+        assert {1014, 1015} <= retained_chunk_ids
+
+        clauses_res = await registry.execute(
+            "get_policy_clauses",
+            {"doc_id": ids["old"], "clause_numbers": ["第七条"], "context_window": 1},
+            state=state,
+            context=context,
+        )
+        assert clauses_res.ok is True
+        clause_obs = state.observations[-1]
+        assert clause_obs["added_evidence_count"] == len(clauses_res.evidence)
+        assert clause_obs["added_evidence_count"] > 0
+        assert clause_obs["dropped_evidence_count"] == 0
+        assert clause_obs["evidence_truncated"] is False
+        assert any(
+            item.doc_id == ids["old"] and item.clause_number == "第七条"
+            for item in state.evidence_pool
+        )
+
+        notice_res = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "缓考通知", "top_k": 2},
+            state=state,
+            context=context,
+        )
+        assert notice_res.ok is True
+        notice_obs = state.observations[-1]
+        assert notice_obs["added_evidence_count"] == 2
+        assert notice_obs["dropped_evidence_count"] == 0
+        assert {501, 502} <= {item.notice_chunk_id for item in state.evidence_pool}
+        assert len(state.evidence_pool) <= MAX_EVIDENCE_ITEMS
+        assert [item.index for item in state.evidence_pool] == list(
+            range(1, len(state.evidence_pool) + 1)
+        )
+
+
+@pytest.mark.asyncio
+async def test_followup_tools_evict_low_priority_search_evidence_when_pool_or_budget_full(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.agent.state import (
+        DEFAULT_TOKEN_BUDGET,
+        EVIDENCE_PRIORITY_BROAD,
+        EVIDENCE_PRIORITY_EXACT,
+        MAX_EVIDENCE_ITEMS,
+    )
+    from app.services.ingestion.chunker import estimate_token_count
+
+    ids = await _seed_corpus(api_db)
+    registry = build_default_registry()
+
+    async with api_db() as session:
+        # 1. 容量打满（16 条广域检索结果）-> get_policy_clauses 与通知检索均可按低分替换入池。
+        full_state = AgentState(
+            question="勤工助学岗位与通知",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        broad_items = [
+            Evidence(
+                index=0,
+                source_type="正式政策",
+                content=f"广域条款 {idx}。",
+                doc_title=ACTIVE_TITLE,
+                clause_number=f"第{idx + 1}条",
+                doc_id=ids["active"],
+                chunk_id=2000 + idx,
+                score=round(1.0 - idx * 0.05, 2),
+            )
+            for idx in range(MAX_EVIDENCE_ITEMS)
+        ]
+        assert (
+            full_state.add_evidence(
+                broad_items,
+                priority=EVIDENCE_PRIORITY_BROAD,
+                source_tool="search_policy",
+            )
+            == MAX_EVIDENCE_ITEMS
+        )
+        notice_item = _notice_evidence(ids["active_notice"])
+        notice_item.notice_chunk_id = 601
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever([], [notice_item], []),
+            version_resolver=VersionResolver(),
+        )
+        clause_res = await registry.execute(
+            "get_policy_clauses",
+            {"doc_id": ids["old"], "clause_numbers": ["第七条"], "context_window": 0},
+            state=full_state,
+            context=context,
+        )
+        assert clause_res.ok is True
+        clause_obs = full_state.observations[-1]
+        assert clause_obs["added_evidence_count"] == 1
+        assert clause_obs["replaced_evidence_count"] == 1
+        assert clause_obs["dropped_evidence_count"] == 0
+        assert len(full_state.evidence_pool) == MAX_EVIDENCE_ITEMS
+        assert 2015 not in {item.chunk_id for item in full_state.evidence_pool}
+        assert any(
+            item.doc_id == ids["old"] and item.clause_number == "第七条"
+            for item in full_state.evidence_pool
+        )
+
+        notice_res = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "勤工助学通知", "top_k": 1},
+            state=full_state,
+            context=context,
+        )
+        assert notice_res.ok is True
+        notice_obs = full_state.observations[-1]
+        assert notice_obs["added_evidence_count"] == 1
+        assert notice_obs["replaced_evidence_count"] == 1
+        assert 2014 not in {item.chunk_id for item in full_state.evidence_pool}
+        assert 601 in {item.notice_chunk_id for item in full_state.evidence_pool}
+        assert [item.index for item in full_state.evidence_pool] == list(
+            range(1, len(full_state.evidence_pool) + 1)
+        )
+        expected_remaining = DEFAULT_TOKEN_BUDGET - sum(
+            estimate_token_count(item.content) for item in full_state.evidence_pool
+        )
+        assert full_state.token_budget_remaining == max(0, expected_remaining)
+
+        # 2. Token 预算吃紧 -> compare_policy_versions 替换低优先级广域证据并精确回补预算。
+        tight_state = AgentState(
+            question="勤工助学版本对比",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        heavy_broad = [
+            Evidence(
+                index=0,
+                source_type="正式政策",
+                content="政" * 1500,
+                doc_title=ACTIVE_TITLE,
+                doc_id=ids["active"],
+                chunk_id=3000 + idx,
+                score=round(0.9 - idx * 0.2, 2),
+            )
+            for idx in range(4)
+        ]
+        tight_state.add_evidence(
+            heavy_broad,
+            priority=EVIDENCE_PRIORITY_BROAD,
+            source_tool="search_policy",
+        )
+        assert tight_state.token_budget_remaining < 200
+        diff_res = await registry.execute(
+            "compare_policy_versions",
+            {"topic_or_doc_number": "浙财大学〔2020〕6号 勤工助学管理办法"},
+            state=tight_state,
+            context=context,
+        )
+        assert diff_res.ok is True
+        diff_obs = tight_state.observations[-1]
+        assert diff_obs["added_evidence_count"] > 0
+        assert diff_obs["replaced_evidence_count"] > 0
+        assert tight_state.token_budget_remaining == max(
+            0,
+            DEFAULT_TOKEN_BUDGET
+            - sum(estimate_token_count(item.content) for item in tight_state.evidence_pool),
+        )
+
+        # 3. 池内全为高优先级精读证据 -> 原子保护不误删现有证据，并报告 pool_capacity。
+        locked_state = AgentState(
+            question="已满精读池",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        exact_items = [
+            Evidence(
+                index=0,
+                source_type="正式政策",
+                content=f"精读条款 {idx}。",
+                doc_title=ACTIVE_TITLE,
+                doc_id=ids["active"],
+                chunk_id=4000 + idx,
+                score=0.9,
+            )
+            for idx in range(MAX_EVIDENCE_ITEMS)
+        ]
+        locked_state.add_evidence(
+            exact_items,
+            priority=EVIDENCE_PRIORITY_EXACT,
+            source_tool="get_policy_clauses",
+            exact_read=True,
+        )
+        locked_before = [item.chunk_id for item in locked_state.evidence_pool]
+        await registry.execute(
+            "get_policy_clauses",
+            {"doc_id": ids["old"], "clause_numbers": ["第七条"], "context_window": 0},
+            state=locked_state,
+            context=context,
+        )
+        locked_obs = locked_state.observations[-1]
+        assert locked_obs["added_evidence_count"] == 0
+        assert locked_obs["replaced_evidence_count"] == 0
+        assert locked_obs["dropped_evidence_count"] == 1
+        assert locked_obs["evidence_truncated"] is True
+        assert locked_obs["truncation_reason"] == "pool_capacity"
+        assert locked_obs["evidence_pool_full"] is True
+        assert [item.chunk_id for item in locked_state.evidence_pool] == locked_before
+
+        # 4. 单条新证据超过总 Token 预算 -> 原子保护不误删现有广域证据，报告 token_budget。
+        oversized_state = AgentState(
+            question="超大单条款",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        small_broad = [
+            Evidence(
+                index=0,
+                source_type="正式政策",
+                content="短条款内容。",
+                doc_title=ACTIVE_TITLE,
+                doc_id=ids["active"],
+                chunk_id=5000 + idx,
+                score=0.5,
+            )
+            for idx in range(2)
+        ]
+        oversized_state.add_evidence(
+            small_broad,
+            priority=EVIDENCE_PRIORITY_BROAD,
+            source_tool="search_policy",
+        )
+        before_ids = [item.chunk_id for item in oversized_state.evidence_pool]
+        huge_doc = PolicyDocument(
+            title="浙江财经大学超长条款测试办法",
+            source_portal="open",
+            category="本科生管理类",
+            status="effective",
+            applicable_grades=["all"],
+            applicable_student_types=["本科生"],
+            content_hash="f" * 64,
+        )
+        session.add(huge_doc)
+        await session.flush()
+        session.add(
+            PolicyChunk(
+                document_id=huge_doc.id,
+                clause_number="第一条",
+                section_title="第一章 总则",
+                content="长" * 8000,
+                chunk_index=0,
+                metadata_json={},
+            )
+        )
+        await session.commit()
+        await registry.execute(
+            "get_policy_clauses",
+            {"doc_id": huge_doc.id, "clause_numbers": ["第一条"], "context_window": 0},
+            state=oversized_state,
+            context=context,
+        )
+        oversized_obs = oversized_state.observations[-1]
+        assert oversized_obs["added_evidence_count"] == 0
+        assert oversized_obs["replaced_evidence_count"] == 0
+        assert oversized_obs["dropped_evidence_count"] == 1
+        assert oversized_obs["evidence_truncated"] is True
+        assert oversized_obs["truncation_reason"] == "token_budget"
+        assert [item.chunk_id for item in oversized_state.evidence_pool] == before_ids
+
+
+def test_compact_tool_data_preserves_get_policy_clauses_metadata() -> None:
+    from app.services.agent.tools import _compact_tool_data
+
+    requested_items = [
+        {
+            "doc_id": 10,
+            "clause_number": f"第{idx + 1}条",
+            "section_title": f"第{(idx // 3) + 1}章 章节标题" * 10,
+            "content_length": 300 + idx,
+            "excerpt": f"条款{idx + 1}：" + ("正文" * 150),
+        }
+        for idx in range(10)
+    ]
+    context_items = [
+        {"clause_number": f"第{(idx % 18) + 1}条", "excerpt": "上下文"}
+        for idx in range(22)
+    ]
+    compact = _compact_tool_data(
+        {
+            "document": {"id": 10, "title": "测试办法", "status": "effective"},
+            "requested_clause_numbers": [f"第{idx + 1}条" for idx in range(25)],
+            "requested": requested_items,
+            "context": context_items,
+        }
+    )
+    assert len(compact["requested_clause_numbers"]) == 20
+    assert len(compact["requested"]) == 8
+    assert compact["requested_total"] == 10
+    first = compact["requested"][0]
+    assert first["doc_id"] == 10
+    assert first["clause_number"] == "第1条"
+    assert len(first["section_title"]) <= 80
+    assert first["content_length"] == 300
+    assert len(first["excerpt"]) <= 200
+    assert len(compact["context_clause_numbers"]) == 16
+    assert len(set(compact["context_clause_numbers"])) == 16
+
+    empty_compact = _compact_tool_data(
+        {
+            "document": {"id": 10, "title": "测试办法", "status": "effective"},
+            "clause_numbers": ["第九十九条"],
+        }
+    )
+    assert empty_compact["clause_numbers"] == ["第九十九条"]
+
+
+@pytest.mark.asyncio
+async def test_long_clause_dedup_and_planner_payload_signals(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.agent.prompts import PLANNER_SYSTEM_PROMPT
+    from app.services.agent.state import MAX_EVIDENCE_ITEMS
+
+    long_content = "第十条 " + ("课程考核缓考与补考申请条件应当符合本办法规定。" * 12)
+    assert len(long_content) > 180
+
+    async with api_db() as session:
+        doc = PolicyDocument(
+            title="浙江财经大学本科生课程考核管理办法",
+            doc_number="浙财大〔2025〕88号",
+            source_portal="open",
+            category="本科生管理类",
+            status="effective",
+            applicable_grades=["all"],
+            applicable_student_types=["本科生"],
+            content_hash="e" * 64,
+        )
+        session.add(doc)
+        await session.flush()
+        chunk = PolicyChunk(
+            document_id=doc.id,
+            clause_number="第十条",
+            section_title="第三章 缓考与补考",
+            content=long_content,
+            chunk_index=0,
+            metadata_json={},
+        )
+        session.add(chunk)
+        await session.commit()
+
+        search_hit = Evidence(
+            index=1,
+            source_type="正式政策",
+            content=long_content,
+            doc_title=doc.title,
+            doc_number=doc.doc_number,
+            clause_number="第十条",
+            section_title="第三章 缓考与补考",
+            status="effective",
+            doc_id=doc.id,
+            chunk_id=chunk.id,
+            score=0.92,
+        )
+        registry = build_default_registry()
+        state = AgentState(
+            question="期末生病怎么申请缓考？",
+            slots=QuerySlots(student_type="本科生"),
+        )
+        context = ToolContext(
+            db=session,
+            retriever=FakeRetriever([search_hit], [], []),
+            version_resolver=VersionResolver(),
+        )
+        await registry.execute(
+            "search_policy",
+            {"query": "缓考申请条件"},
+            state=state,
+            context=context,
+        )
+        before_payload = json.loads(build_planner_messages(state, registry)[1]["content"])
+        before_entry = before_payload["evidence_summary"][0]
+        assert before_entry["source"] == "search_policy"
+        assert before_entry["content_length"] == len(long_content)
+        assert before_entry["excerpt_truncated"] is True
+        assert "exact_read" not in before_entry
+
+        await registry.execute(
+            "get_policy_clauses",
+            {"doc_id": doc.id, "clause_numbers": ["第十条"], "context_window": 0},
+            state=state,
+            context=context,
+        )
+        obs = state.observations[-1]
+        assert obs["added_evidence_count"] == 0
+        assert obs["already_in_pool_count"] == 1
+        assert obs["dropped_evidence_count"] == 0
+        assert obs["evidence_truncated"] is False
+        assert obs["truncation_reason"] is None
+        assert obs["evidence_pool_count"] == 1
+        assert obs["evidence_pool_full"] is False
+        assert obs["data"]["requested_clause_numbers"] == ["第十条"]
+        assert obs["data"]["requested"][0]["clause_number"] == "第十条"
+        assert obs["data"]["context_clause_numbers"] == ["第十条"]
+
+        after_payload = json.loads(build_planner_messages(state, registry)[1]["content"])
+        assert after_payload["evidence_pool_count"] == 1
+        assert after_payload["max_evidence_items"] == MAX_EVIDENCE_ITEMS
+        assert after_payload["evidence_pool_full"] is False
+        after_entry = after_payload["evidence_summary"][0]
+        assert after_entry["source"] == "get_policy_clauses"
+        assert after_entry["exact_read"] is True
+        assert after_entry["excerpt_truncated"] is True
+        assert after_entry["content_length"] == len(long_content)
+        forwarded_obs = after_payload["tool_observations"][-1]
+        for key in (
+            "added_evidence_count",
+            "already_in_pool_count",
+            "replaced_evidence_count",
+            "dropped_evidence_count",
+            "evidence_truncated",
+            "truncation_reason",
+            "evidence_pool_count",
+            "evidence_pool_full",
+        ):
+            assert key in forwarded_obs
+
+    assert "合并到单次 get_policy_clauses" in PLANNER_SYSTEM_PROMPT
+    assert "excerpt_truncated=true" in PLANNER_SYSTEM_PROMPT
+    assert "already_in_pool_count" in PLANNER_SYSTEM_PROMPT
+    assert "pool_capacity/token_budget" in PLANNER_SYSTEM_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_anchor_neighbor_candidates_preserve_seed_scores(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.retrieval.hybrid_retriever import HybridRetriever
+    from app.services.retrieval.types import RetrievalCandidate
+
+    async with api_db() as session:
+        doc = PolicyDocument(
+            title="浙江财经大学邻接分数测试办法",
+            source_portal="open",
+            category="本科生管理类",
+            status="effective",
+            applicable_grades=["all"],
+            applicable_student_types=["本科生"],
+            content_hash="b" * 64,
+        )
+        session.add(doc)
+        await session.flush()
+        chunks = [
+            PolicyChunk(
+                document_id=doc.id,
+                clause_number=f"第{idx + 1}条",
+                section_title="第一章 总则",
+                content=f"第{idx + 1}条 内容。",
+                chunk_index=idx,
+                metadata_json={},
+            )
+            for idx in range(4)
+        ]
+        session.add_all(chunks)
+        await session.commit()
+
+        seed = RetrievalCandidate(
+            key=f"policy:{chunks[2].id}",
+            source_type="正式政策",
+            content=chunks[2].content,
+            doc_title=doc.title,
+            doc_id=doc.id,
+            chunk_id=chunks[2].id,
+            vector_score=0.88,
+            bm25_score=3.5,
+            rrf_score=0.032,
+            rerank_score=0.91,
+        )
+        retriever = HybridRetriever(
+            session=session,
+            embedding_client=None,
+            reranker=None,
+            deepseek=None,
+        )
+        candidates = await retriever._load_anchor_neighbor_candidates(doc.id, [seed])
+
+    assert candidates is not None
+    by_chunk_id = {candidate.chunk_id: candidate for candidate in candidates}
+    assert by_chunk_id[chunks[2].id].rerank_score == 0.91
+    assert by_chunk_id[chunks[2].id].rrf_score == 0.032
+    assert by_chunk_id[chunks[2].id].vector_score == 0.88
+    assert by_chunk_id[chunks[2].id].bm25_score == 3.5
+    assert by_chunk_id[chunks[1].id].rerank_score is None
+    assert by_chunk_id[chunks[1].id].rrf_score == 0.0
+    assert by_chunk_id[chunks[3].id].rerank_score is None
+    assert by_chunk_id[chunks[3].id].rrf_score == 0.0
+
+

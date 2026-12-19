@@ -424,10 +424,26 @@ class HybridRetriever:
         )
         if len(anchor_ids) == 1 and comprehensive:
             anchor_document_id = next(iter(anchor_ids))
+            primary_by_chunk_id = {
+                candidate.chunk_id: candidate
+                for candidate in primary
+                if candidate.chunk_id is not None
+            }
             full_document = await self._load_full_document_candidates(
                 anchor_document_id
             )
             if full_document is not None:
+                for candidate in full_document:
+                    matched = (
+                        primary_by_chunk_id.get(candidate.chunk_id)
+                        if candidate.chunk_id is not None
+                        else None
+                    )
+                    if matched is not None:
+                        candidate.rerank_score = matched.rerank_score
+                        candidate.rrf_score = matched.rrf_score
+                        candidate.vector_score = matched.vector_score
+                        candidate.bm25_score = matched.bm25_score
                 deduplicated = full_document
                 trace["anchor_completion"] = "full_document"
             else:
@@ -632,7 +648,11 @@ class HybridRetriever:
         prioritized: list[RetrievalCandidate] = []
         selected_chunk_ids: set[int] = set()
 
-        def add_chunk(chunk: PolicyChunk | None) -> None:
+        def add_chunk(
+            chunk: PolicyChunk | None,
+            *,
+            seed: RetrievalCandidate | None = None,
+        ) -> None:
             if (
                 chunk is None
                 or chunk.id in selected_chunk_ids
@@ -640,12 +660,18 @@ class HybridRetriever:
             ):
                 return
             selected_chunk_ids.add(chunk.id)
-            prioritized.append(_candidate_from_policy_chunk(chunk, document))
+            candidate = _candidate_from_policy_chunk(chunk, document)
+            if seed is not None:
+                candidate.rerank_score = seed.rerank_score
+                candidate.rrf_score = seed.rrf_score
+                candidate.vector_score = seed.vector_score
+                candidate.bm25_score = seed.bm25_score
+            prioritized.append(candidate)
 
         # 第一轮：按精排顺序保留全部命中的种子条款。
         for candidate in seeds:
             if candidate.chunk_id is not None:
-                add_chunk(chunks_by_id.get(candidate.chunk_id))
+                add_chunk(chunks_by_id.get(candidate.chunk_id), seed=candidate)
 
         # 第二轮：按精排顺序用剩余名额补入 ±1 邻接条款。
         for candidate in seeds:

@@ -21,7 +21,17 @@ from app.services.agent.schemas import (
     SearchPolicyArgs,
     ToolArgs,
 )
-from app.services.agent.state import AgentState, ClarificationRequest
+from app.services.agent.state import (
+    EVIDENCE_PRIORITY_BROAD,
+    EVIDENCE_PRIORITY_EXACT,
+    EVIDENCE_PRIORITY_SUPPLEMENT,
+    SEARCH_POLICY_MAX_ITEMS_PER_CALL,
+    SEARCH_POLICY_MAX_TOKENS_PER_CALL,
+    AgentState,
+    ClarificationRequest,
+    EvidenceAddReport,
+    _evidence_key,
+)
 from app.services.ingestion.metadata_extractor import normalize_doc_number
 from app.services.ingestion.process_defaults import normalize_checklist_fields
 from app.services.policy_diff import (
@@ -72,6 +82,7 @@ class ToolResult:
     status: ToolStatus = "ok"
     data: dict[str, Any] = field(default_factory=dict)
     evidence: list[Evidence] = field(default_factory=list)
+    priority_evidence: list[Evidence] = field(default_factory=list)
     version_context: VersionContext | None = None
     process_context: dict[str, Any] | None = None
     error: str | None = None
@@ -131,7 +142,7 @@ class ToolRegistry:
             raise ToolValidationError(_format_validation_error(exc)) from exc
 
         result: ToolResult = await spec.handler(args, state=state, context=context)
-        state.add_evidence(result.evidence)
+        add_report = self._ingest_result_evidence(result, state=state)
         if result.version_context is not None:
             state.version_context = result.version_context
         if result.process_context is not None:
@@ -142,12 +153,101 @@ class ToolRegistry:
             "status": result.status,
             "summary": result.summary,
             "evidence_count": len(result.evidence),
+            "added_evidence_count": add_report.added_count,
+            "already_in_pool_count": add_report.already_in_pool_count,
+            "replaced_evidence_count": add_report.replaced_count,
+            "dropped_evidence_count": add_report.dropped_count,
+            "evidence_truncated": add_report.truncated,
+            "truncation_reason": add_report.truncation_reason,
+            "evidence_pool_count": len(state.evidence_pool),
+            "evidence_pool_full": state.is_evidence_pool_full,
             "data": _compact_tool_data(result.data),
         }
         if result.error:
             observation["error"] = result.error
         state.add_observation(observation)
         return result
+
+    def _ingest_result_evidence(
+        self,
+        result: ToolResult,
+        *,
+        state: AgentState,
+    ) -> EvidenceAddReport:
+        if not result.evidence:
+            return EvidenceAddReport()
+        if result.tool_name == "search_policy":
+            anchor_ids = (
+                set(result.version_context.anchor_doc_ids)
+                if result.version_context and result.version_context.anchor_doc_ids
+                else None
+            )
+            return state.add_evidence_with_report(
+                result.evidence,
+                priority=EVIDENCE_PRIORITY_BROAD,
+                source_tool="search_policy",
+                exact_read=False,
+                allow_eviction=False,
+                max_items=SEARCH_POLICY_MAX_ITEMS_PER_CALL,
+                max_tokens=SEARCH_POLICY_MAX_TOKENS_PER_CALL,
+                anchor_doc_ids=anchor_ids,
+            )
+        if result.tool_name == "get_policy_clauses":
+            priority_items = result.priority_evidence or result.evidence
+            priority_keys = {_evidence_key(item) for item in priority_items}
+            context_items = [
+                item for item in result.evidence if _evidence_key(item) not in priority_keys
+            ]
+            requested_report = state.add_evidence_with_report(
+                priority_items,
+                priority=EVIDENCE_PRIORITY_EXACT,
+                source_tool="get_policy_clauses",
+                exact_read=True,
+                allow_eviction=True,
+            )
+            if not context_items:
+                return requested_report
+            context_report = state.add_evidence_with_report(
+                context_items,
+                priority=EVIDENCE_PRIORITY_SUPPLEMENT,
+                source_tool="get_policy_clauses",
+                exact_read=True,
+                allow_eviction=True,
+            )
+            return EvidenceAddReport(
+                added_count=requested_report.added_count + context_report.added_count,
+                already_in_pool_count=(
+                    requested_report.already_in_pool_count
+                    + context_report.already_in_pool_count
+                ),
+                replaced_count=requested_report.replaced_count + context_report.replaced_count,
+                dropped_count=requested_report.dropped_count + context_report.dropped_count,
+                truncation_reason=(
+                    requested_report.truncation_reason or context_report.truncation_reason
+                ),
+            )
+        if result.tool_name == "compare_policy_versions":
+            return state.add_evidence_with_report(
+                result.evidence,
+                priority=EVIDENCE_PRIORITY_EXACT,
+                source_tool="compare_policy_versions",
+                exact_read=False,
+                allow_eviction=True,
+            )
+        if result.tool_name == "search_notices_and_calendar":
+            return state.add_evidence_with_report(
+                result.evidence,
+                priority=EVIDENCE_PRIORITY_SUPPLEMENT,
+                source_tool="search_notices_and_calendar",
+                exact_read=False,
+                allow_eviction=True,
+            )
+        return state.add_evidence_with_report(
+            result.evidence,
+            priority=EVIDENCE_PRIORITY_SUPPLEMENT,
+            source_tool=result.tool_name,
+            allow_eviction=False,
+        )
 
 
 def build_default_registry() -> ToolRegistry:
@@ -364,10 +464,12 @@ async def _get_policy_clauses(
             )
         }
     )
-    evidence = [_chunk_to_evidence(chunks[position], document) for position in context_positions]
-    requested_evidence = [
-        _chunk_to_evidence(chunks[position], document) for position in matched_positions
-    ]
+    evidence_by_pos = {
+        position: _chunk_to_evidence(chunks[position], document)
+        for position in context_positions
+    }
+    evidence = [evidence_by_pos[position] for position in context_positions]
+    requested_evidence = [evidence_by_pos[position] for position in matched_positions]
     return ToolResult(
         tool_name="get_policy_clauses",
         ok=True,
@@ -379,6 +481,7 @@ async def _get_policy_clauses(
             "context": _evidence_summaries(evidence),
         },
         evidence=evidence,
+        priority_evidence=requested_evidence,
         version_context=state.version_context,
     )
 
@@ -804,6 +907,8 @@ def _evidence_summary(evidence: Evidence) -> dict[str, Any]:
         "doc_title": evidence.doc_title,
         "doc_number": evidence.doc_number,
         "clause_number": evidence.clause_number,
+        "section_title": evidence.section_title,
+        "content_length": len(evidence.content),
         "status": evidence.status,
         "source_url": evidence.source_url,
         "fetched_at": evidence.fetched_at,
@@ -852,6 +957,42 @@ def _compact_tool_data(data: dict[str, Any]) -> dict[str, Any]:
         compact["source_notice_ids"] = list(data["source_notice_ids"][:10])
     if isinstance(data.get("warnings"), list):
         compact["warnings"] = [str(item)[:180] for item in data["warnings"][:6]]
+    if isinstance(data.get("requested_clause_numbers"), list):
+        compact["requested_clause_numbers"] = [
+            str(item)[:60] for item in data["requested_clause_numbers"][:20]
+        ]
+    if isinstance(data.get("clause_numbers"), list):
+        compact["clause_numbers"] = [str(item)[:60] for item in data["clause_numbers"][:20]]
+
+    requested = data.get("requested")
+    if isinstance(requested, list):
+        compact["requested"] = [
+            _compact_clause_item(item)
+            for item in requested[:8]
+            if isinstance(item, dict)
+        ]
+        if len(requested) > 8:
+            compact["requested_total"] = len(requested)
+
+    context_items = data.get("context")
+    if isinstance(context_items, list):
+        context_clauses: list[str] = []
+        seen_clauses: set[str] = set()
+        for item in context_items:
+            if not isinstance(item, dict):
+                continue
+            clause_number = item.get("clause_number")
+            if not isinstance(clause_number, str):
+                continue
+            normalized = clause_number.strip()[:60]
+            if not normalized or normalized in seen_clauses:
+                continue
+            seen_clauses.add(normalized)
+            context_clauses.append(normalized)
+            if len(context_clauses) >= 16:
+                break
+        if context_clauses:
+            compact["context_clause_numbers"] = context_clauses
 
     for key in ("document", "old_document", "new_document"):
         document = data.get(key)
@@ -888,6 +1029,21 @@ def _compact_tool_data(data: dict[str, Any]) -> dict[str, Any]:
             for item in relations[:6]
             if isinstance(item, dict)
         ]
+    return compact
+
+
+def _compact_clause_item(item: dict[str, Any]) -> dict[str, Any]:
+    compact: dict[str, Any] = {
+        "doc_id": item.get("doc_id"),
+        "clause_number": _truncate_value(item.get("clause_number"), limit=60),
+        "excerpt": _truncate_value(item.get("excerpt"), limit=200),
+    }
+    section_title = item.get("section_title")
+    if section_title:
+        compact["section_title"] = _truncate_value(section_title, limit=80)
+    content_length = item.get("content_length")
+    if isinstance(content_length, int):
+        compact["content_length"] = content_length
     return compact
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app.services.agent.state import AgentState
+from app.services.agent.state import MAX_EVIDENCE_ITEMS, AgentState
 from app.services.agent.tools import ToolRegistry
 
 POLICY_CATALOG_LIMIT = 120
@@ -49,7 +49,18 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
   （如“保研”“挂科”“换专业”“期末生病考不了”“宿舍规定”等）时，
   主动识别目录中对应的正式政策文件，并在调用 search_policy 时传入 doc_id 锁定该文件；
 - 调用 search_policy 时，把口语表达自动改写为高校正式公文检索词
-  （展开为对应制度名称与核心概念），不要只用极短口语直接检索。"""
+  （展开为对应制度名称与核心概念），不要只用极短口语直接检索。
+- 同一文档需要读取多条条款时，必须合并到单次 get_policy_clauses 调用中
+  （传入多条 clause_numbers 列表、区间如“第七条至第九条”或章节如“第三章”），
+  禁止拆分成多次单条调用。
+- evidence_summary 中的 excerpt 仅展示前 180 字预览，evidence_pool 已保存完整原文供生成回答；
+  严禁仅因 excerpt_truncated=true 就对已在 evidence_summary 中（尤其是 exact_read=true）的条款
+  重复调用 get_policy_clauses。
+- 每次决策前检查 tool_observations 中的 added_evidence_count、already_in_pool_count、
+  dropped_evidence_count、truncation_reason 和 evidence_pool_full：
+  若目标条款已在池中（already_in_pool_count>0 且 added_evidence_count=0），
+  或已因 pool_capacity/token_budget 发生截断且核心依据已齐备，
+  应立即输出 action="final"，不得继续空转重复读取。"""
 
 
 def build_planner_messages(
@@ -60,20 +71,38 @@ def build_planner_messages(
 ) -> list[dict[str, str]]:
     excluded = {"ask_clarification"} if state.clarification_asked else set()
     tools = registry.prompt_payload(exclude=excluded)
-    evidence_summary = [
-        {
+    evidence_summary: list[dict[str, Any]] = []
+    for item in state.evidence_pool[:20]:
+        meta = state.get_evidence_meta(item)
+        entry: dict[str, Any] = {
             "index": item.index,
             "doc_id": item.doc_id,
             "title": item.doc_title,
             "doc_number": item.doc_number,
             "clause": item.clause_number,
             "status": item.status,
+            "source": meta.source_tool if meta else "unknown",
+            "content_length": len(item.content),
             "excerpt": item.content[:180],
         }
-        for item in state.evidence_pool[:20]
-    ]
-    observations = [
-        {
+        if meta and meta.exact_read:
+            entry["exact_read"] = True
+        if len(item.content) > 180:
+            entry["excerpt_truncated"] = True
+        evidence_summary.append(entry)
+    optional_obs_keys = (
+        "added_evidence_count",
+        "already_in_pool_count",
+        "replaced_evidence_count",
+        "dropped_evidence_count",
+        "evidence_truncated",
+        "truncation_reason",
+        "evidence_pool_count",
+        "evidence_pool_full",
+    )
+    observations: list[dict[str, Any]] = []
+    for item in state.observations[-8:]:
+        obs: dict[str, Any] = {
             "tool_name": item.get("tool_name"),
             "ok": item.get("ok"),
             "status": item.get("status"),
@@ -82,8 +111,10 @@ def build_planner_messages(
             "data": item.get("data"),
             "error": item.get("error"),
         }
-        for item in state.observations[-8:]
-    ]
+        for key in optional_obs_keys:
+            if key in item:
+                obs[key] = item[key]
+        observations.append(obs)
     payload: dict[str, Any] = {
         "question": state.question,
         "slots": state.slots.to_dict(),
@@ -91,6 +122,9 @@ def build_planner_messages(
         "step_count": state.step_count,
         "max_steps": state.max_steps,
         "remaining_token_budget": state.token_budget_remaining,
+        "evidence_pool_count": len(state.evidence_pool),
+        "max_evidence_items": MAX_EVIDENCE_ITEMS,
+        "evidence_pool_full": state.is_evidence_pool_full,
         "available_tools": tools,
         "tool_observations": observations,
         "evidence_summary": evidence_summary,
