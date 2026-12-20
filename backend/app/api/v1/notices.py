@@ -65,10 +65,11 @@ async def list_notices(
     if only_active:
         conditions.append(NoticeSnapshot.is_expired.is_(False))
     if semester_only:
-        # notice 按学期截断；指南与校历属于长期材料，不受发布日期限制。
+        # notice 按学期截断；指南、校历与置顶长期通知不受发布日期限制。
         conditions.append(
             or_(
                 NoticeSnapshot.notice_type.in_(("guide", "calendar")),
+                NoticeSnapshot.is_pinned.is_(True),
                 NoticeSnapshot.publish_date.is_(None),
                 NoticeSnapshot.publish_date >= settings.notice_semester_start_date,
             )
@@ -95,6 +96,7 @@ async def list_notices(
     else:
         order_by = (
             NoticeSnapshot.is_expired,
+            NoticeSnapshot.is_pinned.desc(),
             NoticeSnapshot.publish_date.desc().nulls_last(),
             NoticeSnapshot.id.desc(),
         )

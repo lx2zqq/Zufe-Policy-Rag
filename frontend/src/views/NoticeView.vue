@@ -38,6 +38,7 @@ interface ResolvedAttachment {
 }
 
 const DYNAMIC_ATTACHMENT_RE = /download\.jsp|downloadattachurl|wbfileid/i
+const IMAGE_EXTENSION_RE = /\.(?:jpe?g|png|gif|webp|bmp)$/i
 const NARROW_MEDIA_QUERY = '(max-width: 960px)'
 
 const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = [
@@ -100,6 +101,18 @@ const selectedAttachments = computed<ResolvedAttachment[]>(() => {
     url: link.url,
   }))
 })
+
+const selectedImageAttachments = computed<ResolvedAttachment[]>(() =>
+  selectedAttachments.value.filter((attachment) => isImageAttachment(attachment.url)),
+)
+
+const selectedFileAttachments = computed<ResolvedAttachment[]>(() =>
+  selectedAttachments.value.filter((attachment) => !isImageAttachment(attachment.url)),
+)
+
+const selectedImagePreviewUrls = computed(() =>
+  selectedImageAttachments.value.map((attachment) => attachment.url),
+)
 
 const selectedSourceUrl = computed(() => safeExternalUrl(selectedNotice.value?.source_url))
 
@@ -474,28 +487,31 @@ async function openRouteNotice(options: { stateStale?: boolean } = {}): Promise<
   if (targetId === null) {
     return
   }
+  const inCurrentPage = result.value.items.some((item) => item.id === targetId)
   if (!hasExplicitFilterQuery()) {
-    // 仅带 id 进入：恢复默认筛选，确保左侧展示完整通知目录后再定位目标。
-    let filtersChanged = false
-    if (filters.source !== '') {
-      filters.source = ''
-      filtersChanged = true
-    }
-    if (filters.keyword.trim() !== '') {
-      filters.keyword = ''
-      filtersChanged = true
-    }
-    if (filters.semesterOnly !== true) {
-      filters.semesterOnly = true
-      filtersChanged = true
-    }
-    const inCurrentPage = result.value.items.some((item) => item.id === targetId)
-    if (!filtersChanged && !options.stateStale && inCurrentPage) {
+    // 仅带 id 再次进入且当前列表就是完整通知目录时直接选中，
+    // 避免把已放开的“本学期”筛选重置回默认再回退，造成重复请求与骨架屏闪烁。
+    if (
+      !options.stateStale &&
+      filters.source === '' &&
+      filters.keyword.trim() === '' &&
+      inCurrentPage
+    ) {
       selectedNoticeId.value = targetId
       syncRouteQuery()
       await nextTick()
       scrollSelectedRowIntoView()
       return
+    }
+    // 其余情况恢复默认筛选，确保左侧展示完整通知目录后再定位目标。
+    if (filters.source !== '') {
+      filters.source = ''
+    }
+    if (filters.keyword.trim() !== '') {
+      filters.keyword = ''
+    }
+    if (filters.semesterOnly !== true) {
+      filters.semesterOnly = true
     }
     selectedNoticeId.value = targetId
     await loadNotices({
@@ -505,7 +521,6 @@ async function openRouteNotice(options: { stateStale?: boolean } = {}): Promise<
     })
     return
   }
-  const inCurrentPage = result.value.items.some((item) => item.id === targetId)
   if (!options.stateStale && inCurrentPage) {
     selectedNoticeId.value = targetId
     syncSelectedQuery()
@@ -715,6 +730,15 @@ function attachmentName(link: ResolvedAttachment, index: number): string {
   }
 }
 
+function isImageAttachment(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return IMAGE_EXTENSION_RE.test(decodeURIComponent(parsed.pathname))
+  } catch {
+    return IMAGE_EXTENSION_RE.test(url.split('?')[0] ?? url)
+  }
+}
+
 function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   const seen = new Set<string>()
   const items: ResolvedAttachment[] = []
@@ -812,6 +836,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
               <p class="notice-meta">
                 <span class="notice-source">{{ portalLabel(notice) }}</span>
                 <span class="notice-date">{{ formatDate(notice.publish_date) }}</span>
+                <span v-if="notice.is_pinned" class="notice-pinned-tag">置顶</span>
                 <span v-if="notice.is_expired" class="status-tag is-expired notice-expired">
                   已过期
                 </span>
@@ -843,6 +868,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                 <span class="reader-date">
                   发布 {{ formatDate(selectedNotice.publish_date) }}
                 </span>
+                <span v-if="selectedNotice.is_pinned" class="notice-pinned-tag">置顶</span>
                 <span v-if="selectedNotice.is_expired" class="status-tag is-expired">
                   已过期
                 </span>
@@ -885,11 +911,43 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
               </p>
             </section>
 
-            <section v-if="selectedAttachments.length" class="reader-section">
+            <section v-if="selectedImageAttachments.length" class="reader-section">
+              <h3>图片附件</h3>
+              <div class="reader-images">
+                <el-image
+                  v-for="(image, index) in selectedImageAttachments"
+                  :key="image.url"
+                  class="reader-image"
+                  :src="image.url"
+                  :alt="image.name"
+                  :preview-src-list="selectedImagePreviewUrls"
+                  :initial-index="index"
+                  preview-teleported
+                  hide-on-click-modal
+                  loading="lazy"
+                  fit="contain"
+                >
+                  <template #error>
+                    <a
+                      class="reader-image-error"
+                      :href="image.url"
+                      :title="image.name"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      图片加载失败 · 点击打开原图
+                    </a>
+                  </template>
+                </el-image>
+              </div>
+              <p class="reader-image-hint">点击图片可放大查看</p>
+            </section>
+
+            <section v-if="selectedFileAttachments.length" class="reader-section">
               <h3>附件</h3>
               <div class="attachment-list">
                 <a
-                  v-for="link in selectedAttachments"
+                  v-for="link in selectedFileAttachments"
                   :key="link.url"
                   class="attachment-chip"
                   :href="link.url"
@@ -1181,6 +1239,26 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   line-height: 1.5;
 }
 
+.notice-pinned-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  color: var(--amber);
+  background: var(--amber-faint);
+  border: 1px solid rgba(180, 83, 9, 0.16);
+  border-radius: 5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.notice-meta .notice-pinned-tag {
+  margin-left: 8px;
+}
+
 .workspace {
   display: flex;
   flex-direction: column;
@@ -1349,6 +1427,71 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   margin: 0;
   color: var(--ink-muted);
   font-size: 14px;
+}
+
+.reader-images {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+}
+
+.reader-image {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  cursor: zoom-in;
+  background: #f4f2ec;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+.reader-image:hover {
+  border-color: rgba(30, 58, 95, 0.28);
+  box-shadow: 0 12px 28px -20px rgba(30, 58, 95, 0.45);
+}
+
+/* 保持原始宽高比，仅按最大宽高缩放；点击灯箱可查看 100% 原图。 */
+.reader-image :deep(img) {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(560px, 70vh);
+  object-fit: contain;
+}
+
+.reader-image :deep(.el-image__error) {
+  width: auto;
+  height: auto;
+  background: transparent;
+}
+
+.reader-image-error {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 96px;
+  padding: 0 20px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.reader-image-error:hover {
+  color: var(--indigo);
+}
+
+.reader-image-hint {
+  margin: 9px 0 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .attachment-list {

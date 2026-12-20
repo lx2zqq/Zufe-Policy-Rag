@@ -1674,6 +1674,139 @@ async def test_list_notices_locate_notice_id(
 
 
 @pytest.mark.asyncio
+async def test_notices_pinned_visibility_and_ordering(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with api_db() as session:
+        current_newest = NoticeSnapshot(
+            title="本学期最新通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/pinned-current-newest.htm",
+            publish_date=date(2026, 9, 20),
+            fetched_at=datetime(2026, 9, 20, 8, 0, tzinfo=UTC),
+            content="本学期最新通知正文",
+            attachment_links=[],
+            is_expired=False,
+        )
+        current_older = NoticeSnapshot(
+            title="本学期较早通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/pinned-current-older.htm",
+            publish_date=date(2026, 9, 5),
+            fetched_at=datetime(2026, 9, 5, 8, 0, tzinfo=UTC),
+            content="本学期较早通知正文",
+            attachment_links=[],
+            is_expired=False,
+        )
+        pinned = NoticeSnapshot(
+            title="缓考申请注意事项",
+            source_portal="jwc",
+            notice_type="notice",
+            source_url="https://jwc.zufe.edu.cn/pinned-long-term.htm",
+            publish_date=date(2025, 3, 5),
+            fetched_at=datetime(2025, 3, 5, 8, 0, tzinfo=UTC),
+            content="置顶长期通知正文",
+            attachment_links=[],
+            is_expired=False,
+            is_pinned=True,
+        )
+        expired_pinned = NoticeSnapshot(
+            title="已过期的置顶通知",
+            source_portal="jwc",
+            notice_type="notice",
+            source_url="https://jwc.zufe.edu.cn/pinned-expired.htm",
+            publish_date=date(2025, 2, 1),
+            fetched_at=datetime(2025, 2, 1, 8, 0, tzinfo=UTC),
+            content="已过期置顶通知正文",
+            attachment_links=[],
+            is_expired=True,
+            is_pinned=True,
+        )
+        session.add_all([current_newest, current_older, pinned, expired_pinned])
+        await session.commit()
+        pinned_id = pinned.id
+        current_newest_id = current_newest.id
+        current_older_id = current_older.id
+        expired_pinned_id = expired_pinned.id
+
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state) as client:
+        # 本学期视图：往期发布的未过期置顶通知可见，且排在本学期非置顶通知之前。
+        semester = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 1,
+                "page_size": 10,
+                "only_active": True,
+                "semester_only": True,
+            },
+        )
+        assert semester.status_code == 200
+        semester_body = semester.json()
+        assert semester_body["total"] == 3
+        assert [item["id"] for item in semester_body["items"]] == [
+            pinned_id,
+            current_newest_id,
+            current_older_id,
+        ]
+        assert semester_body["items"][0]["is_pinned"] is True
+        assert expired_pinned_id not in [item["id"] for item in semester_body["items"]]
+
+        # 完整目录视图：即使非置顶通知发布日期更新，置顶通知仍排在前面。
+        archive = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 1,
+                "page_size": 10,
+                "only_active": True,
+                "semester_only": False,
+            },
+        )
+        assert archive.status_code == 200
+        archive_body = archive.json()
+        assert archive_body["total"] == 3
+        assert [item["id"] for item in archive_body["items"]] == [
+            pinned_id,
+            current_newest_id,
+            current_older_id,
+        ]
+
+        # locate_notice_id 复用同一排序，置顶通知稳定定位到第 1 页。
+        located = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 2,
+                "page_size": 2,
+                "only_active": True,
+                "semester_only": True,
+                "locate_notice_id": pinned_id,
+            },
+        )
+        assert located.status_code == 200
+        located_body = located.json()
+        assert located_body["page"] == 1
+        assert located_body["total"] == 3
+        assert [item["id"] for item in located_body["items"]][0] == pinned_id
+
+        located_full = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 2,
+                "page_size": 2,
+                "only_active": True,
+                "semester_only": False,
+                "locate_notice_id": pinned_id,
+            },
+        )
+        assert located_full.status_code == 200
+        located_full_body = located_full.json()
+        assert located_full_body["page"] == 1
+        assert [item["id"] for item in located_full_body["items"]][0] == pinned_id
+
+
+@pytest.mark.asyncio
 async def test_policy_pending_review_role_isolation(
     api_db: async_sessionmaker[AsyncSession],
 ) -> None:
