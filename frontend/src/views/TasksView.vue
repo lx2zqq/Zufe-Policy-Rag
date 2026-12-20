@@ -1644,7 +1644,7 @@ async function submitCreateTask(): Promise<void> {
                   v-for="notice in activeTask.snapshot.source_notices || []"
                   :key="`task-notice-${notice.id}`"
                   class="task-source-chip is-notice"
-                  :to="{ path: '/notices', query: { keyword: notice.title } }"
+                  :to="{ path: '/notices', query: { keyword: notice.title, id: notice.id } }"
                   :title="notice.title"
                 >
                   通知 · {{ notice.title }}

@@ -136,9 +136,13 @@ function sourceRoute(src: RuleSourceSpec) {
     }
   }
   if (src.kind === 'notice') {
+    const query: Record<string, string> = { keyword: src.title }
+    if (src.notice_id) {
+      query.id = String(src.notice_id)
+    }
     return {
       path: '/notices',
-      query: { keyword: src.title },
+      query,
     }
   }
   return null

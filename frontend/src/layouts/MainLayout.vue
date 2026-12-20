@@ -23,9 +23,9 @@ const calendarVisible = ref(false)
 const navItems: NavItem[] = [
   { path: '/chat', title: '问答' },
   { path: '/versions', title: '政策库' },
+  { path: '/notices', title: '通知' },
   { path: '/processes', title: '办事清单' },
   { path: '/tasks', title: '我的事项' },
-  { path: '/notices', title: '通知' },
   { path: '/admin', title: '管理', adminOnly: true },
 ]
 

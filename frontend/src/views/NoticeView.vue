@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { ComponentPublicInstance } from 'vue'
 import {
+  computed,
   nextTick,
   onActivated,
   onBeforeUnmount,
@@ -38,6 +38,7 @@ interface ResolvedAttachment {
 }
 
 const DYNAMIC_ATTACHMENT_RE = /download\.jsp|downloadattachurl|wbfileid/i
+const NARROW_MEDIA_QUERY = '(max-width: 960px)'
 
 const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = [
   { value: '', label: '全部来源' },
@@ -65,24 +66,41 @@ const seenNoticesVersion = ref(freshness.noticesVersion)
 const result = ref({
   items: [] as NoticeListItem[],
   page: 1,
-  page_size: 8,
+  page_size: 10,
   total: 0,
   pages: 0,
 })
 const loading = ref(false)
 const loadError = ref('')
-const expandedIds = ref<number[]>([])
-const overflowingIds = ref<number[]>([])
-const pageRef = ref<HTMLElement | null>(null)
-const previewRefs = new Map<number, HTMLElement>()
+const selectedNoticeId = ref<number | null>(null)
+const listRef = ref<HTMLElement | null>(null)
+const workspaceRef = ref<HTMLElement | null>(null)
+const readerBodyRef = ref<HTMLElement | null>(null)
 let searchTimer: number | undefined
 let loadRequestSeq = 0
 let viewActive = true
-let disposed = false
-let measureFrame: number | undefined
-let resizeObserver: ResizeObserver | null = null
 
 const VALID_SOURCES = new Set<NoticeSourcePortal>(['open', 'zufe', 'xsgl', 'jwc'])
+
+const selectedNotice = computed<NoticeListItem | null>(() => {
+  if (selectedNoticeId.value === null) {
+    return null
+  }
+  return result.value.items.find((item) => item.id === selectedNoticeId.value) ?? null
+})
+
+const selectedAttachments = computed<ResolvedAttachment[]>(() => {
+  const notice = selectedNotice.value
+  if (!notice) {
+    return []
+  }
+  return safeAttachments(notice).map((link, index) => ({
+    name: attachmentName(link, index),
+    url: link.url,
+  }))
+})
+
+const selectedSourceUrl = computed(() => safeExternalUrl(selectedNotice.value?.source_url))
 
 function readQueryString(raw: unknown): string {
   const value = Array.isArray(raw) ? raw[0] : raw
@@ -92,6 +110,19 @@ function readQueryString(raw: unknown): string {
 function readQueryPage(raw: unknown): number {
   const parsed = Number(readQueryString(raw))
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 1
+}
+
+function parsePositiveId(raw: unknown): number | null {
+  const value = readQueryString(raw)
+  if (!value) {
+    return null
+  }
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+function routeNoticeId(): number | null {
+  return parsePositiveId(route.query.id)
 }
 
 function readRouteSemesterOnly(): boolean | null {
@@ -151,16 +182,19 @@ function syncRouteQuery(): void {
       : undefined
     : '0'
   const nextPage = result.value.page > 1 ? String(result.value.page) : undefined
+  const nextId = selectedNoticeId.value ? String(selectedNoticeId.value) : undefined
 
   const currentSource = readQueryString(route.query.source) || undefined
   const currentKeyword = readQueryString(route.query.keyword) || undefined
   const currentSemester = readQueryString(route.query.semesterOnly) || undefined
   const currentPage = readQueryString(route.query.page) || undefined
+  const currentId = readQueryString(route.query.id) || undefined
   if (
     currentSource === nextSource &&
     currentKeyword === nextKeyword &&
     currentSemester === nextSemester &&
-    currentPage === nextPage
+    currentPage === nextPage &&
+    currentId === nextId
   ) {
     return
   }
@@ -186,37 +220,85 @@ function syncRouteQuery(): void {
   } else {
     delete nextQuery.page
   }
+  if (nextId) {
+    nextQuery.id = nextId
+  } else {
+    delete nextQuery.id
+  }
   void router.replace({ path: route.path, query: nextQuery })
+}
+
+function syncSelectedQuery(): void {
+  if (route.name !== 'notices') {
+    return
+  }
+  const nextId = selectedNoticeId.value ? String(selectedNoticeId.value) : undefined
+  const currentId = readQueryString(route.query.id) || undefined
+  if (nextId === currentId) {
+    return
+  }
+  const nextQuery = { ...route.query }
+  if (nextId) {
+    nextQuery.id = nextId
+  } else {
+    delete nextQuery.id
+  }
+  void router.replace({ path: route.path, query: nextQuery })
+}
+
+function resolveSelectionAfterLoad(): void {
+  const items = result.value.items
+  const preferredId = selectedNoticeId.value
+  const matched =
+    preferredId !== null ? items.find((item) => item.id === preferredId) : undefined
+  selectedNoticeId.value = matched?.id ?? items[0]?.id ?? null
+  syncSelectedQuery()
+}
+
+function applyRouteIdSelection(): void {
+  const requested = routeNoticeId()
+  if (requested === selectedNoticeId.value) {
+    return
+  }
+  selectedNoticeId.value = requested
+  if (!result.value.items.length) {
+    return
+  }
+  const matched =
+    requested !== null
+      ? result.value.items.find((item) => item.id === requested)
+      : undefined
+  selectedNoticeId.value = matched?.id ?? result.value.items[0].id
+  syncSelectedQuery()
+}
+
+function scrollSelectedRowIntoView(): void {
+  const container = listRef.value
+  if (!container) {
+    return
+  }
+  const row = container.querySelector<HTMLElement>('.notice-row.is-selected')
+  if (!row) {
+    return
+  }
+  const containerRect = container.getBoundingClientRect()
+  const rowRect = row.getBoundingClientRect()
+  if (rowRect.top < containerRect.top) {
+    container.scrollTop += rowRect.top - containerRect.top - 6
+  } else if (rowRect.bottom > containerRect.bottom) {
+    container.scrollTop += rowRect.bottom - containerRect.bottom + 6
+  }
 }
 
 onMounted(() => {
   hydrateFromRoute()
+  selectedNoticeId.value = routeNoticeId()
   void loadNotices()
-  if (typeof ResizeObserver !== 'undefined' && pageRef.value) {
-    resizeObserver = new ResizeObserver(() => {
-      scheduleOverflowMeasure()
-    })
-    resizeObserver.observe(pageRef.value)
-  }
-  window.addEventListener('resize', handleWindowResize)
-  void document.fonts?.ready.then(() => {
-    if (!disposed) {
-      scheduleOverflowMeasure()
-    }
-  })
-  scheduleOverflowMeasure()
 })
 
 onBeforeUnmount(() => {
-  disposed = true
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
-  }
-  clearMeasureFrame()
-  window.removeEventListener('resize', handleWindowResize)
-  if (resizeObserver) {
-    resizeObserver.disconnect()
-    resizeObserver = null
   }
 })
 
@@ -232,9 +314,14 @@ onActivated(() => {
       syncRouteQuery()
     } else {
       routeApplied = applyRouteKeyword(true)
-      if (!routeApplied && hydrateFromRoute()) {
-        void loadNotices()
-        routeApplied = true
+      if (!routeApplied) {
+        if (hydrateFromRoute()) {
+          selectedNoticeId.value = routeNoticeId()
+          void loadNotices()
+          routeApplied = true
+        } else {
+          applyRouteIdSelection()
+        }
       }
     }
   }
@@ -242,11 +329,11 @@ onActivated(() => {
     seenNoticesVersion.value = freshness.noticesVersion
     // route query 触发的加载已拿到最新数据时无需重复拉取。
     if (!routeApplied) {
-      void loadNotices({ silent: true, preserveExpanded: true })
+      void loadNotices({ silent: true })
     }
   }
   viewActive = true
-  scheduleOverflowMeasure()
+  void nextTick(() => scrollSelectedRowIntoView())
 })
 
 watch(
@@ -262,10 +349,54 @@ watch(
       return
     }
     if (hydrateFromRoute()) {
+      selectedNoticeId.value = routeNoticeId()
       void loadNotices()
     }
   },
 )
+
+watch(
+  () => route.query.id,
+  () => {
+    if (!viewActive || route.name !== 'notices') {
+      return
+    }
+    const requested = routeNoticeId()
+    if (requested === selectedNoticeId.value) {
+      return
+    }
+    selectedNoticeId.value = requested
+    // 加载进行中由列表响应统一校验选中，避免与筛选触发的请求互相覆盖。
+    if (loading.value || !result.value.items.length) {
+      return
+    }
+    const matched =
+      requested !== null
+        ? result.value.items.find((item) => item.id === requested)
+        : undefined
+    selectedNoticeId.value = matched?.id ?? result.value.items[0].id
+    syncSelectedQuery()
+  },
+)
+
+watch(
+  () => [selectedNoticeId.value, result.value.items, loading.value] as const,
+  async ([, , isLoading]) => {
+    if (isLoading || selectedNoticeId.value === null) {
+      return
+    }
+    await nextTick()
+    scrollSelectedRowIntoView()
+  },
+  { flush: 'post', immediate: true },
+)
+
+watch(selectedNoticeId, async () => {
+  await nextTick()
+  if (readerBodyRef.value) {
+    readerBodyRef.value.scrollTop = 0
+  }
+})
 
 function applyRouteKeyword(forceReset = false): boolean {
   const keyword = routeKeyword()
@@ -275,6 +406,7 @@ function applyRouteKeyword(forceReset = false): boolean {
   const explicitSemester = readRouteSemesterOnly()
   if (explicitSemester !== null) {
     if (hydrateFromRoute()) {
+      selectedNoticeId.value = routeNoticeId()
       void loadNotices()
       return true
     }
@@ -289,6 +421,8 @@ function applyRouteKeyword(forceReset = false): boolean {
   filters.source = ''
   // 从办事清单跳到往期来源通知时，关闭“本学期”筛选避免显示空页。
   filters.semesterOnly = false
+  // URL 未显式指定 id 时清空旧选中，加载后默认选中第一条匹配通知。
+  selectedNoticeId.value = routeNoticeId()
   applyFilters()
   return true
 }
@@ -323,8 +457,21 @@ function askAboutNotice(notice: NoticeListItem): void {
   })
 }
 
+function selectNotice(id: number): void {
+  if (selectedNoticeId.value === id) {
+    return
+  }
+  selectedNoticeId.value = id
+  syncSelectedQuery()
+  if (window.matchMedia(NARROW_MEDIA_QUERY).matches) {
+    void nextTick(() => {
+      workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
+}
+
 async function loadNotices(
-  options: { silent?: boolean; preserveExpanded?: boolean } = {},
+  options: { silent?: boolean; scrollListTop?: boolean } = {},
 ): Promise<void> {
   const requestId = ++loadRequestSeq
   if (!options.silent) {
@@ -345,14 +492,13 @@ async function loadNotices(
       return
     }
     result.value = response
-    if (options.preserveExpanded) {
-      // 刷新后仅保留仍存在的通知的展开状态。
-      const validIds = new Set(response.items.map((item) => item.id))
-      expandedIds.value = expandedIds.value.filter((id) => validIds.has(id))
-    } else {
-      expandedIds.value = []
+    resolveSelectionAfterLoad()
+    if (options.scrollListTop) {
+      await nextTick()
+      if (requestId === loadRequestSeq && listRef.value) {
+        listRef.value.scrollTop = 0
+      }
     }
-    scheduleOverflowMeasure()
   } catch (error) {
     if (requestId !== loadRequestSeq) {
       return
@@ -396,114 +542,11 @@ function goToPage(page: number): void {
   }
   result.value.page = page
   syncRouteQuery()
-  void loadNotices()
+  void loadNotices({ scrollListTop: true })
 }
 
-function isExpanded(id: number): boolean {
-  return expandedIds.value.includes(id)
-}
-
-function toggleExpanded(id: number): void {
-  if (isExpanded(id)) {
-    expandedIds.value = expandedIds.value.filter((item) => item !== id)
-  } else {
-    expandedIds.value = [...expandedIds.value, id]
-  }
-  scheduleOverflowMeasure()
-}
-
-function canToggle(notice: NoticeListItem): boolean {
-  return isExpanded(notice.id) || overflowingIds.value.includes(notice.id)
-}
-
-function setPreviewRef(
-  id: number,
-  element: Element | ComponentPublicInstance | null,
-): void {
-  if (element instanceof HTMLElement) {
-    previewRefs.set(id, element)
-    return
-  }
-  const current = previewRefs.get(id)
-  if (current && !current.isConnected) {
-    previewRefs.delete(id)
-  }
-}
-
-function sameIdList(left: number[], right: number[]): boolean {
-  return left.length === right.length && left.every((id, index) => id === right[index])
-}
-
-function clearMeasureFrame(): void {
-  if (measureFrame !== undefined) {
-    window.cancelAnimationFrame(measureFrame)
-    measureFrame = undefined
-  }
-}
-
-function measurePreviewOverflow(): void {
-  if (disposed) {
-    return
-  }
-  const next: number[] = []
-  for (const notice of result.value.items) {
-    if (isExpanded(notice.id)) {
-      continue
-    }
-    const element = previewRefs.get(notice.id)
-    if (!element || element.clientWidth <= 0) {
-      continue
-    }
-    if (element.scrollHeight > element.clientHeight + 1) {
-      next.push(notice.id)
-    }
-  }
-  if (!sameIdList(overflowingIds.value, next)) {
-    overflowingIds.value = next
-  }
-}
-
-function scheduleOverflowMeasure(): void {
-  if (disposed) {
-    return
-  }
-  clearMeasureFrame()
-  void nextTick(() => {
-    if (disposed) {
-      return
-    }
-    measureFrame = window.requestAnimationFrame(() => {
-      measureFrame = undefined
-      measurePreviewOverflow()
-    })
-  })
-}
-
-function handleWindowResize(): void {
-  scheduleOverflowMeasure()
-}
-
-function readablePreview(content: string): string {
-  return content
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) =>
-      line
-        .replace(/^\s*\|\s*/, '')
-        .replace(/\s*\|\s*$/, '')
-        .replace(/\s*\|\s*/g, ' · '),
-    )
-    .join('\n')
-}
-
-function contentText(notice: NoticeListItem): string {
-  const content = notice.content?.trim() ?? ''
-  if (!content) {
-    return '正文暂未采集'
-  }
-  return readablePreview(content)
+function portalLabel(notice: NoticeListItem): string {
+  return NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal
 }
 
 function rawAttachment(link: NoticeAttachmentLink): ResolvedAttachment {
@@ -550,7 +593,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 </script>
 
 <template>
-  <section ref="pageRef" class="page-shell notice-page">
+  <section class="page-shell notice-page">
     <div class="filter-bar">
       <SearchInput
         v-model="filters.keyword"
@@ -586,17 +629,17 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
       <span class="filter-count">{{ result.total }} 条</span>
     </div>
 
-    <section class="notice-panel surface">
-      <div class="list-head">
-        <span>通知公告</span>
-        <span>{{ result.page }} / {{ result.pages || 1 }}</span>
-      </div>
+    <div class="notice-layout">
+      <section class="notice-panel surface">
+        <div class="panel-head">
+          <span>通知</span>
+          <span>{{ result.page }} / {{ result.pages || 1 }}</span>
+        </div>
 
         <div v-if="loading" class="list-loading">
-          <div v-for="index in 4" :key="index" class="loading-card">
+          <div v-for="index in 6" :key="index" class="loading-row">
             <span class="skeleton-line short"></span>
             <span class="skeleton-line"></span>
-            <span class="skeleton-line medium"></span>
           </div>
         </div>
 
@@ -609,54 +652,110 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
           </div>
         </div>
 
-        <div v-else class="notice-list">
+        <div v-else ref="listRef" class="notice-list">
           <article
             v-for="notice in result.items"
             :key="notice.id"
-            class="notice-item"
-            :class="{ 'is-expired': notice.is_expired }"
+            class="notice-row"
+            :class="{
+              'is-selected': selectedNoticeId === notice.id,
+              active: selectedNoticeId === notice.id,
+            }"
+            role="button"
+            tabindex="0"
+            :aria-label="`阅读通知：${notice.title}`"
+            @click="selectNotice(notice.id)"
+            @keydown.enter.prevent="selectNotice(notice.id)"
+            @keydown.space.prevent="selectNotice(notice.id)"
           >
             <div class="notice-main">
-              <div class="notice-meta">
-                <span class="notice-source">
-                  {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal }}
-                </span>
-                <span v-if="notice.is_expired" class="status-tag is-expired">已过期</span>
+              <span class="notice-title">{{ notice.title }}</span>
+              <p class="notice-meta">
+                <span class="notice-source">{{ portalLabel(notice) }}</span>
                 <span class="notice-date">{{ formatDate(notice.publish_date) }}</span>
-              </div>
-
-              <h3>{{ notice.title }}</h3>
-              <p
-                v-if="!isExpanded(notice.id)"
-                :ref="(element) => setPreviewRef(notice.id, element)"
-                class="notice-content"
-              >
-                {{ contentText(notice) }}
+                <span v-if="notice.is_expired" class="status-tag is-expired notice-expired">
+                  已过期
+                </span>
               </p>
-              <ClauseContent
-                v-else
-                class="notice-content-rich"
-                :content="notice.content ?? ''"
-              />
+            </div>
+          </article>
+        </div>
 
-              <button
-                v-if="canToggle(notice)"
-                type="button"
-                class="expand-button"
-                :aria-expanded="isExpanded(notice.id)"
-                @click="toggleExpanded(notice.id)"
-              >
-                {{ isExpanded(notice.id) ? '收起' : '展开' }}
-              </button>
+        <PaginationBar
+          :page="result.page"
+          :pages="result.pages"
+          @change="goToPage"
+        />
+      </section>
 
-              <div v-if="safeAttachments(notice).length" class="attachment-list">
+      <section ref="workspaceRef" class="workspace surface">
+        <header class="workspace-head">
+          <span class="workspace-title">通知正文</span>
+          <span v-if="selectedNotice" class="workspace-note">
+            {{ portalLabel(selectedNotice) }}
+          </span>
+        </header>
+
+        <div ref="readerBodyRef" class="workspace-body">
+          <article v-if="selectedNotice" class="reader">
+            <header class="reader-head">
+              <div class="reader-eyebrow">
+                <span class="reader-source">{{ portalLabel(selectedNotice) }}</span>
+                <span class="reader-date">
+                  发布 {{ formatDate(selectedNotice.publish_date) }}
+                </span>
+                <span v-if="selectedNotice.is_expired" class="status-tag is-expired">
+                  已过期
+                </span>
+              </div>
+              <h2>{{ selectedNotice.title }}</h2>
+              <div class="reader-actions">
+                <button
+                  type="button"
+                  class="reader-ask"
+                  @click="askAboutNotice(selectedNotice)"
+                >
+                  针对此通知提问
+                </button>
                 <a
-                  v-for="(link, index) in safeAttachments(notice)"
+                  v-if="selectedSourceUrl"
+                  class="reader-link"
+                  :href="selectedSourceUrl ?? undefined"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>原文</span>
+                  <svg viewBox="0 0 12 12" aria-hidden="true">
+                    <path
+                      d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="1.1"
+                    />
+                  </svg>
+                </a>
+              </div>
+            </header>
+
+            <section class="reader-section">
+              <ClauseContent :content="selectedNotice.content ?? ''" />
+              <p v-if="!(selectedNotice.content ?? '').trim()" class="reader-empty-content">
+                正文暂未采集
+              </p>
+            </section>
+
+            <section v-if="selectedAttachments.length" class="reader-section">
+              <h3>附件</h3>
+              <div class="attachment-list">
+                <a
+                  v-for="link in selectedAttachments"
                   :key="link.url"
                   class="attachment-chip"
                   :href="link.url"
-                  :title="attachmentName(link, index)"
-                  :aria-label="`附件：${attachmentName(link, index)}`"
+                  :title="link.name"
+                  :aria-label="`附件：${link.name}`"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -669,55 +768,35 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                       stroke-width="1.2"
                     />
                   </svg>
-                  <span class="attachment-name">{{ attachmentName(link, index) }}</span>
+                  <span class="attachment-name">{{ link.name }}</span>
                 </a>
               </div>
-            </div>
-
-            <div class="notice-actions">
-              <button type="button" class="notice-ask" @click="askAboutNotice(notice)">
-                针对此通知提问
-              </button>
-              <a
-                v-if="safeExternalUrl(notice.source_url)"
-                class="notice-link"
-                :href="safeExternalUrl(notice.source_url) ?? undefined"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span>原文</span>
-                <svg viewBox="0 0 12 12" aria-hidden="true">
-                  <path
-                    d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="1.1"
-                  />
-                </svg>
-              </a>
-            </div>
+            </section>
           </article>
-        </div>
 
-        <PaginationBar
-          :page="result.page"
-          :pages="result.pages"
-          @change="goToPage"
-        />
-    </section>
+          <div v-else-if="loading" class="workspace-empty">正在加载通知…</div>
+          <div v-else-if="loadError" class="workspace-empty">通知加载失败</div>
+          <div v-else class="workspace-empty">
+            {{ result.items.length ? '选择左侧通知查看正文' : '当前筛选条件下暂无通知' }}
+          </div>
+        </div>
+      </section>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .notice-page {
-  max-width: 1040px;
-  padding-top: 18px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--nav-height));
+  height: calc(100dvh - var(--nav-height));
+  padding: 14px clamp(16px, 2.6vw, 34px) 22px;
 }
 
 .filter-bar {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
@@ -814,12 +893,24 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   font-variant-numeric: tabular-nums;
 }
 
+.notice-layout {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(300px, 0.8fr) minmax(0, 1.2fr);
+  gap: 14px;
+  min-height: 0;
+}
+
 .notice-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   overflow: hidden;
 }
 
-.list-head {
+.panel-head {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   padding: 13px 18px;
@@ -829,7 +920,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   font-size: 12px;
 }
 
-.list-head span:first-child {
+.panel-head span:first-child {
   color: var(--ink-soft);
   font-family: var(--font-serif);
   font-size: 13px;
@@ -837,7 +928,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   letter-spacing: 0.05em;
 }
 
-.list-head span:last-child {
+.panel-head span:last-child {
   color: var(--ink-muted);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -847,147 +938,284 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 .list-loading {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
+  gap: 16px;
+  padding: 22px 18px;
 }
 
-.loading-card {
+.loading-row {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 14px;
-  background: #fbfaf6;
-  border: 1px solid rgba(16, 24, 40, 0.04);
-  border-radius: 12px;
+  gap: 8px;
 }
 
-.loading-card .short {
-  width: 22%;
+.loading-row .short {
+  width: 40%;
 }
 
-.loading-card .medium {
-  width: 68%;
-}
-
-.list-error {
-  padding: 24px 18px;
-  margin: 0;
-  color: var(--cinnabar);
-  font-size: 13px;
+.list-error-banner {
+  margin: 18px;
 }
 
 .notice-list {
+  flex: 1;
+  min-height: 0;
+  padding: 6px;
+  overflow-y: auto;
+}
+
+.notice-row {
   display: flex;
-  flex-direction: column;
   gap: 10px;
-  padding: 12px;
-}
-
-.notice-item {
-  display: flex;
-  gap: 14px;
-  justify-content: space-between;
-  padding: 16px;
-  overflow: hidden;
-  background: linear-gradient(180deg, #fff, #fdfcf9);
-  border: 1px solid rgba(16, 24, 40, 0.07);
+  align-items: flex-start;
+  padding: 13px 14px;
   border-radius: 14px;
-  box-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.03),
-    0 8px 22px -22px rgba(30, 58, 95, 0.35);
+  cursor: pointer;
   transition:
-    border-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease),
-    transform var(--dur) var(--ease);
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
-.notice-item:hover {
-  border-color: rgba(30, 58, 95, 0.13);
-  box-shadow: var(--shadow-card);
-  transform: translateY(-1px);
+.notice-row:hover,
+.notice-row:focus-visible {
+  background: #fbfaf6;
+  box-shadow:
+    inset 0 0 0 1px rgba(16, 24, 40, 0.04),
+    0 6px 16px -16px rgba(30, 58, 95, 0.3);
 }
 
-.notice-item.is-expired {
-  background: #fcfbf8;
+.notice-row:focus-visible {
+  outline: 2px solid rgba(30, 58, 95, 0.32);
+  outline-offset: -2px;
+}
+
+.notice-row.is-selected {
+  background: var(--indigo-faint);
+  box-shadow:
+    inset 0 0 0 1px rgba(30, 58, 95, 0.2),
+    0 5px 14px -12px rgba(30, 58, 95, 0.35);
 }
 
 .notice-main {
-  flex: 1;
   min-width: 0;
+}
+
+.notice-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.notice-row:hover .notice-title {
+  color: var(--indigo);
 }
 
 .notice-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 3px 0;
   align-items: center;
-}
-
-.notice-meta .status-tag {
-  font-size: 12px;
-}
-
-.notice-source {
-  color: var(--ink-faint);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.notice-date {
-  margin-left: auto;
+  margin: 5px 0 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
-.notice-item h3 {
-  margin: 9px 0 0;
+.notice-meta .notice-date::before {
+  margin: 0 7px;
+  content: '·';
+}
+
+.notice-expired {
+  padding: 1px 6px;
+  margin-left: 8px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 18px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
+  border-bottom: 1px solid var(--line);
+}
+
+.workspace-title {
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.workspace-note {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.workspace-empty {
+  display: grid;
+  min-height: 320px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  text-align: center;
+  place-items: center;
+}
+
+.reader {
+  max-width: 860px;
+  padding: 30px 34px 42px;
+  margin: 0 auto;
+}
+
+.reader-head {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.reader-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 9px;
+}
+
+.reader-source,
+.reader-date {
+  padding: 2px 7px;
+  color: var(--ink-faint);
+  background: #f7f5f0;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-head h2 {
+  margin: 0;
   color: var(--ink);
   font-family: var(--font-serif);
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.5;
   letter-spacing: 0.005em;
 }
 
-.notice-content {
-  display: -webkit-box;
-  margin: 10px 0 0;
-  overflow: hidden;
-  color: var(--ink-soft);
-  font-size: 15px;
-  line-height: 1.8;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
+.reader-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
 }
 
-.notice-content-rich {
-  margin-top: 10px;
-}
-
-.expand-button {
-  padding: 2px 0;
-  margin-top: 6px;
-  color: var(--indigo);
-  background: transparent;
-  border: 0;
+.reader-ask,
+.reader-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 31px;
+  padding: 0 13px;
+  border-radius: 999px;
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
-  text-underline-offset: 3px;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 
-.expand-button:hover {
-  text-decoration: underline;
+.reader-ask {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.12);
+}
+
+.reader-ask:hover {
+  color: #fff;
+  background: var(--indigo);
+  border-color: var(--indigo);
+}
+
+.reader-link {
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.reader-link svg {
+  width: 9px;
+  height: 9px;
+}
+
+.reader-link:hover {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.16);
+}
+
+.reader-section {
+  margin-top: 26px;
+}
+
+.reader-section h3 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.reader-section h3::after {
+  flex: 1;
+  height: 1px;
+  content: '';
+  background: var(--line);
+}
+
+.reader-empty-content {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 14px;
 }
 
 .attachment-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 10px;
 }
 
 .attachment-chip {
@@ -1028,63 +1256,36 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   border-color: rgba(30, 58, 95, 0.12);
 }
 
-.notice-actions {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  gap: 6px;
-  align-items: flex-end;
+@media (max-width: 960px) {
+  .notice-page {
+    height: auto;
+    min-height: calc(100vh - var(--nav-height));
+    min-height: calc(100dvh - var(--nav-height));
+  }
+
+  .notice-layout {
+    display: block;
+  }
+
+  .notice-panel {
+    max-height: 52vh;
+  }
+
+  .workspace {
+    margin-top: 12px;
+    scroll-margin-top: calc(var(--nav-height) + 12px);
+  }
+
+  .workspace-body {
+    overflow-y: visible;
+  }
 }
 
-.notice-ask {
-  padding: 6px 9px;
-  color: var(--moss);
-  white-space: nowrap;
-  background: var(--success-faint);
-  border: 1px solid rgba(47, 125, 91, 0.1);
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
-}
+@media (max-width: 760px) {
+  .notice-page {
+    padding: 10px 12px 24px;
+  }
 
-.notice-ask:hover {
-  color: #fff;
-  background: var(--moss);
-}
-
-.notice-link {
-  display: inline-flex;
-  flex: 0 0 auto;
-  gap: 4px;
-  align-items: center;
-  align-self: flex-end;
-  padding: 6px 9px;
-  color: var(--indigo);
-  background: var(--indigo-faint);
-  border: 1px solid rgba(30, 58, 95, 0.07);
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  transition:
-    background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
-}
-
-.notice-link svg {
-  width: 9px;
-  height: 9px;
-}
-
-.notice-link:hover {
-  background: var(--indigo-soft);
-  border-color: rgba(30, 58, 95, 0.12);
-}
-
-@media (max-width: 700px) {
   .filter-bar {
     gap: 6px;
   }
@@ -1093,29 +1294,16 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
     display: none;
   }
 
-  .notice-list {
-    gap: 8px;
-    padding: 8px;
+  .workspace-head {
+    padding: 12px 16px;
   }
 
-  .notice-item {
-    flex-direction: column;
-    gap: 8px;
-    padding: 14px 13px 13px 16px;
+  .reader {
+    padding: 20px 16px 28px;
   }
 
-  .notice-date {
-    margin-left: 0;
-  }
-
-  .notice-actions {
-    align-items: flex-start;
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-
-  .notice-link {
-    align-self: flex-start;
+  .reader-head h2 {
+    font-size: 18px;
   }
 }
 </style>

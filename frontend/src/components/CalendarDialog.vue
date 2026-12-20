@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ElImageViewer } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { listNotices } from '@/api/notices'
@@ -37,6 +38,12 @@ interface ResolvedAttachment {
   url: string
 }
 
+interface SingleImageSize {
+  url: string
+  width: number
+  height: number
+}
+
 const DYNAMIC_ATTACHMENT_RE = /download\.jsp|downloadattachurl|wbfileid/i
 const IMAGE_EXTENSION_RE = /\.(?:jpe?g|png|gif|webp|bmp)$/i
 
@@ -48,6 +55,11 @@ const loadError = ref('')
 const loadedVersion = ref<number | null>(null)
 const activeNoticeId = ref<number | null>(null)
 const activeSemesterKey = ref('0')
+const singleImageRef = ref<HTMLImageElement | null>(null)
+const singleImageSize = ref<SingleImageSize | null>(null)
+const singleImageErrorUrl = ref('')
+const viewerVisible = ref(false)
+const viewerIndex = ref(0)
 let requestSeq = 0
 
 const activeNotice = computed<NoticeListItem | null>(() => {
@@ -78,6 +90,18 @@ const activeSemester = computed<CalendarSemester | null>(() => {
   }
   const index = Number(activeSemesterKey.value)
   return semesters[index] ?? semesters[0] ?? null
+})
+
+const activeSemesterIndex = computed(() => {
+  const total = parsedCalendar.value?.semesters.length ?? 0
+  if (!total) {
+    return 0
+  }
+  const index = Number(activeSemesterKey.value)
+  if (!Number.isInteger(index) || index < 0 || index >= total) {
+    return 0
+  }
+  return index
 })
 
 const portalLabel = computed(() => {
@@ -169,6 +193,72 @@ const fileAttachments = computed(() =>
 
 const imagePreviewUrls = computed(() => imageAttachments.value.map((link) => link.url))
 
+// 单张上下拼接的学年校历：两个学期共用一张竖长图。
+const isCompositeSingle = computed(
+  () =>
+    imageAttachments.value.length === 1 &&
+    (parsedCalendar.value?.semesters.length ?? 0) === 2,
+)
+
+const isMultiSemesterImages = computed(() => {
+  const total = parsedCalendar.value?.semesters.length ?? 0
+  return total > 1 && imageAttachments.value.length >= total
+})
+
+const activeImageIndex = computed(() => {
+  if (!isMultiSemesterImages.value) {
+    return 0
+  }
+  const maxIndex = Math.max(0, imageAttachments.value.length - 1)
+  return Math.min(activeSemesterIndex.value, maxIndex)
+})
+
+const activeImage = computed<ResolvedAttachment | null>(() => {
+  if (!isMultiSemesterImages.value) {
+    return null
+  }
+  return imageAttachments.value[activeImageIndex.value] ?? imageAttachments.value[0] ?? null
+})
+
+const singleImage = computed<ResolvedAttachment | null>(() =>
+  isCompositeSingle.value ? (imageAttachments.value[0] ?? null) : null,
+)
+
+const singleImageUrl = computed(() => singleImage.value?.url ?? '')
+
+const singleImageError = computed(
+  () => Boolean(singleImageUrl.value && singleImageErrorUrl.value === singleImageUrl.value),
+)
+
+const singleImageDimensions = computed(() => {
+  const size = singleImageSize.value
+  if (!size || size.url !== singleImageUrl.value) {
+    return null
+  }
+  return size
+})
+
+const isSingleCropped = computed(() => {
+  if (!isCompositeSingle.value || !singleImageDimensions.value) {
+    return false
+  }
+  const { width, height } = singleImageDimensions.value
+  // 明显竖长才按上下半图裁切，横图或普通比例仍完整展示。
+  return width > 0 && height > width * 1.15
+})
+
+const singleImageFrameStyle = computed(() => {
+  const size = singleImageDimensions.value
+  if (!isSingleCropped.value || !size) {
+    return undefined
+  }
+  return { aspectRatio: `${size.width} / ${size.height / 2}` }
+})
+
+const singleImageIsBottomHalf = computed(
+  () => isSingleCropped.value && activeSemesterIndex.value === 1,
+)
+
 function syncActiveSemester(forceDefault = false): void {
   const parsed = parsedCalendar.value
   if (!parsed || !parsed.semesters.length) {
@@ -240,6 +330,49 @@ function selectSemester(value: string): void {
   activeSemesterKey.value = value
 }
 
+function captureSingleImageSize(element: HTMLImageElement | null = singleImageRef.value): void {
+  const url = singleImageUrl.value
+  if (!element || !url) {
+    return
+  }
+  if (!element.complete || !element.naturalWidth || !element.naturalHeight) {
+    return
+  }
+  // 仅接受当前地址已加载完成的图片，避免切换通知时旧图尺寸串用。
+  if (element.currentSrc && element.currentSrc !== url) {
+    return
+  }
+  singleImageSize.value = {
+    url,
+    width: element.naturalWidth,
+    height: element.naturalHeight,
+  }
+  if (singleImageErrorUrl.value === url) {
+    singleImageErrorUrl.value = ''
+  }
+}
+
+function handleSingleImageLoad(event: Event): void {
+  if (event.target instanceof HTMLImageElement) {
+    captureSingleImageSize(event.target)
+  }
+}
+
+function handleSingleImageError(): void {
+  if (singleImageUrl.value) {
+    singleImageErrorUrl.value = singleImageUrl.value
+  }
+}
+
+function openImageViewer(index = 0): void {
+  if (!imagePreviewUrls.value.length) {
+    return
+  }
+  const maxIndex = imagePreviewUrls.value.length - 1
+  viewerIndex.value = Math.min(Math.max(index, 0), maxIndex)
+  viewerVisible.value = true
+}
+
 function askAboutCalendar(): void {
   const notice = activeNotice.value
   if (!notice) {
@@ -258,8 +391,13 @@ watch(
   () => props.modelValue,
   (visible) => {
     if (!visible) {
+      viewerVisible.value = false
       return
     }
+    if (singleImageErrorUrl.value === singleImageUrl.value && singleImageErrorUrl.value) {
+      singleImageErrorUrl.value = ''
+    }
+    void nextTick(() => captureSingleImageSize())
     if (openFromCache()) {
       return
     }
@@ -276,10 +414,24 @@ watch(
   },
 )
 
+watch(singleImageUrl, (url) => {
+  if (singleImageSize.value && singleImageSize.value.url !== url) {
+    singleImageSize.value = null
+  }
+  if (singleImageErrorUrl.value && singleImageErrorUrl.value !== url) {
+    singleImageErrorUrl.value = ''
+  }
+  void nextTick(() => captureSingleImageSize())
+})
+
 watch(
   () => activeNotice.value?.id,
   () => {
     syncActiveSemester(true)
+    viewerVisible.value = false
+    singleImageSize.value = null
+    singleImageErrorUrl.value = ''
+    void nextTick(() => captureSingleImageSize())
   },
 )
 
@@ -441,28 +593,86 @@ onBeforeUnmount(() => {
           class="calendar-image-section"
         >
           <div class="section-head">
-            <h4>校历原图</h4>
+            <div class="section-title">
+              <h4>校历原图</h4>
+              <button
+                v-if="isCompositeSingle"
+                type="button"
+                class="calendar-full-button"
+                @click="openImageViewer(0)"
+              >
+                查看完整学年原图
+              </button>
+            </div>
             <span v-if="imageAttachments.length">点击图片可放大查看</span>
           </div>
 
           <div v-if="imageAttachments.length" class="calendar-images">
+            <template v-if="isCompositeSingle && singleImage">
+              <div v-if="singleImageError" class="calendar-image-frame is-error">
+                <div class="calendar-image-error">校历原图加载失败</div>
+              </div>
+              <button
+                v-else
+                type="button"
+                class="calendar-image-frame"
+                :class="{ 'is-cropped': isSingleCropped }"
+                :style="singleImageFrameStyle"
+                aria-label="查看完整校历原图"
+                @click="openImageViewer(0)"
+              >
+                <img
+                  ref="singleImageRef"
+                  class="calendar-full-image"
+                  :class="{
+                    'is-half': isSingleCropped,
+                    'is-bottom-half': singleImageIsBottomHalf,
+                  }"
+                  :src="singleImage.url"
+                  :alt="singleImage.name || '校历原图'"
+                  decoding="async"
+                  @load="handleSingleImageLoad"
+                  @error="handleSingleImageError"
+                />
+              </button>
+            </template>
+
             <el-image
-              v-for="(image, index) in imageAttachments"
-              :key="image.url"
+              v-else-if="isMultiSemesterImages && activeImage"
+              :key="activeImage.url"
               class="calendar-image"
-              :src="image.url"
-              :alt="image.name"
+              :src="activeImage.url"
+              :alt="activeImage.name"
               :preview-src-list="imagePreviewUrls"
-              :initial-index="index"
+              :initial-index="activeImageIndex"
               preview-teleported
               hide-on-click-modal
               fit="contain"
-              loading="lazy"
             >
               <template #error>
                 <div class="calendar-image-error">校历原图加载失败</div>
               </template>
             </el-image>
+
+            <template v-else>
+              <el-image
+                v-for="(image, index) in imageAttachments"
+                :key="image.url"
+                class="calendar-image"
+                :src="image.url"
+                :alt="image.name"
+                :preview-src-list="imagePreviewUrls"
+                :initial-index="index"
+                preview-teleported
+                hide-on-click-modal
+                fit="contain"
+                loading="lazy"
+              >
+                <template #error>
+                  <div class="calendar-image-error">校历原图加载失败</div>
+                </template>
+              </el-image>
+            </template>
           </div>
 
           <div v-if="fileAttachments.length" class="calendar-files">
@@ -510,6 +720,16 @@ onBeforeUnmount(() => {
       </div>
     </template>
   </el-dialog>
+
+  <ElImageViewer
+    v-if="viewerVisible"
+    :url-list="imagePreviewUrls"
+    :initial-index="viewerIndex"
+    :z-index="3000"
+    teleported
+    hide-on-click-modal
+    @close="viewerVisible = false"
+  />
 </template>
 
 <style scoped>
@@ -860,10 +1080,81 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.section-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.calendar-full-button {
+  padding: 3px 9px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.1);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.6;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.calendar-full-button:hover {
+  color: #fff;
+  background: var(--indigo);
+  border-color: var(--indigo);
+}
+
 .calendar-images {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.calendar-image-frame {
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  cursor: zoom-in;
+  background: #f4f2ec;
+  border: 0;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: box-shadow var(--dur) var(--ease);
+}
+
+.calendar-image-frame:hover {
+  box-shadow:
+    inset 0 0 0 1px rgba(30, 58, 95, 0.28),
+    0 12px 28px -20px rgba(30, 58, 95, 0.45);
+}
+
+.calendar-image-frame.is-error {
+  cursor: default;
+}
+
+.calendar-full-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  user-select: none;
+  transition: transform var(--dur) var(--ease);
+}
+
+.calendar-full-image.is-half {
+  height: 200%;
+  object-fit: fill;
+}
+
+.calendar-full-image.is-bottom-half {
+  transform: translateY(-50%);
 }
 
 .calendar-image {
