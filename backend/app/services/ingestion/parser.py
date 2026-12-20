@@ -88,8 +88,8 @@ META_CHARSET_RE = re.compile(
 )
 ERROR_TITLE_RE = re.compile(r"(?i)(404|页面不存在|页面未找到|not\s*found|error\s*page|访问出错)")
 NOISE_ATTR_RE = re.compile(
-    r"(^|[-_])(nav|navbar|menu|breadcrumb|footer|copyright|share|sidebar|toolbar|"
-    r"pagination|search|login|banner|recommend|related)([-_]|$)",
+    r"(^|[-_\s])(nav|navbar|menu|breadcrumb|location|footer|copyright|share|sidebar|toolbar|"
+    r"pagination|search|login|banner|recommend|related)([-_\s]|$)",
     re.IGNORECASE,
 )
 JS_SHELL_MARKERS = (
@@ -102,10 +102,20 @@ JS_SHELL_MARKERS = (
 WEB_BOILERPLATE_SCAN_LINES = 40
 BREADCRUMB_START_RE = re.compile(
     r"^\s*(?:您现在的位置|当前位置|您的位置)\s*[：:]"
-    r"|^\s*首页\s*(?:>>|»|>)"
+    r"|^\s*(?:网站)?首页\s*(?:>>|»|>)"
 )
-BREADCRUMB_CONTINUATION_RE = re.compile(r"^\s*(?:>>|»|>)")
+BREADCRUMB_CONTINUATION_RE = re.compile(
+    r"^\s*(?:>>|»|>)"
+    r"|^\s*(?:网站)?首页(?:\s*(?:>>|»|>).*)?$"
+)
+BREADCRUMB_STANDALONE_SEP_RE = re.compile(r"^\s*(?:>>|»|>)\s*$")
+BREADCRUMB_NOT_CRUMB_RE = re.compile(
+    r"浙江财经大学|[【《。！？；]|"
+    r"^\s*第\s*[一二三四五六七八九十百零〇\d]+\s*[章节条]|"
+    r"(?:办法|规定|条例|细则|实施方案|实施意见|通知|公告|章程)\s*$"
+)
 BREADCRUMB_CONTINUATION_MAX_CHARS = 40
+BREADCRUMB_LEAF_MAX_CHARS = 16
 BULLET_MENU_RE = re.compile(r"^\s*[●•]\s*(.*)$")
 BULLET_MENU_MAX_CHARS = 12
 BULLET_MENU_MIN_LINES = 3
@@ -166,6 +176,9 @@ def strip_web_boilerplate(text: str) -> str:
     )
     if breadcrumb_pos is not None:
         last_pos = breadcrumb_pos
+        expect_leaf = bool(
+            BREADCRUMB_STANDALONE_SEP_RE.match(lines[scan[breadcrumb_pos]].strip())
+        )
         for pos in range(breadcrumb_pos + 1, len(scan)):
             candidate = lines[scan[pos]].strip()
             if (
@@ -173,6 +186,15 @@ def strip_web_boilerplate(text: str) -> str:
                 and len(candidate) <= BREADCRUMB_CONTINUATION_MAX_CHARS
             ):
                 last_pos = pos
+                expect_leaf = bool(BREADCRUMB_STANDALONE_SEP_RE.match(candidate))
+                continue
+            if (
+                expect_leaf
+                and len(candidate) <= BREADCRUMB_LEAF_MAX_CHARS
+                and not BREADCRUMB_NOT_CRUMB_RE.search(candidate)
+            ):
+                last_pos = pos
+                expect_leaf = False
                 continue
             break
         cleaned = "\n".join(lines[scan[last_pos] + 1 :]).strip()
@@ -379,6 +401,8 @@ def _select_content_container(soup: BeautifulSoup) -> Tag:
         ".article-content",
         ".news-content",
         ".detail-content",
+        ".content-detail",
+        "#xg-content-box",
         "#content",
     )
     for selector in strong_selectors:

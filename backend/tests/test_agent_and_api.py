@@ -1247,13 +1247,26 @@ async def test_sessions_feedback_policies_notices_and_processes(
         policy_detail = await client.get(f"/api/v1/policies/{ids['old']}")
         assert policy_detail.status_code == 200
         assert policy_detail.json()["chunks"]
-        assert policy_detail.json()["relations"]
+        # ids["new"] 为 pending_review，学生视角下关联关系应被隐藏，对比返回 404。
+        assert policy_detail.json()["relations"] == []
+        hidden_comparison = await client.get(
+            "/api/v1/policies/compare",
+            params={"old_doc_id": ids["old"], "new_doc_id": ids["new"]},
+        )
+        assert hidden_comparison.status_code == 404
+        assert hidden_comparison.json()["code"] == "POLICY_NOT_FOUND"
+
+        state["user"] = _user(1, "admin")
+        admin_detail = await client.get(f"/api/v1/policies/{ids['old']}")
+        assert admin_detail.status_code == 200
+        assert admin_detail.json()["relations"]
         comparison = await client.get(
             "/api/v1/policies/compare",
             params={"old_doc_id": ids["old"], "new_doc_id": ids["new"]},
         )
         assert comparison.status_code == 200
         assert comparison.json()["changed"]
+        state["user"] = _user(1, "student")
 
         notices = await client.get(
             "/api/v1/notices",
@@ -1299,7 +1312,7 @@ async def test_policy_meta_categories_and_compare_pairs(
         )
         await session.commit()
 
-    state = {"user": _user(1)}
+    state = {"user": _user(1, "admin")}
     async with _api_client(api_db, state) as client:
         meta = await client.get("/api/v1/policies/meta")
         assert meta.status_code == 200, meta.text
@@ -1315,6 +1328,14 @@ async def test_policy_meta_categories_and_compare_pairs(
         assert pair["old_doc_id"] == ids["old"]
         assert pair["old_title"] == TITLE
         assert pair["evidence_clause"]
+
+        # 学生态下任一端为 pending_review 的关系对不得出现在 compare_pairs。
+        state["user"] = _user(1, "student")
+        student_meta = await client.get("/api/v1/policies/meta")
+        assert student_meta.status_code == 200, student_meta.text
+        student_body = student_meta.json()
+        assert student_body["categories"] == ["学校规章", "本科生管理类"]
+        assert student_body["compare_pairs"] == []
 
         # /meta 必须注册在 /{doc_id} 之前，否则会被当作 doc_id 解析而返回 422。
         detail = await client.get(f"/api/v1/policies/{ids['old']}")
@@ -1368,9 +1389,10 @@ async def test_list_policies_locate_doc_id(
     filtered_page3_doc_id = created_ids[6][0]
     repealed_doc_id = created_ids[9][0]
 
-    state = {"user": _user(1)}
+    pending_doc_id = created_ids[7][0]
+    state = {"user": _user(1, "admin")}
     async with _api_client(api_db, state) as client:
-        # 1. 传入位于第 3 页文档的 locate_doc_id（即使 page=1），自动定位到第 3 页
+        # 1. 管理员视角：传入位于第 3 页文档的 locate_doc_id（即使 page=1），自动定位到第 3 页
         located = await client.get(
             "/api/v1/policies",
             params={"page": 1, "page_size": 5, "locate_doc_id": page3_doc_id},
@@ -1382,7 +1404,30 @@ async def test_list_policies_locate_doc_id(
         assert located_body["pages"] == 3
         assert page3_doc_id in [item["id"] for item in located_body["items"]]
 
-        # 2. 携带匹配筛选条件 + locate_doc_id 时，返回筛选结果中的正确页码
+        # 2. 学生视角：屏蔽 2 份 pending_review，total=10 / pages=2，page3_doc_id 位于第 2 页
+        state["user"] = _user(1, "student")
+        student_located = await client.get(
+            "/api/v1/policies",
+            params={"page": 1, "page_size": 5, "locate_doc_id": page3_doc_id},
+        )
+        assert student_located.status_code == 200
+        student_located_body = student_located.json()
+        assert student_located_body["page"] == 2
+        assert student_located_body["total"] == 10
+        assert student_located_body["pages"] == 2
+        assert page3_doc_id in [item["id"] for item in student_located_body["items"]]
+
+        student_pending_probe = await client.get(
+            "/api/v1/policies",
+            params={"page": 1, "page_size": 5, "locate_doc_id": pending_doc_id},
+        )
+        assert student_pending_probe.status_code == 200
+        student_probe_body = student_pending_probe.json()
+        assert student_probe_body["page"] == 1
+        assert student_probe_body["total"] == 10
+        assert pending_doc_id not in [item["id"] for item in student_probe_body["items"]]
+
+        # 3. 携带匹配筛选条件 + locate_doc_id 时，返回筛选结果中的正确页码
         filtered_located = await client.get(
             "/api/v1/policies",
             params={
@@ -1399,7 +1444,7 @@ async def test_list_policies_locate_doc_id(
         assert filtered_body["total"] == 5
         assert [item["id"] for item in filtered_body["items"]] == [filtered_page3_doc_id]
 
-        # 3. 筛选条件排除了目标文档时，保持默认 page=1 与正常筛选结果
+        # 4. 筛选条件排除了目标文档时，保持默认 page=1 与正常筛选结果
         excluded = await client.get(
             "/api/v1/policies",
             params={
@@ -1415,7 +1460,7 @@ async def test_list_policies_locate_doc_id(
         assert excluded_body["total"] == 7
         assert repealed_doc_id not in [item["id"] for item in excluded_body["items"]]
 
-        # 4. 不存在的 locate_doc_id 或空结果时保持正常默认行为
+        # 5. 不存在的 locate_doc_id 或空结果时保持正常默认行为
         missing_doc = await client.get(
             "/api/v1/policies",
             params={"page": 1, "page_size": 5, "locate_doc_id": 999999},
@@ -1437,6 +1482,212 @@ async def test_list_policies_locate_doc_id(
         assert empty_filtered.json()["page"] == 1
         assert empty_filtered.json()["total"] == 0
         assert empty_filtered.json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_policy_pending_review_role_isolation(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with api_db() as session:
+        eff_a = PolicyDocument(
+            title="隔离测试现行政策A",
+            source_portal="open",
+            category="通用分类",
+            status="effective",
+            issue_date=date(2026, 5, 1),
+            raw_text="第一条 现行政策A。",
+            content_hash="1" * 64,
+        )
+        rep_a = PolicyDocument(
+            title="隔离测试废止政策A",
+            source_portal="open",
+            category="通用分类",
+            status="repealed",
+            issue_date=date(2024, 5, 1),
+            raw_text="第一条 废止政策A。",
+            content_hash="2" * 64,
+        )
+        rep_bridge = PolicyDocument(
+            title="隔离测试桥接旧版",
+            source_portal="xsgl",
+            category="桥接分类",
+            status="repealed",
+            issue_date=date(2023, 5, 1),
+            raw_text="第一条 桥接旧版。",
+            content_hash="3" * 64,
+        )
+        pending_mid = PolicyDocument(
+            title="隔离测试待核验中版",
+            source_portal="xsgl",
+            category="仅待核验分类",
+            status="pending_review",
+            issue_date=date(2025, 5, 1),
+            raw_text="第一条 待核验中版。",
+            content_hash="4" * 64,
+        )
+        eff_bridge = PolicyDocument(
+            title="隔离测试桥接新版",
+            source_portal="xsgl",
+            category="桥接分类",
+            status="effective",
+            issue_date=date(2026, 6, 1),
+            raw_text="第一条 桥接新版。",
+            content_hash="5" * 64,
+        )
+        session.add_all([eff_a, rep_a, rep_bridge, pending_mid, eff_bridge])
+        await session.flush()
+
+        for doc, body in (
+            (eff_a, "第一条 现行政策A内容。"),
+            (rep_a, "第一条 废止政策A内容。"),
+            (rep_bridge, "第一条 桥接旧版内容。"),
+            (pending_mid, "第一条 待核验中版内容。"),
+            (eff_bridge, "第一条 桥接新版内容。"),
+        ):
+            session.add(
+                PolicyChunk(
+                    document_id=doc.id,
+                    clause_number="第一条",
+                    content=body,
+                    token_count=10,
+                    chunk_index=0,
+                    embedding=None,
+                    metadata_json={"status": doc.status},
+                )
+            )
+
+        rel_visible = PolicyRelation(
+            new_doc_id=eff_a.id,
+            old_doc_id=rep_a.id,
+            relation_type="repeals",
+            evidence_clause="第一条 废止A。",
+        )
+        rel_pending_old = PolicyRelation(
+            new_doc_id=pending_mid.id,
+            old_doc_id=rep_bridge.id,
+            relation_type="repeals",
+            evidence_clause="第一条 待核验废止旧版。",
+        )
+        rel_pending_new = PolicyRelation(
+            new_doc_id=eff_bridge.id,
+            old_doc_id=pending_mid.id,
+            relation_type="amends",
+            evidence_clause="第一条 修订待核验。",
+        )
+        session.add_all([rel_visible, rel_pending_old, rel_pending_new])
+        await session.commit()
+        ids = {
+            "eff_a": eff_a.id,
+            "rep_a": rep_a.id,
+            "rep_bridge": rep_bridge.id,
+            "pending": pending_mid.id,
+            "eff_bridge": eff_bridge.id,
+            "rel_visible": rel_visible.id,
+        }
+
+    # 管理员可见全部文档、分类、关系链与对比。
+    admin_state = {"user": _user(1, "admin")}
+    async with _api_client(api_db, admin_state) as client:
+        all_list = await client.get("/api/v1/policies", params={"page_size": 20})
+        assert all_list.status_code == 200
+        assert all_list.json()["total"] == 5
+
+        pending_only = await client.get(
+            "/api/v1/policies", params={"status": "pending_review"}
+        )
+        assert pending_only.status_code == 200
+        assert [item["id"] for item in pending_only.json()["items"]] == [ids["pending"]]
+
+        meta = await client.get("/api/v1/policies/meta")
+        assert meta.status_code == 200
+        assert "仅待核验分类" in meta.json()["categories"]
+        assert len(meta.json()["compare_pairs"]) == 3
+
+        detail_pending = await client.get(f"/api/v1/policies/{ids['pending']}")
+        assert detail_pending.status_code == 200
+
+        bridge_detail = await client.get(f"/api/v1/policies/{ids['eff_bridge']}")
+        assert bridge_detail.status_code == 200
+        assert {item["id"] for item in bridge_detail.json()["version_chain"]} == {
+            ids["rep_bridge"],
+            ids["pending"],
+            ids["eff_bridge"],
+        }
+
+        cmp_admin = await client.get(
+            "/api/v1/policies/compare",
+            params={"old_doc_id": ids["rep_bridge"], "new_doc_id": ids["pending"]},
+        )
+        assert cmp_admin.status_code == 200
+
+    # 学生与匿名访问视角完全一致：pending_review 彻底不可见。
+    async def assert_non_admin_isolated(client: AsyncClient) -> None:
+        listed = await client.get("/api/v1/policies", params={"page_size": 20})
+        assert listed.status_code == 200
+        listed_body = listed.json()
+        assert listed_body["total"] == 4
+        assert listed_body["pages"] == 1
+        assert ids["pending"] not in [item["id"] for item in listed_body["items"]]
+
+        forced_pending = await client.get(
+            "/api/v1/policies", params={"status": "pending_review"}
+        )
+        assert forced_pending.status_code == 200
+        assert forced_pending.json()["items"] == []
+        assert forced_pending.json()["total"] == 0
+        assert forced_pending.json()["pages"] == 0
+
+        meta = await client.get("/api/v1/policies/meta")
+        assert meta.status_code == 200
+        assert "仅待核验分类" not in meta.json()["categories"]
+        assert [pair["id"] for pair in meta.json()["compare_pairs"]] == [
+            ids["rel_visible"]
+        ]
+
+        hidden_detail = await client.get(f"/api/v1/policies/{ids['pending']}")
+        assert hidden_detail.status_code == 404
+        assert hidden_detail.json()["code"] == "POLICY_NOT_FOUND"
+
+        # 经由 pending_review 桥接的文档不得保留关系或悬空出现在 version_chain 中。
+        bridge_detail = await client.get(f"/api/v1/policies/{ids['eff_bridge']}")
+        assert bridge_detail.status_code == 200
+        assert bridge_detail.json()["relations"] == []
+        assert [item["id"] for item in bridge_detail.json()["version_chain"]] == [
+            ids["eff_bridge"]
+        ]
+
+        visible_detail = await client.get(f"/api/v1/policies/{ids['eff_a']}")
+        assert visible_detail.status_code == 200
+        assert [rel["id"] for rel in visible_detail.json()["relations"]] == [
+            ids["rel_visible"]
+        ]
+        assert {item["id"] for item in visible_detail.json()["version_chain"]} == {
+            ids["eff_a"],
+            ids["rep_a"],
+        }
+
+        for old_id, new_id in (
+            (ids["rep_bridge"], ids["pending"]),
+            (ids["pending"], ids["eff_bridge"]),
+        ):
+            blocked = await client.get(
+                "/api/v1/policies/compare",
+                params={"old_doc_id": old_id, "new_doc_id": new_id},
+            )
+            assert blocked.status_code == 404
+            assert blocked.json()["code"] == "POLICY_NOT_FOUND"
+
+        allowed_cmp = await client.get(
+            "/api/v1/policies/compare",
+            params={"old_doc_id": ids["rep_a"], "new_doc_id": ids["eff_a"]},
+        )
+        assert allowed_cmp.status_code == 200
+
+    async with _api_client(api_db, {"user": _user(2, "student")}) as student_client:
+        await assert_non_admin_isolated(student_client)
+
+    async with _api_client(api_db, {}, authenticate=False) as anon_client:
+        await assert_non_admin_isolated(anon_client)
 
 
 def _parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
@@ -1695,9 +1946,16 @@ async def test_public_readonly_endpoints_and_invalid_token(
         assert policies.json()["total"] >= 1
         detail = await client.get(f"/api/v1/policies/{ids['old']}")
         assert detail.status_code == 200
-        comparison = await client.get(
+        assert detail.json()["relations"] == []
+        blocked_comparison = await client.get(
             "/api/v1/policies/compare",
             params={"old_doc_id": ids["old"], "new_doc_id": ids["new"]},
+        )
+        assert blocked_comparison.status_code == 404
+        assert blocked_comparison.json()["code"] == "POLICY_NOT_FOUND"
+        comparison = await client.get(
+            "/api/v1/policies/compare",
+            params={"old_doc_id": ids["old"], "new_doc_id": ids["active"]},
         )
         assert comparison.status_code == 200
         notices = await client.get("/api/v1/notices")

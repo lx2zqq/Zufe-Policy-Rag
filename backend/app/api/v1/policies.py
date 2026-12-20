@@ -50,6 +50,10 @@ _POLICY_LIST_ORDER = (
 )
 
 
+def _is_admin(current_user: User | None) -> bool:
+    return current_user is not None and current_user.role == "admin"
+
+
 def _policy_item(document: PolicyDocument) -> PolicyListItem:
     return PolicyListItem(
         id=document.id,
@@ -79,9 +83,11 @@ async def list_policies(
     keyword: str | None = Query(default=None, max_length=200),
     locate_doc_id: int | None = Query(default=None, gt=0),
     db: AsyncSession = Depends(get_db),
-    _current_user: User | None = Depends(get_optional_current_user),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyListResponse:
     conditions = []
+    if not _is_admin(current_user):
+        conditions.append(PolicyDocument.status != "pending_review")
     if uncategorized:
         # 未分类筛选优先于 category，便于管理端集中清理缺失分类的文档。
         conditions.append(
@@ -147,10 +153,11 @@ async def list_policies(
 )
 async def get_policy_meta(
     db: AsyncSession = Depends(get_db),
-    _current_user: User | None = Depends(get_optional_current_user),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyMetaResponse:
+    is_admin = _is_admin(current_user)
     # 分类必须基于全表去重，不能依赖列表接口的分页结果，否则会截断。
-    category_values = await db.scalars(
+    category_stmt = (
         select(PolicyDocument.category)
         .where(
             PolicyDocument.category.is_not(None),
@@ -159,6 +166,9 @@ async def get_policy_meta(
         .distinct()
         .order_by(PolicyDocument.category)
     )
+    if not is_admin:
+        category_stmt = category_stmt.where(PolicyDocument.status != "pending_review")
+    category_values = await db.scalars(category_stmt)
     categories = [category for category in category_values if category]
 
     relations = list(
@@ -177,18 +187,19 @@ async def get_policy_meta(
     # 只取元数据字段，避免把整表 raw_text 拉进内存；无关系时跳过查询。
     document_map: dict[int, PolicyDocument] = {}
     if document_ids:
-        documents = list(
-            await db.scalars(
-                select(PolicyDocument)
-                .options(defer(PolicyDocument.raw_text))
-                .where(PolicyDocument.id.in_(document_ids))
-            )
+        documents_stmt = (
+            select(PolicyDocument)
+            .options(defer(PolicyDocument.raw_text))
+            .where(PolicyDocument.id.in_(document_ids))
         )
+        if not is_admin:
+            documents_stmt = documents_stmt.where(PolicyDocument.status != "pending_review")
+        documents = list(await db.scalars(documents_stmt))
         document_map = {document.id: document for document in documents}
 
     return PolicyMetaResponse(
         categories=categories,
-        # _relation_links 会自动跳过任一端文档已不存在的失效关系。
+        # _relation_links 会自动跳过任一端文档不可见或已不存在的失效关系。
         compare_pairs=_relation_links(relations, document_map),
     )
 
@@ -202,13 +213,14 @@ async def compare_policies(
     old_doc_id: int = Query(gt=0),
     new_doc_id: int = Query(gt=0),
     db: AsyncSession = Depends(get_db),
-    _current_user: User | None = Depends(get_optional_current_user),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyCompareResponse:
     try:
         old_document, new_document, relations, diff = await compare_policy_ids(
             db,
             old_doc_id=old_doc_id,
             new_doc_id=new_doc_id,
+            include_pending=_is_admin(current_user),
         )
     except PolicyDiffArgumentError as exc:
         # 参数错误不应伪装成 404，便于前端区分“传参错误”和“文档不存在”。
@@ -238,14 +250,15 @@ async def compare_policies(
 async def get_policy(
     doc_id: int,
     db: AsyncSession = Depends(get_db),
-    _current_user: User | None = Depends(get_optional_current_user),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> PolicyDetailResponse:
+    is_admin = _is_admin(current_user)
     document = await db.get(
         PolicyDocument,
         doc_id,
         options=[defer(PolicyDocument.raw_text)],
     )
-    if document is None:
+    if document is None or (not is_admin and document.status == "pending_review"):
         raise AppError(404, "POLICY_NOT_FOUND", "政策文档不存在")
 
     chunks = list(
@@ -258,20 +271,31 @@ async def get_policy(
     all_relations = list(await db.scalars(select(PolicyRelation).order_by(PolicyRelation.id)))
     connected_ids = _connected_document_ids(document.id, all_relations)
     # 只按关系链中的 ID 查询文档，避免把整表 raw_text 拉进内存。
-    connected_documents = list(
-        await db.scalars(
-            select(PolicyDocument)
-            .options(defer(PolicyDocument.raw_text))
-            .where(PolicyDocument.id.in_(connected_ids))
-            .order_by(PolicyDocument.id)
-        )
+    connected_stmt = (
+        select(PolicyDocument)
+        .options(defer(PolicyDocument.raw_text))
+        .where(PolicyDocument.id.in_(connected_ids))
+        .order_by(PolicyDocument.id)
     )
+    if not is_admin:
+        connected_stmt = connected_stmt.where(PolicyDocument.status != "pending_review")
+    connected_documents = list(await db.scalars(connected_stmt))
     document_map = {item.id: item for item in connected_documents}
     document_map.setdefault(document.id, document)
-    related_relations = [
+    visible_relations = [
         relation
         for relation in all_relations
-        if relation.new_doc_id in connected_ids or relation.old_doc_id in connected_ids
+        if relation.new_doc_id in document_map and relation.old_doc_id in document_map
+    ]
+    visible_connected_ids = set(_connected_document_ids(document.id, visible_relations))
+    visible_documents = [
+        item for item in connected_documents if item.id in visible_connected_ids
+    ]
+    related_relations = [
+        relation
+        for relation in visible_relations
+        if relation.new_doc_id in visible_connected_ids
+        and relation.old_doc_id in visible_connected_ids
     ]
     return PolicyDetailResponse(
         document=_policy_item(document),
@@ -288,7 +312,7 @@ async def get_policy(
             for chunk in chunks
         ],
         relations=_relation_links(related_relations, document_map),
-        version_chain=[_policy_item(item) for item in connected_documents],
+        version_chain=[_policy_item(item) for item in visible_documents],
     )
 
 

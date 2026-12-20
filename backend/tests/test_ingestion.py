@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -215,6 +216,203 @@ def test_html_parse_strips_breadcrumb_and_top_navigation() -> None:
     assert "【园区管理】浙江财经大学“特色寝室”评选条例" in parsed.text
     assert "一、基本条件" in parsed.text
     assert "寝室成员遵守校纪校规" in parsed.text
+
+
+def test_xsgl_html_container_and_multiline_breadcrumb_stripping() -> None:
+    html = """
+    <html><head><title>浙江财经大学学生工作部（处）</title></head>
+    <body>
+      <div class="xg_main">
+        <div class="left-content">
+          <div class="content-top">学生工作部</div>
+          <div class="content-btm"><span>●</span><a>新闻速推</a><span>●</span><a>通知公告</a></div>
+        </div>
+        <div class="right-content">
+          <div class="location">
+            <span>您现在的位置：</span>
+            <a href="/Website/">首页</a>
+            &gt;&gt;
+            <a href="javascript:void(0)"></a>
+            &gt;&gt;
+            <span>学校规章详细</span>
+          </div>
+          <div id="xg-content-box">
+            <div class="content-head">
+              <h1>浙江财经大学学生资助管理办法</h1>
+              <span>来源/作者：  浏览次数：(8786)  发布时间：2021/10/21</span>
+            </div>
+            <div class="content-detail">
+              <p>为了更好地帮扶学校资助对象顺利完成学业，特制定本办法。</p>
+              <p>第一章 总则</p>
+              <p>第一条 学校的各项资助政策适用于全日制在校本科学生。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+
+    parsed = parse_document(html.encode("utf-8"), filename="xsgl_detail.html")
+
+    assert parsed.ok
+    assert parsed.title == "浙江财经大学学生资助管理办法"
+    for noise in ("您现在的位置", "首页", ">>", "学校规章详细", "●新闻速推", "来源/作者"):
+        assert noise not in parsed.text
+    assert "为了更好地帮扶学校资助对象顺利完成学业" in parsed.text
+    assert "第一条 学校的各项资助政策适用于全日制在校本科学生。" in parsed.text
+
+    multiline_variants = [
+        "您现在的位置：\n首页>>\n>>学校规章详细\n浙江财经大学本科学生勤工助学管理办法\n第一条 内容",
+        "您现在的位置：\n首页\n>>\n>>\n学校规章详细\n浙江财经大学本科学生勤工助学管理办法\n第一条 内容",
+        "首页>>\n\n>>学校规章详细\n\n浙江财经大学本科学生勤工助学管理办法\n第一条 内容",
+        "您现在的位置：首页>>\n浙江财经大学本科学生勤工助学管理办法\n第一条 内容",
+    ]
+    for sample in multiline_variants:
+        cleaned = strip_web_boilerplate(sample)
+        for noise in ("您现在的位置", "首页>>", "学校规章详细", ">>"):
+            assert noise not in cleaned
+        assert cleaned.startswith("浙江财经大学本科学生勤工助学管理办法")
+
+
+@pytest.mark.asyncio
+async def test_clean_xsgl_breadcrumbs_helpers_and_apply(
+    ingestion_db: async_sessionmaker[AsyncSession],
+) -> None:
+    import sys
+
+    scripts_dir = str(Path(__file__).resolve().parents[2] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import clean_xsgl_breadcrumbs as cleaner
+
+    assert cleaner.clean_chunk_content(
+        "第一条 首页>>\n\n>>学校规章详细\n\n浙江财经大学勤工助学管理办法\n\n本办法适用本科生。",
+        "第一条",
+    ) == "第一条 浙江财经大学勤工助学管理办法\n\n本办法适用本科生。"
+    assert cleaner.clean_chunk_content(
+        "首页>>\n\n>>学校规章详细\n\n前言正文内容。",
+        "前言",
+    ) == "前言正文内容。"
+    assert cleaner.clean_chunk_content(
+        "首页>>\n\n>>学校规章详细",
+        "前言",
+    ) == ""
+    assert cleaner.clean_chunk_content(
+        "第一条 首页>>\n\n>>学校规章详细",
+        "第一条",
+    ) == ""
+
+    async with ingestion_db() as session:
+        doc_update = PolicyDocument(
+            title="勤工助学测试",
+            source_portal="xsgl",
+            status="effective",
+            raw_text="首页>>\n\n>>学校规章详细\n\n浙江财经大学勤工助学测试\n\n第一条 正文。",
+            content_hash="1" * 64,
+        )
+        doc_delete = PolicyDocument(
+            title="空切片删除测试",
+            source_portal="xsgl",
+            status="effective",
+            raw_text="首页>>\n\n>>学校规章详细\n\n第一条 有效正文。",
+            content_hash="2" * 64,
+        )
+        doc_other = PolicyDocument(
+            title="非学生处忽略",
+            source_portal="open",
+            status="effective",
+            raw_text="首页>>\n\n>>学校规章详细\n\n正文。",
+            content_hash="3" * 64,
+        )
+        session.add_all([doc_update, doc_delete, doc_other])
+        await session.flush()
+
+        c_update = PolicyChunk(
+            document_id=doc_update.id,
+            clause_number="第一条",
+            content="第一条 首页>>\n\n>>学校规章详细\n\n浙江财经大学勤工助学测试\n正文。",
+            token_count=20,
+            chunk_index=0,
+            metadata_json={},
+        )
+        c_dirty_only = PolicyChunk(
+            document_id=doc_delete.id,
+            clause_number="前言",
+            content="首页>>\n\n>>学校规章详细",
+            token_count=5,
+            chunk_index=0,
+            metadata_json={},
+        )
+        c_keep = PolicyChunk(
+            document_id=doc_delete.id,
+            clause_number="第一条",
+            content="第一条 有效正文。",
+            token_count=6,
+            chunk_index=1,
+            metadata_json={},
+        )
+        c_other = PolicyChunk(
+            document_id=doc_other.id,
+            clause_number="第一条",
+            content="第一条 首页>>\n\n>>学校规章详细\n\n正文。",
+            token_count=10,
+            chunk_index=0,
+            metadata_json={},
+        )
+        session.add_all([c_update, c_dirty_only, c_keep, c_other])
+        await session.commit()
+
+        class FakeEmbedOutcome:
+            def __init__(self, count: int) -> None:
+                self.vectors = [[0.1, 0.2] for _ in range(count)]
+                self.request_count = 1
+                self.metadata = type("Meta", (), {"prompt_tokens": 12})()
+
+        class FakeEmbedClient:
+            is_configured = True
+
+            def __init__(self) -> None:
+                self.seen_texts: list[str] = []
+
+            async def embed_texts(self, texts: list[str], *, batch_size: int = 16):
+                self.seen_texts.extend(texts)
+                return FakeEmbedOutcome(len(texts))
+
+        fake_client = FakeEmbedClient()
+        plans = await cleaner.collect_plans(session)
+        assert [plan.doc_id for plan in plans] == [doc_update.id, doc_delete.id]
+
+        reembedded = await cleaner.apply_plans(
+            session, plans, embedding_client=fake_client
+        )
+        await session.commit()
+
+        assert reembedded == 1
+        assert len(fake_client.seen_texts) == 1
+        assert "首页>>" not in fake_client.seen_texts[0]
+
+        await session.refresh(doc_update)
+        assert doc_update.raw_text.startswith("浙江财经大学勤工助学测试")
+        updated_chunk = await session.get(PolicyChunk, c_update.id)
+        assert updated_chunk is not None
+        assert updated_chunk.content == "第一条 浙江财经大学勤工助学测试\n正文。"
+        assert updated_chunk.embedding is not None
+
+        remaining_delete_chunks = list(
+            await session.scalars(
+                select(PolicyChunk)
+                .where(PolicyChunk.document_id == doc_delete.id)
+                .order_by(PolicyChunk.chunk_index)
+            )
+        )
+        assert len(remaining_delete_chunks) == 1
+        assert remaining_delete_chunks[0].id == c_keep.id
+        assert remaining_delete_chunks[0].chunk_index == 0
+
+        # 非 xsgl 文档不得被定向脚本改动。
+        other_chunk = await session.get(PolicyChunk, c_other.id)
+        assert other_chunk is not None
+        assert "首页>>" in other_chunk.content
 
 
 def test_metadata_extraction_uses_body_not_webpage_date() -> None:

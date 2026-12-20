@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import { stripLeadingClausePrefix } from '@/utils/clause'
+
 type TextAlign = 'left' | 'center' | 'right'
 
 type ParagraphLevel = 'normal' | 'clause' | 'sub-item' | 'numbered-item'
@@ -26,9 +28,11 @@ const props = withDefaults(
   defineProps<{
     content: string
     compact?: boolean
+    stripLeadingClause?: string | null
   }>(),
   {
     compact: false,
+    stripLeadingClause: null,
   },
 )
 
@@ -50,9 +54,14 @@ function detectParagraphLevel(text: string): ParagraphLevel {
 const BLOCK_START_RE =
   /^\s*(?:第\s*[一二三四五六七八九十百零〇\d]+\s*[章节条]|[一二三四五六七八九十]+[、.．]|[（(][一二三四五六七八九十\d]+[）)]|\d{1,3}[、.．)）]|附件\s*\d*|(?:注|备注)\s*[：:])/
 
-const blocks = computed<ContentBlock[]>(() => parseContent(props.content))
+const blocks = computed<ContentBlock[]>(() =>
+  parseContent(props.content, props.stripLeadingClause),
+)
 
-function parseContent(content: string): ContentBlock[] {
+function parseContent(
+  content: string,
+  stripLeadingClause?: string | null,
+): ContentBlock[] {
   const normalized = content
     .replace(/\r\n?/g, '\n')
     .replace(/[​-‍﻿]/g, '')
@@ -62,8 +71,26 @@ function parseContent(content: string): ContentBlock[] {
   let key = 0
 
   function flushParagraph(): void {
-    const text = joinParagraphLines(paragraph)
+    const rawLines = paragraph
     paragraph = []
+    if (!rawLines.length) {
+      return
+    }
+    let text = joinParagraphLines(rawLines)
+    if (result.length === 0 && stripLeadingClause) {
+      const compactClause = stripLeadingClause.replace(/\s+/g, '')
+      const firstLine = (rawLines[0] ?? '').replace(/\s+/g, '')
+      if (compactClause && rawLines.length >= 2 && firstLine === compactClause) {
+        const tail = joinParagraphLines(rawLines.slice(1))
+        if (tail) {
+          text = tail
+        } else {
+          text = stripLeadingClausePrefix(text, stripLeadingClause)
+        }
+      } else {
+        text = stripLeadingClausePrefix(text, stripLeadingClause)
+      }
+    }
     if (text) {
       result.push({
         type: 'paragraph',

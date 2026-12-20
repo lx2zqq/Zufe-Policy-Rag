@@ -50,6 +50,14 @@ watch(
 function changePage(page: number): void {
   emit('page-change', page)
 }
+
+function scrollToTop(): void {
+  if (listRef.value) {
+    listRef.value.scrollTop = 0
+  }
+}
+
+defineExpose({ scrollToTop })
 </script>
 
 <template>

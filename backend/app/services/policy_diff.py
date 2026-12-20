@@ -103,9 +103,14 @@ class PolicyDiffArgumentError(PolicyDiffError):
     """版本对比参数非法（如新旧文档相同）。"""
 
 
-async def load_document(session: AsyncSession, doc_id: int) -> PolicyDocument:
+async def load_document(
+    session: AsyncSession,
+    doc_id: int,
+    *,
+    include_pending: bool = True,
+) -> PolicyDocument:
     document = await session.get(PolicyDocument, doc_id)
-    if document is None:
+    if document is None or (not include_pending and document.status == "pending_review"):
         raise PolicyDiffError(f"政策文档 {doc_id} 不存在")
     return document
 
@@ -115,13 +120,22 @@ async def _load_pair(
     *,
     old_doc_id: int,
     new_doc_id: int,
+    include_pending: bool = True,
 ) -> tuple[PolicyDocument, PolicyDocument, list[PolicyRelation]]:
     """加载新旧文档及关系；不计算 Diff，供显式双 ID 场景复用。"""
 
     if old_doc_id == new_doc_id:
         raise PolicyDiffArgumentError("新旧文档不能相同")
-    old_document = await load_document(session, old_doc_id)
-    new_document = await load_document(session, new_doc_id)
+    old_document = await load_document(
+        session,
+        old_doc_id,
+        include_pending=include_pending,
+    )
+    new_document = await load_document(
+        session,
+        new_doc_id,
+        include_pending=include_pending,
+    )
     relations = list(
         await session.scalars(
             select(PolicyRelation).where(
@@ -142,11 +156,13 @@ async def compare_policy_ids(
     *,
     old_doc_id: int,
     new_doc_id: int,
+    include_pending: bool = True,
 ) -> tuple[PolicyDocument, PolicyDocument, list[PolicyRelation], dict[str, Any]]:
     old_document, new_document, relations = await _load_pair(
         session,
         old_doc_id=old_doc_id,
         new_doc_id=new_doc_id,
+        include_pending=include_pending,
     )
     old_chunks = list(
         await session.scalars(

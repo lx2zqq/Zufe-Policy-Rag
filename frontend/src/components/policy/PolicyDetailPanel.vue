@@ -255,7 +255,10 @@ watch(
             <span :title="chunk.clause_number ?? undefined">
               {{ clauseLabel(chunk.clause_number) }}
             </span>
-            <ClauseContent :content="chunk.content" />
+            <ClauseContent
+              :content="chunk.content"
+              :strip-leading-clause="chunk.clause_number"
+            />
           </article>
         </div>
       </section>

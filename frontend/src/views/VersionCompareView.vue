@@ -27,7 +27,6 @@ import type {
   PolicySourcePortal,
   PolicyStatus,
 } from '@/api/policies'
-import PillTabs from '@/components/common/PillTabs.vue'
 import PolicyCatalogPanel from '@/components/policy/PolicyCatalogPanel.vue'
 import PolicyDetailPanel from '@/components/policy/PolicyDetailPanel.vue'
 import PolicyDiffPanel from '@/components/policy/PolicyDiffPanel.vue'
@@ -93,6 +92,9 @@ const comparison = ref<PolicyCompareResponse | null>(null)
 const compareLoading = ref(false)
 const compareError = ref('')
 const workspaceRef = ref<HTMLElement | null>(null)
+const catalogPanelRef = ref<InstanceType<typeof PolicyCatalogPanel> | null>(null)
+const readerBodyRef = ref<HTMLElement | null>(null)
+const compareBodyRef = ref<HTMLElement | null>(null)
 const loadingDocId = ref<number | null>(null)
 let searchTimer: number | undefined
 let locatingDocId: number | null = null
@@ -111,12 +113,20 @@ const selectedDocId = computed(
   () => detail.value?.document.id ?? loadingDocId.value,
 )
 
-const statusOptions: Array<{ value: PolicyStatus | ''; label: string }> = [
-  { value: '', label: '全部' },
-  { value: 'effective', label: POLICY_STATUS_LABELS.effective },
-  { value: 'repealed', label: POLICY_STATUS_LABELS.repealed },
-  { value: 'pending_review', label: POLICY_STATUS_LABELS.pending_review },
-]
+const statusOptions = computed<Array<{ value: PolicyStatus | ''; label: string }>>(() => {
+  const options: Array<{ value: PolicyStatus | ''; label: string }> = [
+    { value: '', label: '全部' },
+    { value: 'effective', label: POLICY_STATUS_LABELS.effective },
+    { value: 'repealed', label: POLICY_STATUS_LABELS.repealed },
+  ]
+  if (auth.isAdmin) {
+    options.push({
+      value: 'pending_review',
+      label: POLICY_STATUS_LABELS.pending_review,
+    })
+  }
+  return options
+})
 
 const sourceOptions: Array<{ value: PolicySourcePortal | ''; label: string }> = [
   { value: '', label: '全部来源' },
@@ -126,15 +136,13 @@ const sourceOptions: Array<{ value: PolicySourcePortal | ''; label: string }> = 
   { value: 'jwc', label: SOURCE_PORTAL_LABELS.jwc },
 ]
 
-const viewModeOptions = [
-  { value: 'reader', label: '条款' },
-  { value: 'compare', label: '对比' },
-]
-
 const categoryOptions = computed(() =>
   auth.isAdmin
     ? policyCategories.value
     : policyCategories.value.filter((category) => !INTERNAL_POLICY_CATEGORIES.has(category)),
+)
+const canResetFilters = computed(
+  () => hasActiveFilters() || result.value.page > 1,
 )
 const highlightClause = computed(() => {
   const raw = route.query.clause
@@ -180,24 +188,42 @@ function readQueryPage(raw: unknown): number {
 }
 
 function hasExplicitFilterQuery(): boolean {
+  const rawStatus = readQueryString(route.query.status)
+  const validStatus =
+    rawStatus && !(rawStatus === 'pending_review' && !auth.isAdmin)
+  const rawCategory = readQueryString(route.query.category)
+  const validCategory =
+    rawCategory && !(!auth.isAdmin && INTERNAL_POLICY_CATEGORIES.has(rawCategory))
   return Boolean(
-    readQueryString(route.query.status) ||
+    validStatus ||
       readQueryString(route.query.source) ||
-      readQueryString(route.query.category) ||
+      validCategory ||
       readQueryString(route.query.keyword) ||
       readQueryString(route.query.page),
   )
 }
 
-function hydrateFiltersFromRoute(): boolean {
-  let changed = false
+function hydrateFiltersFromRoute(): {
+  changed: boolean
+  filterChanged: boolean
+  droppedStatus: boolean
+  droppedCategory: boolean
+} {
+  let filterChanged = false
+  let pageChanged = false
+  let droppedStatus = false
+  let droppedCategory = false
   const rawStatus = readQueryString(route.query.status)
-  const nextStatus: PolicyStatus | '' = VALID_STATUSES.has(rawStatus as PolicyStatus)
+  let nextStatus: PolicyStatus | '' = VALID_STATUSES.has(rawStatus as PolicyStatus)
     ? (rawStatus as PolicyStatus)
     : ''
+  if (nextStatus === 'pending_review' && !auth.isAdmin) {
+    nextStatus = ''
+    droppedStatus = true
+  }
   if (filters.status !== nextStatus) {
     filters.status = nextStatus
-    changed = true
+    filterChanged = true
   }
   const rawSource = readQueryString(route.query.source)
   const nextSource: PolicySourcePortal | '' = VALID_SOURCES.has(rawSource as PolicySourcePortal)
@@ -205,24 +231,34 @@ function hydrateFiltersFromRoute(): boolean {
     : ''
   if (filters.source_portal !== nextSource) {
     filters.source_portal = nextSource
-    changed = true
+    filterChanged = true
   }
-  const nextCategory = readQueryString(route.query.category)
+  const rawCategory = readQueryString(route.query.category)
+  let nextCategory = rawCategory
+  if (nextCategory && !auth.isAdmin && INTERNAL_POLICY_CATEGORIES.has(nextCategory)) {
+    nextCategory = ''
+    droppedCategory = true
+  }
   if (filters.category !== nextCategory) {
     filters.category = nextCategory
-    changed = true
+    filterChanged = true
   }
   const nextKeyword = readQueryString(route.query.keyword)
   if (filters.keyword.trim() !== nextKeyword) {
     filters.keyword = nextKeyword
-    changed = true
+    filterChanged = true
   }
   const nextPage = readQueryPage(route.query.page)
   if (result.value.page !== nextPage) {
     result.value.page = nextPage
-    changed = true
+    pageChanged = true
   }
-  return changed
+  return {
+    changed: filterChanged || pageChanged,
+    filterChanged,
+    droppedStatus,
+    droppedCategory,
+  }
 }
 
 function buildFilterQueryPatch(): Partial<Record<string, string | undefined>> {
@@ -235,7 +271,10 @@ function buildFilterQueryPatch(): Partial<Record<string, string | undefined>> {
   }
 }
 
-function patchRouteQuery(patch: Partial<Record<string, string | undefined>>): void {
+function patchRouteQuery(
+  patch: Partial<Record<string, string | undefined>>,
+  historyMode: 'replace' | 'push' = 'replace',
+): void {
   if (route.name !== 'versions') {
     return
   }
@@ -254,18 +293,53 @@ function patchRouteQuery(patch: Partial<Record<string, string | undefined>>): vo
     }
   }
   if (changed) {
-    void router.replace({ path: route.path, query: nextQuery })
+    if (historyMode === 'push') {
+      void router.push({ path: route.path, query: nextQuery })
+    } else {
+      void router.replace({ path: route.path, query: nextQuery })
+    }
   }
 }
 
-function syncCompareQuery(): void {
-  patchRouteQuery({
-    mode: 'compare',
-    old: compareOldId.value ? String(compareOldId.value) : undefined,
-    new: compareNewId.value ? String(compareNewId.value) : undefined,
-    doc: undefined,
-    clause: undefined,
-  })
+function syncCompareQuery(historyMode: 'replace' | 'push' = 'replace'): void {
+  patchRouteQuery(
+    {
+      mode: 'compare',
+      old: compareOldId.value ? String(compareOldId.value) : undefined,
+      new: compareNewId.value ? String(compareNewId.value) : undefined,
+      doc: undefined,
+      clause: undefined,
+    },
+    historyMode,
+  )
+}
+
+function resetScrollContainers(): void {
+  catalogPanelRef.value?.scrollToTop()
+  if (readerBodyRef.value) {
+    readerBodyRef.value.scrollTop = 0
+  }
+}
+
+function clearPolicyCache(): void {
+  for (const key of Object.keys(policyCache)) {
+    delete policyCache[Number(key)]
+  }
+}
+
+function ensureReaderLoaded(): void {
+  if (detail.value || loadingDocId.value) {
+    if (!result.value.items.length && !loading.value) {
+      void loadPolicies({ locateDocId: detail.value?.document.id ?? null })
+    }
+    return
+  }
+  if (result.value.items.length) {
+    hasAutoOpened = true
+    void openDetail(result.value.items[0].id, { scroll: false })
+  } else if (!loading.value) {
+    void loadPolicies({ syncSelection: true, forceSelectFirst: true })
+  }
 }
 
 async function ensurePolicyCached(docId: number | null): Promise<void> {
@@ -282,10 +356,22 @@ async function ensurePolicyCached(docId: number | null): Promise<void> {
 
 onMounted(() => {
   void loadPolicyMeta()
-  const hasFilters = hasExplicitFilterQuery()
-  if (hasFilters) {
-    hydrateFiltersFromRoute()
+  const isCompareQuery =
+    readQueryString(route.query.mode) === 'compare' ||
+    Boolean(parsePositiveId(route.query.old)) ||
+    Boolean(parsePositiveId(route.query.new))
+  const hydrated = hydrateFiltersFromRoute()
+  if (hydrated.droppedStatus || hydrated.droppedCategory) {
+    patchRouteQuery({
+      ...(hydrated.droppedStatus ? { status: undefined } : {}),
+      ...(hydrated.droppedCategory ? { category: undefined } : {}),
+    })
   }
+  if (isCompareQuery) {
+    void openRouteComparison()
+    return
+  }
+  const hasFilters = hasExplicitFilterQuery()
   if (routeDocId() && !hasFilters) {
     void openRouteDocument()
   } else {
@@ -295,7 +381,6 @@ onMounted(() => {
       void openDetail(docId, { scroll: false })
     }
   }
-  void openRouteComparison()
 })
 
 onBeforeUnmount(() => {
@@ -322,18 +407,28 @@ onActivated(() => {
         })
       }
     } else {
+      const hydrated = hydrateFiltersFromRoute()
+      if (hydrated.droppedStatus || hydrated.droppedCategory) {
+        patchRouteQuery({
+          ...(hydrated.droppedStatus ? { status: undefined } : {}),
+          ...(hydrated.droppedCategory ? { category: undefined } : {}),
+        })
+      }
       const hasFilters = hasExplicitFilterQuery()
       const isCompareQuery =
         readQueryString(route.query.mode) === 'compare' ||
         Boolean(parsePositiveId(route.query.old)) ||
         Boolean(parsePositiveId(route.query.new))
       const docId = routeDocId()
-      if (hasFilters && hydrateFiltersFromRoute()) {
+      if (hasFilters && hydrated.changed) {
         if (!isCompareQuery) {
           viewMode.value = 'reader'
         }
         locatingRouteDoc = true
-        void loadPolicies({ syncSelection: !docId && !isCompareQuery })
+        void loadPolicies({
+          syncSelection: !docId && !isCompareQuery,
+          forceSelectFirst: hydrated.filterChanged && !docId && !isCompareQuery,
+        })
         if (
           docId !== null &&
           loadingDocId.value !== docId &&
@@ -358,6 +453,50 @@ onActivated(() => {
   }
   viewActive = true
 })
+
+watch(
+  () => [auth.user?.id ?? null, auth.isAdmin] as const,
+  () => {
+    const queryPatch: Partial<Record<string, string | undefined>> = {}
+    if (!auth.isAdmin) {
+      if (filters.status === 'pending_review') {
+        filters.status = ''
+        queryPatch.status = undefined
+      }
+      if (filters.category && INTERNAL_POLICY_CATEGORIES.has(filters.category)) {
+        filters.category = ''
+        queryPatch.category = undefined
+      }
+      if (detail.value?.document.status === 'pending_review') {
+        detailRequestSeq += 1
+        loadingDocId.value = null
+        detailLoading.value = false
+        detailError.value = ''
+        detail.value = null
+        queryPatch.doc = undefined
+        queryPatch.clause = undefined
+      }
+      if (
+        comparison.value &&
+        (comparison.value.old_document.status === 'pending_review' ||
+          comparison.value.new_document.status === 'pending_review')
+      ) {
+        resetComparison()
+      }
+    }
+    if (Object.keys(queryPatch).length) {
+      patchRouteQuery(queryPatch)
+    }
+    compareOldOptions.value = []
+    compareNewOptions.value = []
+    clearPolicyCache()
+    void loadPolicyMeta()
+    void loadPolicies({
+      syncSelection: viewMode.value === 'reader',
+      forceSelectFirst: viewMode.value === 'reader' && !detail.value,
+    })
+  },
+)
 
 watch(
   () => route.query.doc,
@@ -392,8 +531,24 @@ watch(
     if (!viewActive || route.name !== 'versions') {
       return
     }
-    if (hydrateFiltersFromRoute()) {
-      void loadPolicies({ syncSelection: true })
+    const hydrated = hydrateFiltersFromRoute()
+    if (hydrated.droppedStatus || hydrated.droppedCategory) {
+      patchRouteQuery({
+        ...(hydrated.droppedStatus ? { status: undefined } : {}),
+        ...(hydrated.droppedCategory ? { category: undefined } : {}),
+      })
+    }
+    if (!hydrated.changed) {
+      return
+    }
+    if (hydrated.filterChanged) {
+      const hasDoc = routeDocId() !== null
+      void loadPolicies({
+        syncSelection: !hasDoc,
+        forceSelectFirst: !hasDoc,
+      })
+    } else {
+      void loadPolicies({ scrollListTop: true })
     }
   },
 )
@@ -538,6 +693,10 @@ async function openRouteComparison(): Promise<void> {
   const newId = parsePositiveId(route.query.new)
   if (!isCompareMode && !oldId && !newId) {
     appliedCompareQuery = ''
+    if (viewMode.value === 'compare') {
+      viewMode.value = 'reader'
+      ensureReaderLoaded()
+    }
     return
   }
   if (!oldId || !newId || oldId === newId) {
@@ -588,6 +747,8 @@ async function loadPolicies(
   options: {
     silent?: boolean
     syncSelection?: boolean
+    forceSelectFirst?: boolean
+    scrollListTop?: boolean
     locateDocId?: number | null
   } = {},
 ): Promise<void> {
@@ -637,6 +798,28 @@ async function loadPolicies(
           delete nextQuery.clause
           void router.replace({ path: route.path, query: nextQuery })
         }
+      } else if (options.forceSelectFirst) {
+        const firstId = response.items[0].id
+        if (
+          firstId === detail.value?.document.id &&
+          !loadingDocId.value &&
+          !detailError.value
+        ) {
+          if ('clause' in route.query) {
+            patchRouteQuery({ clause: undefined })
+          }
+          await nextTick()
+          if (requestId === listRequestSeq) {
+            resetScrollContainers()
+          }
+        } else {
+          hasAutoOpened = true
+          void openDetail(firstId, { scroll: false })
+          await nextTick()
+          if (requestId === listRequestSeq) {
+            resetScrollContainers()
+          }
+        }
       } else if (!currentId || !response.items.some((item) => item.id === currentId)) {
         hasAutoOpened = true
         void openDetail(response.items[0].id, { scroll: false })
@@ -653,6 +836,11 @@ async function loadPolicies(
       hasAutoOpened = true
       // 窄屏不自动滚动，把阅读位置留给用户。
       void openDetail(response.items[0].id, { scroll: false })
+    } else if (options.scrollListTop) {
+      await nextTick()
+      if (requestId === listRequestSeq) {
+        catalogPanelRef.value?.scrollToTop()
+      }
     }
   } catch (error) {
     if (requestId !== listRequestSeq) {
@@ -689,21 +877,6 @@ function setCategory(value: string): void {
   applyFilters()
 }
 
-function setViewMode(value: string): void {
-  if (value === 'compare') {
-    void openCompareMode()
-    return
-  }
-  viewMode.value = 'reader'
-  appliedCompareQuery = ''
-  patchRouteQuery({
-    mode: undefined,
-    old: undefined,
-    new: undefined,
-    doc: detail.value?.document.id ? String(detail.value.document.id) : undefined,
-  })
-}
-
 function applyFilters(): void {
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
@@ -711,13 +884,16 @@ function applyFilters(): void {
   }
   result.value.page = 1
   patchRouteQuery(buildFilterQueryPatch())
-  void loadPolicies({ syncSelection: true })
+  void loadPolicies({ syncSelection: true, forceSelectFirst: true })
 }
 
 function resetFilters(): void {
+  if (!canResetFilters.value) {
+    return
+  }
   clearFilterValues()
   patchRouteQuery(buildFilterQueryPatch())
-  void loadPolicies({ syncSelection: true })
+  void loadPolicies({ syncSelection: true, forceSelectFirst: true })
 }
 
 function goToPage(page: number): void {
@@ -726,7 +902,7 @@ function goToPage(page: number): void {
   }
   result.value.page = page
   patchRouteQuery(buildFilterQueryPatch())
-  void loadPolicies()
+  void loadPolicies({ scrollListTop: true })
 }
 
 function currentCompareSignature(): string {
@@ -783,6 +959,9 @@ async function openDetail(
   detailLoading.value = true
   detailError.value = ''
   detail.value = null
+  if (readerBodyRef.value) {
+    readerBodyRef.value.scrollTop = 0
+  }
   if (route.query.doc !== String(docId) || route.query.mode || route.query.old || route.query.new) {
     // 阅读模式不再保留对比参数，切换文档时清除上一篇的条款定位，避免误高亮。
     const query: LocationQuery = { ...route.query, doc: String(docId) }
@@ -826,16 +1005,35 @@ async function openDetail(
 }
 
 async function openCompareMode(): Promise<void> {
+  const historyMode = viewMode.value === 'compare' ? 'replace' : 'push'
   viewMode.value = 'compare'
   appliedCompareQuery = currentCompareSignature()
-  syncCompareQuery()
+  syncCompareQuery(historyMode)
   await nextTick()
-  if (window.matchMedia('(max-width: 1100px)').matches) {
-    workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (compareBodyRef.value) {
+    compareBodyRef.value.scrollTop = 0
   }
 }
 
-async function runCompare(): Promise<void> {
+function exitCompareMode(): void {
+  viewMode.value = 'reader'
+  appliedCompareQuery = ''
+  patchRouteQuery(
+    {
+      mode: undefined,
+      old: undefined,
+      new: undefined,
+      ...buildFilterQueryPatch(),
+      doc: detail.value?.document.id ? String(detail.value.document.id) : undefined,
+    },
+    'push',
+  )
+  ensureReaderLoaded()
+}
+
+async function runCompare(
+  historyMode: 'replace' | 'push' = 'replace',
+): Promise<void> {
   if (!compareOldId.value || !compareNewId.value) {
     compareError.value = '请选择旧版与新版政策'
     return
@@ -845,7 +1043,7 @@ async function runCompare(): Promise<void> {
     return
   }
   appliedCompareQuery = `${compareOldId.value}-${compareNewId.value}`
-  syncCompareQuery()
+  syncCompareQuery(historyMode)
   const requestId = ++compareRequestSeq
   compareLoading.value = true
   compareError.value = ''
@@ -858,8 +1056,8 @@ async function runCompare(): Promise<void> {
     comparison.value = response
     rememberPolicies([response.old_document, response.new_document])
     await nextTick()
-    if (requestId === compareRequestSeq) {
-      workspaceRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (requestId === compareRequestSeq && compareBodyRef.value) {
+      compareBodyRef.value.scrollTop = 0
     }
   } catch (error) {
     if (requestId !== compareRequestSeq) {
@@ -874,17 +1072,18 @@ async function runCompare(): Promise<void> {
 }
 
 function compareFromRelation(relation: PolicyRelationLink): void {
+  const historyMode = viewMode.value === 'compare' ? 'replace' : 'push'
   compareOldId.value = relation.old_doc_id
   compareNewId.value = relation.new_doc_id
   viewMode.value = 'compare'
-  void runCompare()
+  void runCompare(historyMode)
 }
 
 function compareFromPair(relation: PolicyRelationLink): void {
   compareOldId.value = relation.old_doc_id
   compareNewId.value = relation.new_doc_id
   viewMode.value = 'compare'
-  void runCompare()
+  void runCompare('replace')
 }
 
 function askAboutPolicy(): void {
@@ -918,85 +1117,109 @@ function askAboutPolicy(): void {
 
 <template>
   <section class="page-shell version-page">
-    <PolicyFilterBar
-      :filters="filters"
-      :status-options="statusOptions"
-      :source-options="sourceOptions"
-      :category-options="categoryOptions"
-      :total="result.total"
-      @keyword-change="filters.keyword = $event"
-      @input="scheduleSearch"
-      @search="applyFilters"
-      @clear="clearSearch"
-      @status-change="setStatusFromTab"
-      @source-portal-change="setSourcePortal"
-      @category-change="setCategory"
-      @reset="resetFilters"
-    />
-
-    <div class="catalog-layout">
-      <PolicyCatalogPanel
-        :items="result.items"
-        :loading="loading"
-        :error="listError"
-        :page="result.page"
-        :pages="result.pages"
-        :selected-id="selectedDocId"
-        :is-admin="auth.isAdmin"
-        @open="openDetail"
-        @page-change="goToPage"
+    <template v-if="viewMode === 'reader'">
+      <PolicyFilterBar
+        :filters="filters"
+        :status-options="statusOptions"
+        :source-options="sourceOptions"
+        :category-options="categoryOptions"
+        :total="result.total"
+        :can-reset="canResetFilters"
+        :compare-pair-count="comparePairs.length"
+        @keyword-change="filters.keyword = $event"
+        @input="scheduleSearch"
+        @search="applyFilters"
+        @clear="clearSearch"
+        @status-change="setStatusFromTab"
+        @source-portal-change="setSourcePortal"
+        @category-change="setCategory"
+        @reset="resetFilters"
+        @open-compare="openCompareMode"
       />
 
-      <section ref="workspaceRef" class="workspace surface">
-        <header class="workspace-head">
-          <PillTabs
-            :model-value="viewMode"
-            :options="viewModeOptions"
-            aria-label="政策视图"
-            compact
-            @change="setViewMode"
-          />
-          <span v-if="viewMode === 'reader' && detail" class="workspace-note">
-            {{ detail.chunks.length }} 条
-          </span>
-        </header>
+      <div class="catalog-layout">
+        <PolicyCatalogPanel
+          ref="catalogPanelRef"
+          :items="result.items"
+          :loading="loading"
+          :error="listError"
+          :page="result.page"
+          :pages="result.pages"
+          :selected-id="selectedDocId"
+          :is-admin="auth.isAdmin"
+          @open="openDetail"
+          @page-change="goToPage"
+        />
 
-        <div class="workspace-body">
-          <PolicyDetailPanel
-            v-if="viewMode === 'reader'"
-            :detail="detail"
-            :loading="detailLoading"
-            :error="detailError"
-            :highlight-clause="highlightClause"
-            :is-admin="auth.isAdmin"
-            :has-results="result.items.length > 0"
-            @ask="askAboutPolicy"
-            @open-document="openDetail"
-            @compare-relation="compareFromRelation"
-          />
-          <PolicyDiffPanel
-            v-else
-            :comparison="comparison"
-            :old-id="compareOldId"
-            :new-id="compareNewId"
-            :compare-pairs="comparePairs"
-            :old-select-options="oldSelectOptions"
-            :new-select-options="newSelectOptions"
-            :old-options-loading="oldOptionsLoading"
-            :new-options-loading="newOptionsLoading"
-            :loading="compareLoading"
-            :error="compareError"
-            @old-id-change="changeCompareOldId"
-            @new-id-change="changeCompareNewId"
-            @select-pair="compareFromPair"
-            @swap="swapCompareSides"
-            @compare="runCompare"
-            @search-old="searchOldPolicies"
-            @search-new="searchNewPolicies"
-          />
-        </div>
-      </section>
-    </div>
+        <section ref="workspaceRef" class="workspace surface">
+          <header class="workspace-head">
+            <span class="workspace-title">政策条款</span>
+            <span v-if="detail" class="workspace-note">
+              {{ detail.chunks.length }} 条
+            </span>
+          </header>
+
+          <div ref="readerBodyRef" class="workspace-body">
+            <PolicyDetailPanel
+              :detail="detail"
+              :loading="detailLoading"
+              :error="detailError"
+              :highlight-clause="highlightClause"
+              :is-admin="auth.isAdmin"
+              :has-results="result.items.length > 0"
+              @ask="askAboutPolicy"
+              @open-document="openDetail"
+              @compare-relation="compareFromRelation"
+            />
+          </div>
+        </section>
+      </div>
+    </template>
+
+    <section v-else ref="workspaceRef" class="compare-workspace surface">
+      <header class="compare-head">
+        <button
+          type="button"
+          class="compare-back"
+          @click="exitCompareMode"
+        >
+          <svg viewBox="0 0 14 14" aria-hidden="true">
+            <path
+              d="M8.5 2.5 4 7l4.5 4.5M4.5 7H12"
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="1.35"
+            />
+          </svg>
+          <span>返回政策库</span>
+        </button>
+        <h1 class="compare-head-title">版本对比</h1>
+      </header>
+
+      <div ref="compareBodyRef" class="workspace-body">
+        <PolicyDiffPanel
+          :comparison="comparison"
+          :old-id="compareOldId"
+          :new-id="compareNewId"
+          :compare-pairs="comparePairs"
+          :old-select-options="oldSelectOptions"
+          :new-select-options="newSelectOptions"
+          :old-options-loading="oldOptionsLoading"
+          :new-options-loading="newOptionsLoading"
+          :loading="compareLoading"
+          :error="compareError"
+          @old-id-change="changeCompareOldId"
+          @new-id-change="changeCompareNewId"
+          @select-pair="compareFromPair"
+          @swap="swapCompareSides"
+          @compare="runCompare('replace')"
+          @search-old="searchOldPolicies"
+          @search-new="searchNewPolicies"
+        />
+      </div>
+    </section>
   </section>
 </template>
 
@@ -1017,11 +1240,16 @@ function askAboutPolicy(): void {
   min-height: 0;
 }
 
-.workspace {
+.workspace,
+.compare-workspace {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+}
+
+.compare-workspace {
+  flex: 1;
 }
 
 .workspace-head {
@@ -1029,9 +1257,17 @@ function askAboutPolicy(): void {
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 14px;
+  padding: 13px 18px;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
   border-bottom: 1px solid var(--line);
+}
+
+.workspace-title {
+  color: var(--ink-soft);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
 }
 
 .workspace-note {
@@ -1039,6 +1275,55 @@ function askAboutPolicy(): void {
   font-family: var(--font-mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+.compare-head {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 14px;
+  align-items: center;
+  padding: 11px 18px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(250, 248, 242, 0.72));
+  border-bottom: 1px solid var(--line);
+}
+
+.compare-back {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 32px;
+  padding: 0 11px;
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.compare-back svg {
+  width: 13px;
+  height: 13px;
+}
+
+.compare-back:hover {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.18);
+}
+
+.compare-head-title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
 }
 
 .workspace-body {

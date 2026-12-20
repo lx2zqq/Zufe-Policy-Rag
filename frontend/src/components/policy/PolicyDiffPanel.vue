@@ -8,6 +8,7 @@ import type {
   PolicyRelationLink,
 } from '@/api/policies'
 import { RELATION_TYPE_LABELS } from '@/utils/display'
+import { stripLeadingClausePrefix } from '@/utils/clause'
 
 interface DiffRow {
   key: string
@@ -86,13 +87,30 @@ const rowDiffs = computed<Record<string, DiffResult>>(() => {
     if (row.kind !== 'changed') {
       continue
     }
+    const oldRaw = row.oldItem?.old_content ?? ''
+    const newRaw = row.newItem?.new_content ?? ''
+    const clause = row.newItem?.clause_number ?? row.oldItem?.clause_number
+    const oldStripped = stripLeadingClausePrefix(oldRaw, clause)
+    const newStripped = stripLeadingClausePrefix(newRaw, clause)
+    // 仅当新旧两侧均成功剥离重复条款前缀时才对称去重，避免破坏 LCS Diff。
+    const useStripped = oldStripped !== oldRaw && newStripped !== newRaw
     result[row.key] = buildDiff(
-      row.oldItem?.old_content ?? '',
-      row.newItem?.new_content ?? '',
+      useStripped ? oldStripped : oldRaw,
+      useStripped ? newStripped : newRaw,
     )
   }
   return result
 })
+
+function displayUnpairedContent(
+  content?: string | null,
+  clause?: string | null,
+): string {
+  if (!content) {
+    return '—'
+  }
+  return stripLeadingClausePrefix(content, clause)
+}
 
 /**
  * 字符级 LCS 分片：只给改动片段打标，公共片段保持原文。
@@ -403,7 +421,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
                   </template>
                   <template v-else>—</template>
                 </template>
-                <template v-else>{{ row.oldItem.old_content ?? '—' }}</template>
+                <template v-else>{{ displayUnpairedContent(row.oldItem.old_content, row.oldItem.clause_number) }}</template>
               </p>
             </template>
             <span v-else class="empty-side">—</span>
@@ -431,7 +449,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
                   </template>
                   <template v-else>—</template>
                 </template>
-                <template v-else>{{ row.newItem.new_content ?? '—' }}</template>
+                <template v-else>{{ displayUnpairedContent(row.newItem.new_content, row.newItem.clause_number) }}</template>
               </p>
             </template>
             <span v-else class="empty-side">—</span>
@@ -457,7 +475,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   flex-wrap: wrap;
   gap: 10px;
   align-items: flex-end;
-  padding: 16px 18px;
+  padding: 16px 28px;
   background: linear-gradient(180deg, #fbfaf6, #f8f6f0);
   border-bottom: 1px solid var(--line);
 }
@@ -530,7 +548,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   flex-wrap: wrap;
   gap: 8px;
   align-items: flex-end;
-  padding: 16px 18px;
+  padding: 16px 28px;
   background: linear-gradient(180deg, #fbfaf6, #f8f6f0);
   border-bottom: 1px solid var(--line);
 }
@@ -589,8 +607,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
 }
 
 .diff {
-  max-width: 880px;
-  padding: 18px 20px 30px;
+  max-width: 1320px;
+  padding: 20px 28px 36px;
   margin: 0 auto;
 }
 
@@ -712,9 +730,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
 .diff-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
-  gap: 8px;
-  padding: 9px 10px;
+  grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 14px;
   color: var(--ink-muted);
   background: #f7f5f0;
   border-bottom: 1px solid var(--line);
@@ -733,9 +751,9 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
 .diff-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
-  gap: 8px;
-  padding: 10px;
+  grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 14px;
   border-top: 1px solid var(--line);
   transition: background-color var(--dur-fast) var(--ease);
 }
@@ -750,7 +768,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
 
 .diff-side {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr);
+  grid-template-columns: 76px minmax(0, 1fr);
   min-width: 0;
   overflow: hidden;
   background: var(--surface);
@@ -766,7 +784,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   display: grid;
   grid-row: 1;
   grid-column: 1;
-  padding: 10px 5px;
+  padding: 11px 8px;
   color: var(--ink-muted);
   background: rgba(16, 24, 40, 0.025);
   border-right: 1px solid rgba(16, 24, 40, 0.05);
@@ -782,8 +800,8 @@ function similarityLabel(item?: ClauseDiffItem): string {
 .diff-content {
   grid-row: 1;
   grid-column: 2;
-  max-height: 260px;
-  padding: 11px 13px;
+  max-height: 420px;
+  padding: 11px 14px;
   margin: 0;
   overflow: auto;
   color: var(--ink-soft);
@@ -893,6 +911,7 @@ function similarityLabel(item?: ClauseDiffItem): string {
   .compare-bar {
     align-items: stretch;
     flex-direction: column;
+    padding: 14px 16px;
   }
 
   .custom-toggle {

@@ -886,7 +886,10 @@ async function saveEdit(): Promise<void> {
               </span>
               <div>
                 <h4 v-if="chunk.section_title">{{ chunk.section_title }}</h4>
-                <ClauseContent :content="chunk.content" />
+                <ClauseContent
+                  :content="chunk.content"
+                  :strip-leading-clause="chunk.clause_number"
+                />
                 <small>{{ chunk.token_count }} tokens</small>
               </div>
             </article>
