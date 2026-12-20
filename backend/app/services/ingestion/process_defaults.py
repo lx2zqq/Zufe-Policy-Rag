@@ -84,3 +84,16 @@ def normalize_checklist_fields(fields: dict[str, Any] | None) -> dict[str, Any]:
         if value is not None and str(value).strip():
             normalized[key] = str(value).strip()
     return normalized
+
+
+def is_complete_checklist(fields: dict[str, Any] | None) -> bool:
+    """判断清单是否已核验完整：步骤非空且所有字段都不含缺失占位。"""
+
+    normalized = normalize_checklist_fields(fields)
+    steps = normalized["steps"]
+    if not steps or any(MISSING_VALUE in str(step) for step in steps):
+        return False
+    return all(
+        MISSING_VALUE not in str(normalized[key])
+        for key in ("materials", "location", "deadline", "basis_clauses")
+    )

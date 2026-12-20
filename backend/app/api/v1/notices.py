@@ -22,7 +22,16 @@ from app.schemas.notices import (
     ProcessSourceLink,
     SourcePortal,
 )
-from app.services.ingestion.process_defaults import normalize_checklist_fields
+from app.services.ingestion.process_defaults import (
+    is_complete_checklist,
+    normalize_checklist_fields,
+)
+from app.services.student_audience import (
+    crop_process_fields,
+    document_applies_to_audience,
+    notice_title_applies_to_audience,
+    resolve_student_audience,
+)
 
 router = APIRouter(tags=["通知与流程"])
 
@@ -136,14 +145,94 @@ async def list_processes(
     if category and category.strip():
         statement = statement.where(ProcessChecklist.category == category.strip())
     checklists = list(await db.scalars(statement))
-    return await build_process_checklist_items(db, checklists)
+    is_admin = _current_user is not None and _current_user.role == "admin"
+    if not is_admin:
+        # 与政策库隔离策略一致：学生与游客只看到已核验完整的办事清单。
+        checklists = [
+            checklist
+            for checklist in checklists
+            if is_complete_checklist(checklist.steps_json)
+        ]
+    student_audience = (
+        None
+        if is_admin or _current_user is None
+        else resolve_student_audience(_current_user.student_type)
+    )
+    return await build_process_checklist_items(
+        db,
+        checklists,
+        student_audience=student_audience,
+    )
+
+
+def _filter_doc_links(
+    source_doc_ids: list[int],
+    doc_titles: dict[int, str],
+    doc_meta: dict[int, tuple[list[str], str | None]],
+    audience: str,
+) -> tuple[list[int], list[ProcessSourceLink]]:
+    links = [
+        ProcessSourceLink(id=doc_id, title=doc_titles[doc_id])
+        for doc_id in source_doc_ids
+        if doc_id in doc_titles
+    ]
+    kept_links = [
+        link
+        for link in links
+        if document_applies_to_audience(
+            link.title,
+            doc_meta.get(link.id, ([], None))[0],
+            doc_meta.get(link.id, ([], None))[1],
+            audience,
+        )
+    ]
+    # 过滤后若来源被裁空，回退保留原值，避免事项丢失政策依据。
+    if links and not kept_links:
+        kept_links = links
+    kept_ids = {link.id for link in kept_links}
+    known_ids = set(doc_titles)
+    kept_source_ids = [
+        doc_id
+        for doc_id in source_doc_ids
+        if doc_id in kept_ids or doc_id not in known_ids
+    ]
+    return kept_source_ids, kept_links
+
+
+def _filter_notice_links(
+    source_notice_ids: list[int],
+    notice_titles: dict[int, str],
+    audience: str,
+) -> tuple[list[int], list[ProcessSourceLink]]:
+    links = [
+        ProcessSourceLink(id=notice_id, title=notice_titles[notice_id])
+        for notice_id in source_notice_ids
+        if notice_id in notice_titles
+    ]
+    kept_links = [
+        link
+        for link in links
+        if notice_title_applies_to_audience(link.title, audience)
+    ]
+    if links and not kept_links:
+        kept_links = links
+    kept_ids = {link.id for link in kept_links}
+    known_ids = set(notice_titles)
+    kept_source_ids = [
+        notice_id
+        for notice_id in source_notice_ids
+        if notice_id in kept_ids or notice_id not in known_ids
+    ]
+    return kept_source_ids, kept_links
 
 
 async def build_process_checklist_items(
     db: AsyncSession,
     checklists: list[ProcessChecklist],
+    *,
+    student_audience: str | None = None,
 ) -> list[ProcessChecklistItem]:
-    """批量补充来源文档与通知标题，避免逐条查询。"""
+    """批量补充来源文档与通知标题，并可选用学生身份裁剪内容。"""
 
     doc_ids = sorted(
         {
@@ -160,13 +249,19 @@ async def build_process_checklist_items(
         }
     )
     doc_titles: dict[int, str] = {}
+    doc_meta: dict[int, tuple[list[str], str | None]] = {}
     if doc_ids:
         rows = await db.execute(
-            select(PolicyDocument.id, PolicyDocument.title).where(
-                PolicyDocument.id.in_(doc_ids)
-            )
+            select(
+                PolicyDocument.id,
+                PolicyDocument.title,
+                PolicyDocument.applicable_student_types,
+                PolicyDocument.category,
+            ).where(PolicyDocument.id.in_(doc_ids))
         )
-        doc_titles = {int(doc_id): title for doc_id, title in rows.all()}
+        for doc_id, title, student_types, category in rows.all():
+            doc_titles[int(doc_id)] = title
+            doc_meta[int(doc_id)] = (list(student_types or []), category)
     notice_titles: dict[int, str] = {}
     if notice_ids:
         rows = await db.execute(
@@ -180,24 +275,40 @@ async def build_process_checklist_items(
     for checklist in checklists:
         source_doc_ids = [int(item) for item in (checklist.source_doc_ids or [])]
         source_notice_ids = [int(item) for item in (checklist.source_notice_ids or [])]
+        fields = normalize_checklist_fields(checklist.steps_json)
+        source_docs = [
+            ProcessSourceLink(id=doc_id, title=doc_titles[doc_id])
+            for doc_id in source_doc_ids
+            if doc_id in doc_titles
+        ]
+        source_notices = [
+            ProcessSourceLink(id=notice_id, title=notice_titles[notice_id])
+            for notice_id in source_notice_ids
+            if notice_id in notice_titles
+        ]
+        if student_audience is not None:
+            fields = crop_process_fields(fields, student_audience)
+            source_doc_ids, source_docs = _filter_doc_links(
+                source_doc_ids,
+                doc_titles,
+                doc_meta,
+                student_audience,
+            )
+            source_notice_ids, source_notices = _filter_notice_links(
+                source_notice_ids,
+                notice_titles,
+                student_audience,
+            )
         items.append(
             ProcessChecklistItem(
                 id=checklist.id,
                 process_name=checklist.process_name,
                 category=checklist.category,
-                steps=normalize_checklist_fields(checklist.steps_json),
+                steps=fields,
                 source_doc_ids=source_doc_ids,
                 source_notice_ids=source_notice_ids,
-                source_docs=[
-                    ProcessSourceLink(id=doc_id, title=doc_titles[doc_id])
-                    for doc_id in source_doc_ids
-                    if doc_id in doc_titles
-                ],
-                source_notices=[
-                    ProcessSourceLink(id=notice_id, title=notice_titles[notice_id])
-                    for notice_id in source_notice_ids
-                    if notice_id in notice_titles
-                ],
+                source_docs=source_docs,
+                source_notices=source_notices,
                 updated_at=checklist.updated_at,
             )
         )

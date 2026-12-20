@@ -42,7 +42,10 @@ from app.services.policy_assistance.seed_loader import (
     load_seed_payloads,
     seed_policy_rules,
 )
-from app.services.policy_assistance.task_service import create_task_from_evaluation
+from app.services.policy_assistance.task_service import (
+    create_personal_task,
+    create_task_from_evaluation,
+)
 
 
 @pytest_asyncio.fixture
@@ -913,6 +916,97 @@ async def test_create_task_rejects_incomplete_evaluation_and_reuses_completed(
             )
         )
         assert len(saved_tasks) == 1
+
+
+@pytest.mark.asyncio
+async def test_create_task_from_evaluation_adopts_only_direct_import_task(
+    assistance_db: async_sessionmaker[AsyncSession],
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+    async with assistance_db() as session:
+        user = await session.get(User, seeded["stu1_id"])
+        assert user is not None
+        checklist = await session.get(ProcessChecklist, seeded["checklist_id"])
+        assert checklist is not None
+        rule = await session.scalar(
+            select(PolicyRule).where(
+                PolicyRule.rule_key == "defer_exam",
+                PolicyRule.status == "active",
+            )
+        )
+        assert rule is not None
+
+        direct_task = await create_personal_task(
+            session,
+            user=user,
+            source_process_id=checklist.id,
+        )
+
+        async def _add_evaluation(summary: str) -> PolicyEvaluation:
+            evaluation = PolicyEvaluation(
+                user_id=user.id,
+                rule_id=rule.id,
+                overall_status="satisfied",
+                result_summary=summary,
+                rule_snapshot_json={
+                    "rule_key": "defer_exam",
+                    "title": "缓考核对",
+                    "scenario": "defer_exam",
+                    "process_id": checklist.id,
+                    "missing_fields": [],
+                    "sources": [],
+                    "recommended_items": [
+                        {
+                            "item_key": "eval_step",
+                            "item_type": "step",
+                            "label": "按核对报告办理",
+                            "required": True,
+                            "source_keys": [],
+                            "sort_order": 10,
+                        }
+                    ],
+                },
+            )
+            session.add(evaluation)
+            await session.commit()
+            return evaluation
+
+        first_eval = await _add_evaluation("第一份核对")
+        first_task = await create_task_from_evaluation(
+            session,
+            user=user,
+            evaluation_id=first_eval.id,
+        )
+        # 直接导入的通用事项会被自动原地升级为核对生成事项。
+        assert first_task["id"] == direct_task["id"]
+        assert first_task["source_evaluation_id"] == first_eval.id
+        assert first_task["source_process_id"] == checklist.id
+
+        second_eval = await _add_evaluation("第二份核对")
+        second_task = await create_task_from_evaluation(
+            session,
+            user=user,
+            evaluation_id=second_eval.id,
+        )
+        # 已有核对生成事项不得被静默覆盖；未传 task_id 时新建独立事项。
+        assert second_task["id"] != direct_task["id"]
+        assert second_task["source_evaluation_id"] == second_eval.id
+        assert second_task["source_process_id"] == checklist.id
+
+        await session.refresh(first_eval)
+        saved_tasks = list(
+            await session.scalars(
+                select(PersonalTask)
+                .where(
+                    PersonalTask.user_id == user.id,
+                    PersonalTask.source_process_id == checklist.id,
+                )
+                .order_by(PersonalTask.id)
+            )
+        )
+        assert len(saved_tasks) == 2
+        assert saved_tasks[0].source_evaluation_id == first_eval.id
+        assert saved_tasks[1].source_evaluation_id == second_eval.id
 
 
 @pytest.mark.asyncio

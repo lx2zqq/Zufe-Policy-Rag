@@ -1278,7 +1278,15 @@ async def test_sessions_feedback_policies_notices_and_processes(
         assert active_notices.json()["total"] == 1
         processes = await client.get("/api/v1/processes")
         assert processes.status_code == 200
-        assert processes.json()[0]["steps"]["materials"] == "未在公开材料中找到"
+        # 学生视角屏蔽待核验（字段不完整）的办事清单。
+        assert processes.json() == []
+        state["user"] = _user(1, "admin")
+        admin_processes = await client.get("/api/v1/processes")
+        assert admin_processes.status_code == 200
+        assert (
+            admin_processes.json()[0]["steps"]["materials"]
+            == "未在公开材料中找到"
+        )
 
         state["user"] = _user(2, "student")
         other_feedback = await client.post(
@@ -1962,8 +1970,8 @@ async def test_public_readonly_endpoints_and_invalid_token(
         assert notices.status_code == 200
         processes = await client.get("/api/v1/processes")
         assert processes.status_code == 200
-        assert processes.json()[0]["source_docs"] == []
-        assert processes.json()[0]["source_notices"] == []
+        # 游客视角同样看不到待核验清单，种子中的不完整流程被过滤。
+        assert processes.json() == []
 
         invalid_token = await client.get(
             "/api/v1/processes",
@@ -2109,6 +2117,198 @@ async def test_admin_process_crud_and_source_links(
         assert deleted.status_code == 204
         remaining = await client.get("/api/v1/processes")
         assert all(entry["id"] != process_id for entry in remaining.json())
+
+
+@pytest.mark.asyncio
+async def test_processes_pending_isolation_and_student_audience_crop(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    await _seed_corpus(api_db)
+    async with api_db() as session:
+        ug_doc = PolicyDocument(
+            title="浙江财经大学本科学生综合测评办法",
+            source_portal="open",
+            category="校内规定",
+            applicable_student_types=["本科生"],
+            status="effective",
+            content_hash="proc_crop_ug",
+        )
+        grad_doc = PolicyDocument(
+            title="浙江财经大学研究生荣誉称号评定办法",
+            source_portal="open",
+            category="研究生管理类",
+            applicable_student_types=["研究生"],
+            status="effective",
+            content_hash="proc_crop_grad",
+        )
+        general_doc = PolicyDocument(
+            title="浙江财经大学学生违纪处分规定",
+            source_portal="open",
+            category="学校规章",
+            # 抽取默认可能只标本科生；标题无身份词时仍按通用制度保留。
+            applicable_student_types=["本科生"],
+            status="effective",
+            content_hash="proc_crop_general",
+        )
+        ug_notice = NoticeSnapshot(
+            title="关于开展本科生综合测评的通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/ug-notice",
+            content="本科生通知",
+            is_expired=False,
+        )
+        grad_notice = NoticeSnapshot(
+            title="关于开展研究生荣誉称号评选的通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/grad-notice",
+            content="研究生通知",
+            is_expired=False,
+        )
+        general_notice = NoticeSnapshot(
+            title="关于学生事项办理的通用通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/general-notice",
+            content="通用通知",
+            is_expired=False,
+        )
+        session.add_all(
+            [ug_doc, grad_doc, general_doc, ug_notice, grad_notice, general_notice]
+        )
+        await session.flush()
+        checklist = ProcessChecklist(
+            process_name="综合测评与评优",
+            category="学生工作",
+            steps_json={
+                "steps": [
+                    "【本科生·综合测评】本科步骤：班级测评并公示",
+                    "【研究生·综合测评】研究生步骤：提交成果材料",
+                    "【通用】关注申诉与公示期限",
+                ],
+                "materials": "【本科生】本科材料；【研究生】研究生材料",
+                "location": "【本科生】所在学院；【研究生】研究生院；【通用】行政楼",
+                "deadline": "【本科生】每学年9月；【研究生】每年10月",
+                "basis_clauses": (
+                    "《浙江财经大学本科学生综合测评办法》第二条；"
+                    "《浙江财经大学研究生荣誉称号评定办法》第二条；"
+                    "《浙江财经大学学生违纪处分规定》第二条"
+                ),
+            },
+            source_doc_ids=[ug_doc.id, grad_doc.id, general_doc.id],
+            source_notice_ids=[ug_notice.id, grad_notice.id, general_notice.id],
+        )
+        session.add(checklist)
+        await session.flush()
+        checklist_id = checklist.id
+        ug_doc_id, grad_doc_id, general_doc_id = ug_doc.id, grad_doc.id, general_doc.id
+        ug_notice_id, grad_notice_id, general_notice_id = (
+            ug_notice.id,
+            grad_notice.id,
+            general_notice.id,
+        )
+        await session.commit()
+
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state) as client:
+        ug_resp = await client.get("/api/v1/processes")
+        assert ug_resp.status_code == 200
+        ug_items = {item["id"]: item for item in ug_resp.json()}
+        # 种子中的待核验清单（勤工助学申请）对学生隐藏。
+        assert set(ug_items) == {checklist_id}
+        ug_item = ug_items[checklist_id]
+        ug_steps = ug_item["steps"]["steps"]
+        assert any("本科步骤" in step for step in ug_steps)
+        assert any("通用" in step for step in ug_steps)
+        assert all("研究生" not in step for step in ug_steps)
+        assert "本科材料" in ug_item["steps"]["materials"]
+        assert "研究生材料" not in ug_item["steps"]["materials"]
+        assert "所在学院" in ug_item["steps"]["location"]
+        assert "行政楼" in ug_item["steps"]["location"]
+        assert "研究生院" not in ug_item["steps"]["location"]
+        assert "9月" in ug_item["steps"]["deadline"]
+        assert "10月" not in ug_item["steps"]["deadline"]
+        assert "本科学生综合测评办法" in ug_item["steps"]["basis_clauses"]
+        assert "研究生荣誉称号评定办法" not in ug_item["steps"]["basis_clauses"]
+        assert "学生违纪处分规定" in ug_item["steps"]["basis_clauses"]
+        assert ug_item["source_doc_ids"] == [ug_doc_id, general_doc_id]
+        assert [item["id"] for item in ug_item["source_docs"]] == [
+            ug_doc_id,
+            general_doc_id,
+        ]
+        assert ug_item["source_notice_ids"] == [ug_notice_id, general_notice_id]
+        assert [item["id"] for item in ug_item["source_notices"]] == [
+            ug_notice_id,
+            general_notice_id,
+        ]
+
+        state["user"] = _user(1)
+        state["user"].student_type = "研究生"
+        grad_resp = await client.get("/api/v1/processes")
+        assert grad_resp.status_code == 200
+        grad_items = {item["id"]: item for item in grad_resp.json()}
+        assert set(grad_items) == {checklist_id}
+        grad_item = grad_items[checklist_id]
+        grad_steps = grad_item["steps"]["steps"]
+        assert any("研究生步骤" in step for step in grad_steps)
+        assert any("通用" in step for step in grad_steps)
+        assert all("本科" not in step for step in grad_steps)
+        assert "研究生材料" in grad_item["steps"]["materials"]
+        assert "本科材料" not in grad_item["steps"]["materials"]
+        assert "研究生院" in grad_item["steps"]["location"]
+        assert "行政楼" in grad_item["steps"]["location"]
+        assert "所在学院" not in grad_item["steps"]["location"]
+        assert "10月" in grad_item["steps"]["deadline"]
+        assert "9月" not in grad_item["steps"]["deadline"]
+        assert "研究生荣誉称号评定办法" in grad_item["steps"]["basis_clauses"]
+        assert "本科学生综合测评办法" not in grad_item["steps"]["basis_clauses"]
+        assert "学生违纪处分规定" in grad_item["steps"]["basis_clauses"]
+        assert grad_item["source_doc_ids"] == [grad_doc_id, general_doc_id]
+        assert [item["id"] for item in grad_item["source_docs"]] == [
+            grad_doc_id,
+            general_doc_id,
+        ]
+        assert grad_item["source_notice_ids"] == [grad_notice_id, general_notice_id]
+        assert [item["id"] for item in grad_item["source_notices"]] == [
+            grad_notice_id,
+            general_notice_id,
+        ]
+
+        state["user"] = _user(1, "admin")
+        admin_resp = await client.get("/api/v1/processes")
+        assert admin_resp.status_code == 200
+        admin_items = {item["id"]: item for item in admin_resp.json()}
+        # 管理员可看到待核验清单，且完整清单保留双端内容与全部来源。
+        assert "勤工助学申请" in {item["process_name"] for item in admin_resp.json()}
+        admin_item = admin_items[checklist_id]
+        assert any("本科步骤" in step for step in admin_item["steps"]["steps"])
+        assert any("研究生步骤" in step for step in admin_item["steps"]["steps"])
+        assert [item["id"] for item in admin_item["source_docs"]] == [
+            ug_doc_id,
+            grad_doc_id,
+            general_doc_id,
+        ]
+        assert [item["id"] for item in admin_item["source_notices"]] == [
+            ug_notice_id,
+            grad_notice_id,
+            general_notice_id,
+        ]
+
+    async with _api_client(api_db, {}, authenticate=False) as client:
+        guest_resp = await client.get("/api/v1/processes")
+        assert guest_resp.status_code == 200
+        guest_items = {item["id"]: item for item in guest_resp.json()}
+        # 未登录游客同样只看到完整清单，但不按学生身份裁剪。
+        assert set(guest_items) == {checklist_id}
+        guest_item = guest_items[checklist_id]
+        assert any("本科步骤" in step for step in guest_item["steps"]["steps"])
+        assert any("研究生步骤" in step for step in guest_item["steps"]["steps"])
+        assert [item["id"] for item in guest_item["source_docs"]] == [
+            ug_doc_id,
+            grad_doc_id,
+            general_doc_id,
+        ]
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,6 +25,15 @@ from app.services.policy_assistance.schemas import (
     TASK_STATUSES,
 )
 from app.services.policy_assistance.source_checker import check_snapshot_source_changed
+from app.services.student_audience import (
+    document_applies_to_audience,
+    filter_prefixed_text_by_audience,
+    filter_steps_by_audience,
+    keep_for_audience,
+    notice_title_applies_to_audience,
+    resolve_student_audience,
+    split_prefixed_segments,
+)
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -106,122 +114,27 @@ async def _load_task_items(
     return grouped
 
 
-_STEP_PREFIX_RE = re.compile(r"^【([^】]+)】\s*(.*)$", re.DOTALL)
-_BRACKET_SEGMENT_RE = re.compile(r"【([^】]+)】")
-
-
-def _resolve_student_audience(student_type: str | None) -> str | None:
-    """把用户学生类别归类为本科/研究生；无法识别时不裁剪清单。"""
-
-    if not student_type:
-        return None
-    value = student_type.strip()
-    if not value:
-        return None
-    if "研究生" in value or "硕士" in value or "博士" in value:
-        return "graduate"
-    if "本科" in value:
-        return "undergraduate"
-    return None
-
-
-def _audience_from_label(label: str | None) -> str | None:
-    if not label:
-        return None
-    if "研究生" in label or "硕士" in label or "博士" in label:
-        return "graduate"
-    if "本科" in label:
-        return "undergraduate"
-    return None
-
-
-def _keep_for_audience(label: str | None, audience: str) -> bool:
-    label_audience = _audience_from_label(label)
-    return label_audience is None or label_audience == audience
-
-
-def _split_prefixed_segments(text: str) -> list[tuple[str | None, str]]:
-    """按【...】标签切分文本，返回 (标签, 正文) 列表。"""
-
-    matches = list(_BRACKET_SEGMENT_RE.finditer(text))
-    if not matches:
-        return [(None, text.strip())]
-    segments: list[tuple[str | None, str]] = []
-    leading = text[: matches[0].start()].strip()
-    if leading:
-        segments.append((None, leading))
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-        body = text[match.end() : end].strip()
-        segments.append((match.group(1).strip(), body))
-    return segments
-
-
-def _filter_steps_by_audience(
-    steps: list[Any],
-    audience: str | None,
-) -> list[str]:
-    valid_steps = [
-        str(step).strip()
-        for step in steps
-        if str(step).strip() and str(step).strip() != MISSING_VALUE
-    ]
-    if audience is None:
-        return valid_steps
-    filtered: list[str] = []
-    for step in valid_steps:
-        matched = _STEP_PREFIX_RE.match(step)
-        label = matched.group(1).strip() if matched else None
-        if _keep_for_audience(label, audience):
-            filtered.append(step)
-    # 过滤后为空时回退保留全部，避免清单丢失。
-    return filtered or valid_steps
-
-
-def _filter_prefixed_text_by_audience(
-    text: str,
-    audience: str | None,
-) -> str:
-    """按【...】标签裁剪地点/时限文本，保留命中的标签以区分适用口径。"""
-
-    if not text or text == MISSING_VALUE:
-        return ""
-    if audience is None:
-        return text
-    segments = _split_prefixed_segments(text)
-    if not any(label for label, _ in segments):
-        return text
-    kept = [
-        (label, body)
-        for label, body in segments
-        if label is None or _keep_for_audience(label, audience)
-    ]
-    if not kept:
-        kept = segments
-    rendered: list[str] = []
-    for label, body in kept:
-        # 相邻标签切分时 body 末尾会带上原句分隔符，清理后统一用“；”拼接。
-        content = body.strip().strip("；;。").strip()
-        if not content:
-            continue
-        rendered.append(f"{label}：{content}" if label else content)
-    return "；".join(rendered) if rendered else text
-
-
 async def _load_process_source_links(
     db: AsyncSession,
     checklist: ProcessChecklist,
+    user_student_type: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     doc_ids = [int(item) for item in (checklist.source_doc_ids or [])]
     notice_ids = [int(item) for item in (checklist.source_notice_ids or [])]
     docs_by_id: dict[int, str] = {}
+    doc_meta: dict[int, tuple[list[str], str | None]] = {}
     if doc_ids:
         rows = await db.execute(
-            select(PolicyDocument.id, PolicyDocument.title).where(
-                PolicyDocument.id.in_(doc_ids)
-            )
+            select(
+                PolicyDocument.id,
+                PolicyDocument.title,
+                PolicyDocument.applicable_student_types,
+                PolicyDocument.category,
+            ).where(PolicyDocument.id.in_(doc_ids))
         )
-        docs_by_id = {int(doc_id): title for doc_id, title in rows.all()}
+        for doc_id, title, student_types, category in rows.all():
+            docs_by_id[int(doc_id)] = title
+            doc_meta[int(doc_id)] = (list(student_types or []), category)
     notices_by_id: dict[int, str] = {}
     if notice_ids:
         rows = await db.execute(
@@ -230,18 +143,39 @@ async def _load_process_source_links(
             )
         )
         notices_by_id = {int(notice_id): title for notice_id, title in rows.all()}
-    return (
-        [
-            {"id": doc_id, "title": docs_by_id[doc_id]}
-            for doc_id in doc_ids
-            if doc_id in docs_by_id
-        ],
-        [
-            {"id": notice_id, "title": notices_by_id[notice_id]}
-            for notice_id in notice_ids
-            if notice_id in notices_by_id
-        ],
-    )
+    source_docs = [
+        {"id": doc_id, "title": docs_by_id[doc_id]}
+        for doc_id in doc_ids
+        if doc_id in docs_by_id
+    ]
+    source_notices = [
+        {"id": notice_id, "title": notices_by_id[notice_id]}
+        for notice_id in notice_ids
+        if notice_id in notices_by_id
+    ]
+    audience = resolve_student_audience(user_student_type)
+    if audience is not None:
+        filtered_docs = [
+            link
+            for link in source_docs
+            if document_applies_to_audience(
+                link["title"],
+                doc_meta.get(link["id"], ([], None))[0],
+                doc_meta.get(link["id"], ([], None))[1],
+                audience,
+            )
+        ]
+        # 过滤后若来源被裁空则回退保留原值，避免事项丢失政策依据。
+        if filtered_docs:
+            source_docs = filtered_docs
+        filtered_notices = [
+            link
+            for link in source_notices
+            if notice_title_applies_to_audience(link["title"], audience)
+        ]
+        if filtered_notices:
+            source_notices = filtered_notices
+    return source_docs, source_notices
 
 
 def _items_from_process(
@@ -249,18 +183,18 @@ def _items_from_process(
     user_student_type: str | None = None,
 ) -> list[dict[str, Any]]:
     fields = normalize_checklist_fields(checklist.steps_json)
-    audience = _resolve_student_audience(user_student_type)
+    audience = resolve_student_audience(user_student_type)
     generated: list[dict[str, Any]] = []
     order = 10
 
     materials = str(fields.get("materials") or "").strip()
-    if materials and materials != MISSING_VALUE:
-        segments = _split_prefixed_segments(materials)
+    if materials and MISSING_VALUE not in materials:
+        segments = split_prefixed_segments(materials)
         if audience is not None and any(label for label, _ in segments):
             kept_segments = [
                 segment
                 for segment in segments
-                if segment[0] is None or _keep_for_audience(segment[0], audience)
+                if segment[0] is None or keep_for_audience(segment[0], audience)
             ]
             if not kept_segments:
                 kept_segments = segments
@@ -295,7 +229,7 @@ def _items_from_process(
             order += 10
 
     for idx, text_step in enumerate(
-        _filter_steps_by_audience(list(fields.get("steps") or []), audience),
+        filter_steps_by_audience(list(fields.get("steps") or []), audience),
         start=1,
     ):
         generated.append(
@@ -310,11 +244,11 @@ def _items_from_process(
         )
         order += 10
 
-    deadline = _filter_prefixed_text_by_audience(
+    deadline = filter_prefixed_text_by_audience(
         str(fields.get("deadline") or "").strip(),
         audience,
     )
-    location = _filter_prefixed_text_by_audience(
+    location = filter_prefixed_text_by_audience(
         str(fields.get("location") or "").strip(),
         audience,
     )
@@ -750,12 +684,14 @@ async def create_task_from_evaluation(
     item_templates = _item_templates_from_snapshot(snapshot)
     adopted_process_task = False
     if target_task is None and resolved_process_id is not None:
-        # 未显式指定目标事项时，同一办事清单已有关联事项则原地同步，避免生成同名事项。
+        # 未显式指定目标事项时，仅自动并入同一办事清单的直接导入通用事项；
+        # 已由核对生成的事项不得被静默覆盖。
         target_task = await db.scalar(
             select(PersonalTask)
             .where(
                 PersonalTask.user_id == user.id,
                 PersonalTask.source_process_id == resolved_process_id,
+                PersonalTask.source_evaluation_id.is_(None),
             )
             .order_by(PersonalTask.updated_at.desc(), PersonalTask.id.desc())
             .limit(1)
@@ -874,7 +810,11 @@ async def create_personal_task(
             checklist,
             user_student_type=user.student_type,
         )
-        source_docs, source_notices = await _load_process_source_links(db, checklist)
+        source_docs, source_notices = await _load_process_source_links(
+            db,
+            checklist,
+            user_student_type=user.student_type,
+        )
         task_snapshot = {
             "process_id": checklist.id,
             "process_name": checklist.process_name,

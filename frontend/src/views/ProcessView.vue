@@ -142,19 +142,29 @@ const parsedSteps = computed<ParsedProcessStep[]>(() => {
   })
 })
 
-// 多数条目带【对象/类别】前缀时，按并行说明渲染而非先后步骤。
+// 多数条目带【对象/类别】前缀时，按并行说明渲染而非先后步骤；
+// 身份裁剪后仅剩单条带前缀步骤时也走类别卡片，避免显示成带序号的【...】文本。
 const stepsUseCategories = computed(() => {
   const steps = parsedSteps.value
-  if (steps.length < 2) {
+  if (!steps.length) {
     return false
   }
   const prefixed = steps.filter((step) => step.label !== null).length
+  if (prefixed === 0) {
+    return false
+  }
+  if (steps.length === 1) {
+    return true
+  }
   return prefixed >= 2 && prefixed / steps.length >= 0.5
 })
 
-const stepSectionTitle = computed(() =>
-  stepsUseCategories.value ? '办理说明（按类别）' : '办理步骤',
-)
+const stepSectionTitle = computed(() => {
+  if (!stepsUseCategories.value) {
+    return '办理步骤'
+  }
+  return parsedSteps.value.length === 1 ? '办理说明' : '办理说明（按类别）'
+})
 
 const factItems = computed(() => {
   const item = activeProcess.value
@@ -335,6 +345,18 @@ watch(
       return
     }
     applyRouteSelectionFromLoaded()
+  },
+)
+
+watch(
+  () => auth.user?.student_type,
+  (next, previous) => {
+    if (!next || next === previous) {
+      return
+    }
+    // 个人资料切换学生类别后，立即按新身份拉取裁剪后的清单并保留当前选中事项。
+    seenProcessesVersion.value = freshness.processesVersion
+    void loadProcesses({ silent: true, preserveSelection: true })
   },
 )
 
@@ -704,6 +726,7 @@ const missingNoticeSourceIds = computed(() => {
               在问答中咨询
             </button>
             <span
+              v-if="auth.isAdmin"
               class="status-tag"
               :class="missingFactCount || stepsMissing ? 'is-pending' : 'is-active'"
             >

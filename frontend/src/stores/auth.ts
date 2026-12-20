@@ -92,10 +92,15 @@ export const useAuthStore = defineStore('auth', () => {
   async function updateProfile(payload: ProfileUpdatePayload): Promise<User> {
     loading.value = true
     try {
+      const previousStudentType = user.value?.student_type
       const updated = await updateProfileApi(payload)
       // 保存成功后直接同步当前会话里的用户资料，避免各页面继续使用旧年级/类别。
       user.value = updated
       useChatStore().syncProfileSlots(updated.grade, updated.student_type)
+      if (previousStudentType !== updated.student_type) {
+        // 办事清单会按学生身份裁剪内容与来源政策，身份变化后通知前台页面刷新。
+        useFreshnessStore().bumpProcesses()
+      }
       return updated
     } finally {
       loading.value = false

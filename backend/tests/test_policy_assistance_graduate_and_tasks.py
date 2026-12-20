@@ -480,3 +480,116 @@ async def test_process_import_snapshot_sources_and_audience_crop(
         assert all("本科步骤" not in label for label in grad_labels)
         assert any("研究生材料" in label for label in grad_labels)
         assert all("本科材料" not in label for label in grad_labels)
+        # 唯一来源被身份过滤裁空时回退保留原值，避免政策来源丢失。
+        assert grad_task["snapshot"]["source_docs"] == [
+            {"id": doc.id, "title": doc.title}
+        ]
+        assert grad_task["snapshot"]["source_notices"] == [
+            {"id": notice.id, "title": notice.title}
+        ]
+
+
+@pytest.mark.asyncio
+async def test_process_import_snapshot_sources_filter_by_dual_audience_docs(
+    task_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with task_db() as session:
+        ug_user = User(
+            username="dual_ug",
+            password_hash=hash_password("StuPass123"),
+            role="student",
+            student_type="本科生",
+            is_active=True,
+        )
+        grad_user = User(
+            username="dual_grad",
+            password_hash=hash_password("StuPass123"),
+            role="student",
+            student_type="硕士研究生",
+            is_active=True,
+        )
+        ug_doc = PolicyDocument(
+            title="浙江财经大学本科学生综合测评办法",
+            source_portal="open",
+            applicable_student_types=["本科生"],
+            status="effective",
+            content_hash="hash_dual_ug",
+        )
+        grad_doc = PolicyDocument(
+            title="浙江财经大学研究生荣誉称号评定办法",
+            source_portal="open",
+            applicable_student_types=["研究生"],
+            status="effective",
+            content_hash="hash_dual_grad",
+        )
+        general_doc = PolicyDocument(
+            title="浙江财经大学学生违纪处分规定",
+            source_portal="open",
+            applicable_student_types=["本科生"],
+            status="effective",
+            content_hash="hash_dual_general",
+        )
+        ug_notice = NoticeSnapshot(
+            title="关于开展本科生综合测评的通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/dual-ug-notice",
+            content="本科生综合测评通知",
+            is_expired=False,
+        )
+        grad_notice = NoticeSnapshot(
+            title="关于开展研究生荣誉称号评选的通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/dual-grad-notice",
+            content="研究生荣誉称号通知",
+            is_expired=False,
+        )
+        session.add_all(
+            [ug_user, grad_user, ug_doc, grad_doc, general_doc, ug_notice, grad_notice]
+        )
+        await session.flush()
+        checklist = ProcessChecklist(
+            process_name="综合测评与评优",
+            category="学生工作",
+            steps_json={
+                "steps": [
+                    "【本科生·综合测评】本科步骤：班级测评并公示",
+                    "【研究生·综合素质测评】研究生步骤：提交成果材料",
+                ],
+                "materials": "【本科生】本科材料；【研究生】研究生材料",
+                "location": "【本科生】所在学院；【研究生】研究生院",
+                "deadline": "【本科生】每学年9月；【研究生】每年10月",
+                "basis_clauses": (
+                    "《浙江财经大学本科学生综合测评办法》第二条；"
+                    "《浙江财经大学研究生荣誉称号评定办法》第二条；"
+                    "《浙江财经大学学生违纪处分规定》第二条"
+                ),
+            },
+            source_doc_ids=[ug_doc.id, grad_doc.id, general_doc.id],
+            source_notice_ids=[ug_notice.id, grad_notice.id],
+        )
+        session.add(checklist)
+        await session.commit()
+
+        grad_task = await create_personal_task(
+            session,
+            user=grad_user,
+            source_process_id=checklist.id,
+        )
+        grad_doc_ids = [item["id"] for item in grad_task["snapshot"]["source_docs"]]
+        assert grad_doc_ids == [grad_doc.id, general_doc.id]
+        assert [item["id"] for item in grad_task["snapshot"]["source_notices"]] == [
+            grad_notice.id
+        ]
+
+        ug_task = await create_personal_task(
+            session,
+            user=ug_user,
+            source_process_id=checklist.id,
+        )
+        ug_doc_ids = [item["id"] for item in ug_task["snapshot"]["source_docs"]]
+        assert ug_doc_ids == [ug_doc.id, general_doc.id]
+        assert [item["id"] for item in ug_task["snapshot"]["source_notices"]] == [
+            ug_notice.id
+        ]
