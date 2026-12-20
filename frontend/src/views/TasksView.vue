@@ -1144,7 +1144,7 @@ async function openTaskRecheck(task: PersonalTask): Promise<void> {
 
 function openTaskAssistance(ruleKey: string): void {
   assistance.clearPendingRestore()
-  recheckTaskId.value = null
+  recheckTaskId.value = activeTask.value?.id ?? null
   recheckRuleKey.value = ruleKey
   recheckInitialInputs.value = null
   recheckQaRecordId.value = null
@@ -1199,7 +1199,20 @@ function handleRecheckNavigateSource(): void {
 function handleRecheckTaskCreated(task: PersonalTask): void {
   recheckFlowSeq += 1
   freshness.bumpTasks()
+  const previousTask = tasks.value.find((item) => item.id === task.id) ?? null
+  const replacedEvaluationId =
+    previousTask &&
+    previousTask.source_evaluation_id !== null &&
+    previousTask.source_evaluation_id !== task.source_evaluation_id
+      ? previousTask.source_evaluation_id
+      : null
   replaceTaskInList(task)
+  // 后端已删除被替代的旧核对报告，先本地移除避免其作为独立「仅核对」条目闪现
+  if (replacedEvaluationId !== null) {
+    evaluations.value = evaluations.value.filter(
+      (item) => item.id !== replacedEvaluationId,
+    )
+  }
   const nextKey = `task-${task.id}`
   if (!filteredEntries.value.some((entry) => entry.key === nextKey)) {
     entryFilter.value = 'all'
@@ -1209,7 +1222,17 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   recheckDrawerVisible.value = false
   reconcileSelection(nextKey)
   syncRouteQuery()
-  void loadWorkspace(true)
+  void loadWorkspace(true).then(() => {
+    const entry = findEntryByTaskId(task.id)
+    if (entry) {
+      if (!filteredEntries.value.some((item) => item.key === entry.key)) {
+        entryFilter.value = 'all'
+      }
+      activeEntryKey.value = entry.key
+      reconcileSelection(entry.key)
+      syncRouteQuery()
+    }
+  })
 }
 
 function handleReportRecheck(): void {

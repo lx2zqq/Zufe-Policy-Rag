@@ -470,7 +470,8 @@ async def create_evaluation(
     await db.commit()
     await db.refresh(evaluation)
     detail = await serialize_evaluation_detail(db, evaluation, items=db_items)
-    if task_id is not None:
+    # 草稿暂存不能同步覆盖原事项，否则会因核对未完成触发 400
+    if task_id is not None and not evaluation.is_draft:
         await sync_task_to_evaluation(
             db,
             user=user,

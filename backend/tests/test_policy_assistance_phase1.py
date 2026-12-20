@@ -1253,6 +1253,66 @@ async def test_recheck_saves_and_updates_task_in_place(
 
 
 @pytest.mark.asyncio
+async def test_draft_save_with_task_id_keeps_existing_task(
+    assistance_db: async_sessionmaker[AsyncSession],
+    assistance_client: AsyncClient,
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+    h1 = _auth_header(seeded["stu1_token"])
+
+    first_eval_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={"rule_key": "defer_exam", "inputs": _defer_medical_inputs()},
+    )
+    assert first_eval_resp.status_code == 200
+    first_eval = first_eval_resp.json()
+    assert first_eval["is_draft"] is False
+
+    task_resp = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": first_eval["id"]},
+    )
+    assert task_resp.status_code == 200
+    task = task_resp.json()
+    task_id = task["id"]
+
+    # 已有事项 + 不完整输入 + task_id（且该规则无旧草稿）：仅暂存草稿，不触发同步 400
+    draft_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": {
+                "student_type": "本科生",
+                "course_category": "normal_final",
+            },
+            "task_id": task_id,
+        },
+    )
+    assert draft_resp.status_code == 200
+    draft = draft_resp.json()
+    assert draft["is_draft"] is True
+    assert draft["overall_status"] == "incomplete"
+    assert draft["id"] != first_eval["id"]
+
+    # 原事项（含关联报告、快照、子项与时间戳）保持不变
+    fetched = await assistance_client.get(
+        f"/api/v1/me/tasks/{task_id}",
+        headers=h1,
+    )
+    assert fetched.status_code == 200
+    assert fetched.json() == task
+
+    kept_eval = await assistance_client.get(
+        f"/api/v1/assistance/evaluations/{first_eval['id']}",
+        headers=h1,
+    )
+    assert kept_eval.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_delete_task_with_optional_evaluation_cascade(
     assistance_db: async_sessionmaker[AsyncSession],
     assistance_client: AsyncClient,
