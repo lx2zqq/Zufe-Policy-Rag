@@ -103,6 +103,7 @@ async def save_evaluation(
         rule_key=payload.rule_key,
         raw_input=payload.inputs,
         qa_record_id=payload.qa_record_id,
+        task_id=payload.task_id,
     )
     return EvaluationDetailResponse.model_validate(data)
 
@@ -174,6 +175,13 @@ async def create_task(
         process_name=payload.process_name,
         due_at=payload.due_at,
         note=payload.note,
+        items=(
+            [item.model_dump() for item in payload.items]
+            if payload.items is not None
+            else None
+        ),
+        task_id=payload.task_id,
+        delete_replaced_evaluation=payload.delete_replaced_evaluation,
     )
     return PersonalTaskResponse.model_validate(data)
 
@@ -265,6 +273,7 @@ async def patch_task_item(
 )
 async def delete_task(
     task_id: int,
+    delete_evaluation: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Response:
@@ -272,5 +281,6 @@ async def delete_task(
         db,
         user_id=current_user.id,
         task_id=task_id,
+        delete_evaluation=delete_evaluation,
     )
     return Response(status_code=204)

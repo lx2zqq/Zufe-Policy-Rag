@@ -6,6 +6,7 @@ export interface PendingDrawerRestore {
   ruleKey: string
   qaRecordId: number | null
   initialInputs: Record<string, unknown> | null
+  updateTaskId?: number | null
 }
 
 const DRAFTS_STORAGE_KEY = 'zufe_policy_assistance_drafts_v1'
@@ -84,6 +85,8 @@ function readStoredRestore(): PendingDrawerRestore | null {
       initialInputs: isPlainRecord(parsed.initialInputs)
         ? { ...parsed.initialInputs }
         : null,
+      updateTaskId:
+        typeof parsed.updateTaskId === 'number' ? parsed.updateTaskId : null,
     }
   } catch {
     return null
@@ -136,6 +139,7 @@ export const useAssistanceStore = defineStore('assistance', () => {
       ruleKey: context.ruleKey,
       qaRecordId: context.qaRecordId,
       initialInputs: context.initialInputs ? { ...context.initialInputs } : null,
+      updateTaskId: context.updateTaskId ?? null,
     }
     persistRestore(pendingRestore.value)
   }

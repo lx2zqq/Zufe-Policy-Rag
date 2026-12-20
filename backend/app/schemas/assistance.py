@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.services.policy_assistance.schemas import (
     DISCLAIMER_TEXT,
@@ -79,6 +79,8 @@ class CreateEvaluationRequest(BaseModel):
     rule_key: str = Field(min_length=1, max_length=100)
     inputs: dict[str, Any] = Field(default_factory=dict)
     qa_record_id: int | None = Field(default=None, ge=1)
+    # 传入已有事项 id 时，完整核对保存后将原事项原地同步到本次核对报告。
+    task_id: int | None = Field(default=None, ge=1)
 
 
 class EvaluationSummaryItem(BaseModel):
@@ -124,6 +126,22 @@ class EvaluationDetailResponse(BaseModel):
     created_at: datetime
 
 
+class CustomTaskItemInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=200)
+    item_type: Literal["material", "step", "verify"] = "step"
+    required: bool = True
+
+    @field_validator("label")
+    @classmethod
+    def _strip_label(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("子项内容不能为空")
+        return trimmed
+
+
 class CreateTaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -132,6 +150,16 @@ class CreateTaskRequest(BaseModel):
     process_name: str | None = Field(default=None, max_length=200)
     due_at: datetime | None = None
     note: str | None = Field(default=None, max_length=1000)
+    # 仅手动新建事项时生效：按顺序生成自定义待办子项，最多 20 项。
+    items: list[CustomTaskItemInput] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=20,
+    )
+    # 传入已有事项 id 时，将原事项原地更新到新的核对报告，而不是新建一条。
+    task_id: int | None = Field(default=None, ge=1)
+    # 原地更新后是否清理被替代且已无事项引用的旧核对报告。
+    delete_replaced_evaluation: bool = True
 
 
 class UpdateTaskRequest(BaseModel):

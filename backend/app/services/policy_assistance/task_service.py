@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -178,6 +178,36 @@ def _filter_steps_by_audience(
     return filtered or valid_steps
 
 
+def _filter_prefixed_text_by_audience(
+    text: str,
+    audience: str | None,
+) -> str:
+    """按【...】标签裁剪地点/时限文本，保留命中的标签以区分适用口径。"""
+
+    if not text or text == MISSING_VALUE:
+        return ""
+    if audience is None:
+        return text
+    segments = _split_prefixed_segments(text)
+    if not any(label for label, _ in segments):
+        return text
+    kept = [
+        (label, body)
+        for label, body in segments
+        if label is None or _keep_for_audience(label, audience)
+    ]
+    if not kept:
+        kept = segments
+    rendered: list[str] = []
+    for label, body in kept:
+        # 相邻标签切分时 body 末尾会带上原句分隔符，清理后统一用“；”拼接。
+        content = body.strip().strip("；;。").strip()
+        if not content:
+            continue
+        rendered.append(f"{label}：{content}" if label else content)
+    return "；".join(rendered) if rendered else text
+
+
 async def _load_process_source_links(
     db: AsyncSession,
     checklist: ProcessChecklist,
@@ -280,13 +310,19 @@ def _items_from_process(
         )
         order += 10
 
-    deadline = str(fields.get("deadline") or "").strip()
-    location = str(fields.get("location") or "").strip()
-    if (deadline and deadline != MISSING_VALUE) or (location and location != MISSING_VALUE):
+    deadline = _filter_prefixed_text_by_audience(
+        str(fields.get("deadline") or "").strip(),
+        audience,
+    )
+    location = _filter_prefixed_text_by_audience(
+        str(fields.get("location") or "").strip(),
+        audience,
+    )
+    if deadline or location:
         parts = []
-        if location and location != MISSING_VALUE:
+        if location:
             parts.append(f"地点：{location}")
-        if deadline and deadline != MISSING_VALUE:
+        if deadline:
             parts.append(f"时限：{deadline}")
         generated.append(
             {
@@ -374,43 +410,66 @@ async def _persist_personal_task(
     return _serialize_task(task, loaded_items.get(task.id, []))
 
 
-async def create_task_from_evaluation(
+async def _resolve_snapshot_process_id(
     db: AsyncSession,
-    *,
-    user: User,
-    evaluation_id: int,
-    process_name: str | None = None,
-    due_at: datetime | None = None,
-    source_process_id: int | None = None,
+    snapshot: dict[str, Any],
+) -> int | None:
+    snapshot_process_id = snapshot.get("process_id")
+    if snapshot_process_id is None:
+        return None
+    try:
+        candidate_process_id = int(snapshot_process_id)
+    except (TypeError, ValueError):
+        return None
+    if await db.get(ProcessChecklist, candidate_process_id) is not None:
+        return candidate_process_id
+    return None
+
+
+def _resolved_task_name(snapshot: dict[str, Any], process_name: str | None) -> str:
+    return (
+        (process_name or "").strip()
+        or str(snapshot.get("default_process_name") or "")
+        or str(snapshot.get("title") or "政策办理事项")
+    )
+
+
+def _item_templates_from_snapshot(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    item_templates = list(snapshot.get("recommended_items") or [])
+    if item_templates:
+        return item_templates
+    return [
+        {
+            "item_key": "eval_followup_verify",
+            "item_type": "verify",
+            "label": "对照核对报告中的依据条款与提示联系学院教学办/学办确认后续安排",
+            "required": True,
+            "source_keys": [],
+            "sort_order": 10,
+        }
+    ]
+
+
+def _task_snapshot_from_evaluation(
+    evaluation: PolicyEvaluation,
+    snapshot: dict[str, Any],
 ) -> dict[str, Any]:
-    evaluation = await db.scalar(
-        select(PolicyEvaluation).where(
-            PolicyEvaluation.id == evaluation_id,
-            PolicyEvaluation.user_id == user.id,
-        )
-    )
-    if evaluation is None:
-        raise AppError(404, "EVALUATION_NOT_FOUND", "关联核对报告不存在")
+    return {
+        "rule_key": snapshot.get("rule_key"),
+        "revision": snapshot.get("revision"),
+        "rule_title": snapshot.get("title"),
+        "overall_status": evaluation.overall_status,
+        "result_summary": evaluation.result_summary,
+        "sources": list(snapshot.get("sources") or []),
+        "advisory_notes": list(snapshot.get("advisory_notes") or []),
+    }
 
-    explicit_process_id: int | None = None
-    if source_process_id is not None:
-        explicit_checklist = await db.get(ProcessChecklist, source_process_id)
-        if explicit_checklist is None:
-            raise AppError(404, "PROCESS_NOT_FOUND", "关联办事流程清单不存在")
-        explicit_process_id = explicit_checklist.id
 
-    # 已关联事项允许正常查看，不受后续来源漂移阻断。
-    existing = await db.scalar(
-        select(PersonalTask).where(
-            PersonalTask.user_id == user.id,
-            PersonalTask.source_evaluation_id == evaluation.id,
-        )
-    )
-    if existing is not None:
-        items_map = await _load_task_items(db, [existing.id])
-        return _serialize_task(existing, items_map.get(existing.id, []))
-
-    snapshot = dict(evaluation.rule_snapshot_json or {})
+async def _ensure_evaluation_complete(
+    db: AsyncSession,
+    evaluation: PolicyEvaluation,
+    snapshot: dict[str, Any],
+) -> None:
     missing_fields = list(snapshot.get("missing_fields") or [])
     missing_item_key = await db.scalar(
         select(PolicyEvaluationItem.condition_key)
@@ -433,19 +492,248 @@ async def create_task_from_evaluation(
             detail={"missing_fields": missing_fields},
         )
 
+
+async def _delete_evaluation_if_unreferenced(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    evaluation_id: int,
+) -> bool:
+    referenced_task_id = await db.scalar(
+        select(PersonalTask.id)
+        .where(
+            PersonalTask.user_id == user_id,
+            PersonalTask.source_evaluation_id == evaluation_id,
+        )
+        .limit(1)
+    )
+    if referenced_task_id is not None:
+        return False
+    evaluation = await db.scalar(
+        select(PolicyEvaluation).where(
+            PolicyEvaluation.id == evaluation_id,
+            PolicyEvaluation.user_id == user_id,
+        )
+    )
+    if evaluation is None:
+        return False
+    await db.execute(
+        delete(PolicyEvaluationItem).where(
+            PolicyEvaluationItem.evaluation_id == evaluation.id
+        )
+    )
+    await db.delete(evaluation)
+    return True
+
+
+async def _update_personal_task_from_evaluation(
+    db: AsyncSession,
+    *,
+    user: User,
+    task: PersonalTask,
+    evaluation: PolicyEvaluation,
+    snapshot: dict[str, Any],
+    resolved_name: str,
+    resolved_process_id: int | None,
+    item_templates: list[dict[str, Any]],
+    delete_replaced_evaluation: bool,
+) -> dict[str, Any]:
+    user_id = user.id
+    old_evaluation_id = task.source_evaluation_id
+    old_items = list(
+        await db.scalars(
+            select(PersonalTaskItem).where(PersonalTaskItem.task_id == task.id)
+        )
+    )
+    old_done_by_key = {
+        item.item_key: item for item in old_items if item.status == "done"
+    }
+    task.process_name = resolved_name[:200]
+    task.scenario = snapshot.get("scenario")
+    task.source_evaluation_id = evaluation.id
+    task.source_process_id = resolved_process_id
+    task.snapshot_json = _task_snapshot_from_evaluation(evaluation, snapshot)
+    task.updated_at = datetime.now(UTC)
+    await db.execute(
+        delete(PersonalTaskItem).where(PersonalTaskItem.task_id == task.id)
+    )
+    new_items: list[PersonalTaskItem] = []
+    for tpl in item_templates:
+        item_key = str(tpl["item_key"])[:100]
+        item_type = str(tpl["item_type"])
+        label = str(tpl["label"])[:500]
+        required = bool(tpl.get("required", True))
+        previous = old_done_by_key.get(item_key)
+        # 仅对内容完全一致的子项保留勾选状态，避免规则变化后误标为已完成。
+        preserved_done = (
+            previous is not None
+            and previous.item_type == item_type
+            and previous.label == label
+            and previous.required == required
+        )
+        new_items.append(
+            PersonalTaskItem(
+                task_id=task.id,
+                item_key=item_key,
+                item_type=item_type,
+                label=label,
+                required=required,
+                status="done" if preserved_done else "pending",
+                source_keys_json=list(tpl.get("source_keys") or []),
+                sort_order=int(tpl.get("sort_order", 0)),
+            )
+        )
+    db.add_all(new_items)
+    await db.flush()
+    if (
+        delete_replaced_evaluation
+        and old_evaluation_id is not None
+        and old_evaluation_id != evaluation.id
+    ):
+        await _delete_evaluation_if_unreferenced(
+            db,
+            user_id=user_id,
+            evaluation_id=old_evaluation_id,
+        )
+    await db.commit()
+    await db.refresh(task)
+    loaded_items = await _load_task_items(db, [task.id])
+    return _serialize_task(task, loaded_items.get(task.id, []))
+
+
+async def sync_task_to_evaluation(
+    db: AsyncSession,
+    *,
+    user: User,
+    task_id: int,
+    evaluation_id: int,
+    process_name: str | None = None,
+    delete_replaced_evaluation: bool = True,
+) -> dict[str, Any]:
+    """将已有事项原地同步到新的核对报告，并刷新快照与子项。"""
+
+    task = await db.scalar(
+        select(PersonalTask).where(
+            PersonalTask.id == task_id,
+            PersonalTask.user_id == user.id,
+        )
+    )
+    if task is None:
+        raise AppError(404, "TASK_NOT_FOUND", "个人办理事项不存在")
+    evaluation = await db.scalar(
+        select(PolicyEvaluation).where(
+            PolicyEvaluation.id == evaluation_id,
+            PolicyEvaluation.user_id == user.id,
+        )
+    )
+    if evaluation is None:
+        raise AppError(404, "EVALUATION_NOT_FOUND", "关联核对报告不存在")
+    if task.source_evaluation_id == evaluation.id:
+        items_map = await _load_task_items(db, [task.id])
+        return _serialize_task(task, items_map.get(task.id, []))
+
+    snapshot = dict(evaluation.rule_snapshot_json or {})
+    await _ensure_evaluation_complete(db, evaluation, snapshot)
+    other_task_id = await db.scalar(
+        select(PersonalTask.id)
+        .where(
+            PersonalTask.user_id == user.id,
+            PersonalTask.source_evaluation_id == evaluation.id,
+            PersonalTask.id != task.id,
+        )
+        .limit(1)
+    )
+    if other_task_id is not None:
+        raise AppError(
+            409,
+            "EVALUATION_ALREADY_LINKED",
+            "该核对报告已关联其他办理事项",
+        )
+    source_changed, reasons = await check_snapshot_source_changed(db, snapshot)
+    if source_changed:
+        raise AppError(
+            409,
+            "SOURCE_CHANGED",
+            "关联政策或通知依据已变更，请重新核对后再同步办理事项",
+            detail={"reasons": reasons},
+        )
+    resolved_process_id = await _resolve_snapshot_process_id(db, snapshot)
+    resolved_name = _resolved_task_name(snapshot, process_name)
+    item_templates = _item_templates_from_snapshot(snapshot)
+    return await _update_personal_task_from_evaluation(
+        db,
+        user=user,
+        task=task,
+        evaluation=evaluation,
+        snapshot=snapshot,
+        resolved_name=resolved_name,
+        resolved_process_id=resolved_process_id,
+        item_templates=item_templates,
+        delete_replaced_evaluation=delete_replaced_evaluation,
+    )
+
+
+async def create_task_from_evaluation(
+    db: AsyncSession,
+    *,
+    user: User,
+    evaluation_id: int,
+    process_name: str | None = None,
+    due_at: datetime | None = None,
+    source_process_id: int | None = None,
+    task_id: int | None = None,
+    delete_replaced_evaluation: bool = True,
+) -> dict[str, Any]:
+    evaluation = await db.scalar(
+        select(PolicyEvaluation).where(
+            PolicyEvaluation.id == evaluation_id,
+            PolicyEvaluation.user_id == user.id,
+        )
+    )
+    if evaluation is None:
+        raise AppError(404, "EVALUATION_NOT_FOUND", "关联核对报告不存在")
+
+    explicit_process_id: int | None = None
+    if source_process_id is not None:
+        explicit_checklist = await db.get(ProcessChecklist, source_process_id)
+        if explicit_checklist is None:
+            raise AppError(404, "PROCESS_NOT_FOUND", "关联办事流程清单不存在")
+        explicit_process_id = explicit_checklist.id
+
+    target_task: PersonalTask | None = None
+    if task_id is not None:
+        target_task = await db.scalar(
+            select(PersonalTask).where(
+                PersonalTask.id == task_id,
+                PersonalTask.user_id == user.id,
+            )
+        )
+        if target_task is None:
+            raise AppError(404, "TASK_NOT_FOUND", "个人办理事项不存在")
+
+    # 已关联事项允许正常查看，不受后续来源漂移阻断。
+    existing = await db.scalar(
+        select(PersonalTask).where(
+            PersonalTask.user_id == user.id,
+            PersonalTask.source_evaluation_id == evaluation.id,
+        )
+    )
+    if existing is not None:
+        if target_task is not None and existing.id != target_task.id:
+            raise AppError(
+                409,
+                "EVALUATION_ALREADY_LINKED",
+                "该核对报告已关联其他办理事项",
+            )
+        items_map = await _load_task_items(db, [existing.id])
+        return _serialize_task(existing, items_map.get(existing.id, []))
+
+    snapshot = dict(evaluation.rule_snapshot_json or {})
+    await _ensure_evaluation_complete(db, evaluation, snapshot)
+
     resolved_process_id: int | None = explicit_process_id
-    if source_process_id is None:
-        snapshot_process_id = snapshot.get("process_id")
-        if snapshot_process_id is not None:
-            try:
-                candidate_process_id = int(snapshot_process_id)
-            except (TypeError, ValueError):
-                candidate_process_id = None
-            if (
-                candidate_process_id is not None
-                and await db.get(ProcessChecklist, candidate_process_id) is not None
-            ):
-                resolved_process_id = candidate_process_id
+    if resolved_process_id is None:
+        resolved_process_id = await _resolve_snapshot_process_id(db, snapshot)
 
     source_changed, reasons = await check_snapshot_source_changed(db, snapshot)
     if source_changed:
@@ -456,38 +744,26 @@ async def create_task_from_evaluation(
             detail={"reasons": reasons},
         )
 
-    resolved_name = (
-        (process_name or "").strip()
-        or str(snapshot.get("default_process_name") or "")
-        or str(snapshot.get("title") or "政策办理事项")
-    )
-    resolved_scenario = snapshot.get("scenario")
-    item_templates = list(snapshot.get("recommended_items") or [])
-    if not item_templates:
-        item_templates = [
-            {
-                "item_key": "eval_followup_verify",
-                "item_type": "verify",
-                "label": "对照核对报告中的依据条款与提示联系学院教学办/学办确认后续安排",
-                "required": True,
-                "source_keys": [],
-                "sort_order": 10,
-            }
-        ]
-    task_snapshot = {
-        "rule_key": snapshot.get("rule_key"),
-        "revision": snapshot.get("revision"),
-        "rule_title": snapshot.get("title"),
-        "overall_status": evaluation.overall_status,
-        "result_summary": evaluation.result_summary,
-        "sources": list(snapshot.get("sources") or []),
-        "advisory_notes": list(snapshot.get("advisory_notes") or []),
-    }
+    resolved_name = _resolved_task_name(snapshot, process_name)
+    item_templates = _item_templates_from_snapshot(snapshot)
+    if target_task is not None:
+        return await _update_personal_task_from_evaluation(
+            db,
+            user=user,
+            task=target_task,
+            evaluation=evaluation,
+            snapshot=snapshot,
+            resolved_name=resolved_name,
+            resolved_process_id=resolved_process_id,
+            item_templates=item_templates,
+            delete_replaced_evaluation=delete_replaced_evaluation,
+        )
+    task_snapshot = _task_snapshot_from_evaluation(evaluation, snapshot)
     return await _persist_personal_task(
         db,
         user=user,
         resolved_name=resolved_name,
-        resolved_scenario=resolved_scenario,
+        resolved_scenario=snapshot.get("scenario"),
         due_at=due_at,
         source_evaluation_id=evaluation.id,
         source_process_id=resolved_process_id,
@@ -505,7 +781,24 @@ async def create_personal_task(
     process_name: str | None = None,
     due_at: datetime | None = None,
     note: str | None = None,
+    items: list[dict[str, Any]] | None = None,
+    task_id: int | None = None,
+    delete_replaced_evaluation: bool = True,
 ) -> dict[str, Any]:
+    if task_id is not None and source_evaluation_id is None:
+        raise AppError(
+            422,
+            "TASK_UPDATE_REQUIRES_EVALUATION",
+            "原地更新个人事项仅支持关联核对报告",
+        )
+    if items is not None and (
+        source_evaluation_id is not None or source_process_id is not None
+    ):
+        raise AppError(
+            422,
+            "CUSTOM_ITEMS_NOT_ALLOWED",
+            "自定义子项仅支持手动新建个人事项",
+        )
     if source_evaluation_id is None and source_process_id is None and not (
         process_name and process_name.strip()
     ):
@@ -523,6 +816,8 @@ async def create_personal_task(
             process_name=process_name,
             due_at=due_at,
             source_process_id=source_process_id,
+            task_id=task_id,
+            delete_replaced_evaluation=delete_replaced_evaluation,
         )
 
     if source_process_id is not None:
@@ -564,16 +859,35 @@ async def create_personal_task(
         resolved_name = str(process_name).strip()
         resolved_scenario = None
         resolved_process_id = None
-        item_templates = [
-            {
-                "item_key": "custom_prepare",
-                "item_type": "step",
-                "label": f"完成「{resolved_name}」相关准备与办理",
-                "required": True,
-                "source_keys": [],
-                "sort_order": 10,
-            }
-        ]
+        if items:
+            item_templates = []
+            for idx, item in enumerate(items, start=1):
+                label = str(item.get("label") or "").strip()
+                if not label:
+                    continue
+                item_templates.append(
+                    {
+                        "item_key": f"custom_item_{idx}",
+                        "item_type": str(item.get("item_type") or "step"),
+                        "label": label,
+                        "required": bool(item.get("required", True)),
+                        "source_keys": [],
+                        "sort_order": idx * 10,
+                    }
+                )
+            if not item_templates:
+                raise AppError(422, "CUSTOM_ITEMS_EMPTY", "自定义子项内容不能为空")
+        else:
+            item_templates = [
+                {
+                    "item_key": "custom_prepare",
+                    "item_type": "step",
+                    "label": f"完成「{resolved_name}」相关准备与办理",
+                    "required": True,
+                    "source_keys": [],
+                    "sort_order": 10,
+                }
+            ]
         task_snapshot = {"custom": True}
         if note and note.strip():
             task_snapshot["note"] = note.strip()
@@ -698,6 +1012,7 @@ async def delete_user_task(
     *,
     user_id: int,
     task_id: int,
+    delete_evaluation: bool = False,
 ) -> None:
     task = await db.scalar(
         select(PersonalTask).where(
@@ -707,5 +1022,14 @@ async def delete_user_task(
     )
     if task is None:
         raise AppError(404, "TASK_NOT_FOUND", "个人办理事项不存在")
+    evaluation_id = task.source_evaluation_id
+    await db.execute(delete(PersonalTaskItem).where(PersonalTaskItem.task_id == task.id))
     await db.delete(task)
+    await db.flush()
+    if delete_evaluation and evaluation_id is not None:
+        await _delete_evaluation_if_unreferenced(
+            db,
+            user_id=user_id,
+            evaluation_id=evaluation_id,
+        )
     await db.commit()

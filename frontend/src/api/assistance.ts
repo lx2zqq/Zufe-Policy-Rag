@@ -332,11 +332,13 @@ export async function saveEvaluation(payload: {
   rule_key: string
   inputs: Record<string, unknown>
   qa_record_id?: number | null
+  task_id?: number | null
 }): Promise<EvaluationDetailResponse> {
   const { data } = await http.post<EvaluationDetailResponse>('/assistance/evaluations', {
     rule_key: payload.rule_key,
     inputs: payload.inputs,
     ...(payload.qa_record_id ? { qa_record_id: payload.qa_record_id } : {}),
+    ...(payload.task_id ? { task_id: payload.task_id } : {}),
   })
   return data
 }

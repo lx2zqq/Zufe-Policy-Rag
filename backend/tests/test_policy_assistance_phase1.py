@@ -1021,3 +1021,301 @@ async def test_save_evaluation_reuses_incomplete_draft_and_dedupes_completed(
             )
         )
         assert len(completed) == 1
+
+
+@pytest.mark.asyncio
+async def test_custom_task_create_with_items_and_validation(
+    assistance_db: async_sessionmaker[AsyncSession],
+    assistance_client: AsyncClient,
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+    h1 = _auth_header(seeded["stu1_token"])
+
+    created_resp = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={
+            "process_name": "自建材料办理",
+            "due_at": "2026-12-30T15:59:00Z",
+            "note": "按清单逐项准备",
+            "items": [
+                {
+                    "label": "  准备身份证复印件  ",
+                    "item_type": "material",
+                    "required": True,
+                },
+                {"label": "到学院提交申请", "item_type": "step"},
+                {
+                    "label": "确认受理结果",
+                    "item_type": "verify",
+                    "required": False,
+                },
+            ],
+        },
+    )
+    assert created_resp.status_code == 200
+    body = created_resp.json()
+    assert [item["label"] for item in body["items"]] == [
+        "准备身份证复印件",
+        "到学院提交申请",
+        "确认受理结果",
+    ]
+    assert [item["item_type"] for item in body["items"]] == [
+        "material",
+        "step",
+        "verify",
+    ]
+    assert [item["required"] for item in body["items"]] == [True, True, False]
+    assert [item["item_key"] for item in body["items"]] == [
+        "custom_item_1",
+        "custom_item_2",
+        "custom_item_3",
+    ]
+    assert body["progress"] == {
+        "total": 3,
+        "done": 0,
+        "required_total": 2,
+        "required_done": 0,
+    }
+
+    # 未传 items 时保持旧版单条默认子项兜底。
+    fallback_resp = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"process_name": "未填子项的自建事项"},
+    )
+    assert fallback_resp.status_code == 200
+    assert [item["item_key"] for item in fallback_resp.json()["items"]] == [
+        "custom_prepare"
+    ]
+
+    # 非手动新建来源不允许携带自定义子项。
+    not_allowed = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={
+            "source_process_id": seeded["checklist_id"],
+            "items": [{"label": "不应被接受"}],
+        },
+    )
+    assert not_allowed.status_code == 422
+    assert not_allowed.json()["code"] == "CUSTOM_ITEMS_NOT_ALLOWED"
+
+    invalid_payloads = [
+        [],
+        [{"label": "   "}],
+        [{"label": f"子项{i}", "item_type": "step"} for i in range(21)],
+        [{"label": "长度超限" * 61}],
+    ]
+    for bad_items in invalid_payloads:
+        bad_resp = await assistance_client.post(
+            "/api/v1/me/tasks",
+            headers=h1,
+            json={"process_name": "校验失败事项", "items": bad_items},
+        )
+        assert bad_resp.status_code == 422
+
+
+def _defer_medical_inputs() -> dict[str, Any]:
+    return {
+        "student_type": "本科生",
+        "course_category": "normal_final",
+        "exam_timing": "before_exam",
+        "defer_reason": "medical",
+        "medical_proof_level": "tertiary_hospital",
+    }
+
+
+def _defer_school_event_inputs() -> dict[str, Any]:
+    return {
+        "student_type": "本科生",
+        "course_category": "normal_final",
+        "exam_timing": "before_exam",
+        "defer_reason": "school_event",
+        "has_org_proof": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_recheck_saves_and_updates_task_in_place(
+    assistance_db: async_sessionmaker[AsyncSession],
+    assistance_client: AsyncClient,
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+    h1 = _auth_header(seeded["stu1_token"])
+
+    first_eval_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={"rule_key": "defer_exam", "inputs": _defer_medical_inputs()},
+    )
+    assert first_eval_resp.status_code == 200
+    first_eval = first_eval_resp.json()
+
+    task_resp = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": first_eval["id"]},
+    )
+    assert task_resp.status_code == 200
+    task = task_resp.json()
+    task_id = task["id"]
+
+    patched_task = await assistance_client.patch(
+        f"/api/v1/me/tasks/{task_id}",
+        headers=h1,
+        json={"status": "preparing", "due_at": "2027-01-10T15:59:00Z"},
+    )
+    assert patched_task.status_code == 200
+    first_item_id = task["items"][0]["id"]
+    patched_item = await assistance_client.patch(
+        f"/api/v1/me/tasks/{task_id}/items/{first_item_id}",
+        headers=h1,
+        json={"status": "done"},
+    )
+    assert patched_item.status_code == 200
+
+    # 保存新核对报告时携带 task_id，应原地更新事项并清理旧报告。
+    rechecked_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={
+            "rule_key": "defer_exam",
+            "inputs": _defer_school_event_inputs(),
+            "task_id": task_id,
+        },
+    )
+    assert rechecked_resp.status_code == 200
+    rechecked_eval = rechecked_resp.json()
+    assert rechecked_eval["id"] != first_eval["id"]
+
+    fetched = await assistance_client.get(
+        f"/api/v1/me/tasks/{task_id}",
+        headers=h1,
+    )
+    assert fetched.status_code == 200
+    updated = fetched.json()
+    assert updated["id"] == task_id
+    assert updated["status"] == "preparing"
+    assert updated["due_at"].startswith("2027-01-10")
+    assert updated["source_evaluation_id"] == rechecked_eval["id"]
+    assert updated["snapshot"]["result_summary"] == rechecked_eval["result_summary"]
+    assert [item["item_key"] for item in updated["items"]] == [
+        item["item_key"] for item in rechecked_eval["recommended_items"]
+    ]
+    assert [item["label"] for item in updated["items"]] == [
+        item["label"] for item in rechecked_eval["recommended_items"]
+    ]
+
+    old_eval = await assistance_client.get(
+        f"/api/v1/assistance/evaluations/{first_eval['id']}",
+        headers=h1,
+    )
+    assert old_eval.status_code == 404
+    summaries = await assistance_client.get(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+    )
+    assert [item["id"] for item in summaries.json()] == [rechecked_eval["id"]]
+
+    # 通过 POST /me/tasks 传 task_id 同样原地同步，重复调用保持幂等。
+    third_eval_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={"rule_key": "defer_exam", "inputs": _defer_medical_inputs()},
+    )
+    assert third_eval_resp.status_code == 200
+    third_eval = third_eval_resp.json()
+    assert third_eval["id"] != rechecked_eval["id"]
+
+    rebound = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": third_eval["id"], "task_id": task_id},
+    )
+    assert rebound.status_code == 200
+    assert rebound.json()["id"] == task_id
+    assert rebound.json()["source_evaluation_id"] == third_eval["id"]
+    assert (
+        await assistance_client.get(
+            f"/api/v1/assistance/evaluations/{rechecked_eval['id']}",
+            headers=h1,
+        )
+    ).status_code == 404
+
+    rebound_again = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": third_eval["id"], "task_id": task_id},
+    )
+    assert rebound_again.status_code == 200
+    assert rebound_again.json()["id"] == task_id
+
+
+@pytest.mark.asyncio
+async def test_delete_task_with_optional_evaluation_cascade(
+    assistance_db: async_sessionmaker[AsyncSession],
+    assistance_client: AsyncClient,
+) -> None:
+    seeded = await _seed_fixtures(assistance_db)
+    h1 = _auth_header(seeded["stu1_token"])
+
+    eval_resp = await assistance_client.post(
+        "/api/v1/assistance/evaluations",
+        headers=h1,
+        json={"rule_key": "defer_exam", "inputs": _defer_medical_inputs()},
+    )
+    assert eval_resp.status_code == 200
+    evaluation_id = eval_resp.json()["id"]
+
+    first_task = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": evaluation_id},
+    )
+    assert first_task.status_code == 200
+    first_task_id = first_task.json()["id"]
+
+    # 默认不连带删除核对报告。
+    deleted_default = await assistance_client.delete(
+        f"/api/v1/me/tasks/{first_task_id}",
+        headers=h1,
+    )
+    assert deleted_default.status_code == 204
+    assert (
+        await assistance_client.get(
+            f"/api/v1/assistance/evaluations/{evaluation_id}",
+            headers=h1,
+        )
+    ).status_code == 200
+
+    second_task = await assistance_client.post(
+        "/api/v1/me/tasks",
+        headers=h1,
+        json={"source_evaluation_id": evaluation_id},
+    )
+    assert second_task.status_code == 200
+    second_task_id = second_task.json()["id"]
+
+    deleted_with_eval = await assistance_client.delete(
+        f"/api/v1/me/tasks/{second_task_id}?delete_evaluation=true",
+        headers=h1,
+    )
+    assert deleted_with_eval.status_code == 204
+    assert (
+        await assistance_client.get(
+            f"/api/v1/assistance/evaluations/{evaluation_id}",
+            headers=h1,
+        )
+    ).status_code == 404
+    assert (await assistance_client.get("/api/v1/me/tasks", headers=h1)).json() == []
+
+    async with assistance_db() as session:
+        remaining_items = list(
+            await session.scalars(
+                select(PolicyEvaluationItem).where(
+                    PolicyEvaluationItem.evaluation_id == evaluation_id
+                )
+            )
+        )
+        assert remaining_items == []

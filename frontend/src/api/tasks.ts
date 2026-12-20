@@ -70,12 +70,21 @@ export interface PersonalTask {
   updated_at: string
 }
 
+export interface CustomTaskItemInput {
+  label: string
+  item_type: TaskItemType
+  required: boolean
+}
+
 export interface CreateTaskPayload {
   source_evaluation_id?: number
   source_process_id?: number
   process_name?: string
   due_at?: string | null
   note?: string | null
+  items?: CustomTaskItemInput[]
+  task_id?: number
+  delete_replaced_evaluation?: boolean
 }
 
 export interface UpdateTaskPayload {
@@ -135,6 +144,11 @@ export async function updateTaskItem(
   return data
 }
 
-export async function deleteTask(taskId: number): Promise<void> {
-  await http.delete(`/me/tasks/${taskId}`)
+export async function deleteTask(
+  taskId: number,
+  options: { deleteEvaluation?: boolean } = {},
+): Promise<void> {
+  await http.delete(`/me/tasks/${taskId}`, {
+    params: options.deleteEvaluation ? { delete_evaluation: true } : undefined,
+  })
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
@@ -33,10 +33,12 @@ const props = withDefaults(
     ruleKey: string | null
     qaRecordId?: number | null
     initialInputs?: Record<string, unknown> | null
+    updateTaskId?: number | null
   }>(),
   {
     qaRecordId: null,
     initialInputs: null,
+    updateTaskId: null,
   },
 )
 
@@ -528,6 +530,7 @@ async function handleSaveReport(
       rule_key: schemaData.value.rule_key,
       inputs: buildEffectiveInputs(),
       qa_record_id: props.qaRecordId,
+      task_id: props.updateTaskId,
     })
     savedEvaluation.value = detail
     freshness.bumpTasks()
@@ -555,33 +558,19 @@ async function handleGenerateTask(): Promise<void> {
     if (!evaluation) {
       return
     }
-    const task = await createTask({ source_evaluation_id: evaluation.id })
+    const task = await createTask({
+      source_evaluation_id: evaluation.id,
+      ...(props.updateTaskId ? { task_id: props.updateTaskId } : {}),
+    })
     freshness.bumpTasks()
     emit('task-created', task)
+    drawerVisible.value = false
     const taskKind =
       previewResult.value?.overall_status === 'unsatisfied'
         ? '核查清单'
         : '个人办理事项'
-    const msgHandle = ElMessage.success({
-      duration: 4500,
-      showClose: true,
-      message: h('span', { class: 'toast-with-link' }, [
-        `已生成${taskKind}`,
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'toast-jump-link',
-            onClick: () => {
-              msgHandle.close()
-              drawerVisible.value = false
-              void router.push({ path: '/tasks', query: { task: String(task.id) } })
-            },
-          },
-          '查看事项',
-        ),
-      ]),
-    })
+    ElMessage.success(`已生成${taskKind}并定位到我的事项`)
+    void router.push({ path: '/tasks', query: { task: String(task.id) } })
   } catch (error) {
     ElMessage.error(errorMessage(error, '生成个人办理事项失败'))
   } finally {

@@ -340,8 +340,8 @@ def test_items_from_process_filters_audience_and_falls_back() -> None:
                 "【体育课程】通用步骤：按通知办理",
             ],
             "materials": "【本科生】本科材料；【研究生】研究生材料；【通用】通用材料",
-            "location": MISSING_VALUE,
-            "deadline": MISSING_VALUE,
+            "location": "【本科生】学院教学办；【研究生】研究生院；【通用】行政楼",
+            "deadline": "【本科生】开学前办理；【研究生】提前一个月办理",
             "basis_clauses": MISSING_VALUE,
         },
     )
@@ -353,6 +353,14 @@ def test_items_from_process_filters_audience_and_falls_back() -> None:
     assert any("本科材料" in label for label in ug_labels)
     assert any("通用材料" in label for label in ug_labels)
     assert all("研究生材料" not in label for label in ug_labels)
+    ug_verify = next(
+        item for item in ug_items if item["item_key"] == "proc_verify_time_loc"
+    )
+    assert "学院教学办" in ug_verify["label"]
+    assert "行政楼" in ug_verify["label"]
+    assert "研究生院" not in ug_verify["label"]
+    assert "开学前办理" in ug_verify["label"]
+    assert "提前一个月办理" not in ug_verify["label"]
 
     grad_items = _items_from_process(checklist, user_student_type="硕士研究生")
     grad_labels = [item["label"] for item in grad_items]
@@ -360,19 +368,32 @@ def test_items_from_process_filters_audience_and_falls_back() -> None:
     assert all("本科步骤" not in label for label in grad_labels)
     assert any("研究生材料" in label for label in grad_labels)
     assert all("本科材料" not in label for label in grad_labels)
+    grad_verify = next(
+        item for item in grad_items if item["item_key"] == "proc_verify_time_loc"
+    )
+    assert "研究生院" in grad_verify["label"]
+    assert "行政楼" in grad_verify["label"]
+    assert "学院教学办" not in grad_verify["label"]
+    assert "提前一个月办理" in grad_verify["label"]
+    assert "开学前办理" not in grad_verify["label"]
 
     fallback_checklist = ProcessChecklist(
         process_name="研究生专属流程",
         steps_json={
             "steps": ["【研究生】仅研究生适用的步骤"],
             "materials": MISSING_VALUE,
-            "location": MISSING_VALUE,
-            "deadline": MISSING_VALUE,
+            "location": "【研究生】研究生院",
+            "deadline": "【研究生】提前一个月办理",
             "basis_clauses": MISSING_VALUE,
         },
     )
     fallback_items = _items_from_process(fallback_checklist, user_student_type="本科生")
     assert any("仅研究生适用的步骤" in item["label"] for item in fallback_items)
+    fallback_verify = next(
+        item for item in fallback_items if item["item_key"] == "proc_verify_time_loc"
+    )
+    assert "研究生院" in fallback_verify["label"]
+    assert "提前一个月办理" in fallback_verify["label"]
 
 
 @pytest.mark.asyncio

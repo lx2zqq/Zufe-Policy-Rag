@@ -9,7 +9,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
-from app.models.assistance import PolicyEvaluation, PolicyEvaluationItem, PolicyRule
+from app.models.assistance import (
+    PersonalTask,
+    PolicyEvaluation,
+    PolicyEvaluationItem,
+    PolicyRule,
+)
 from app.models.notice import ProcessChecklist
 from app.models.qa import QaRecord, QaSession
 from app.models.user import User
@@ -29,6 +34,7 @@ from app.services.policy_assistance.source_checker import (
     check_snapshot_source_changed,
     ensure_active_rule_sources_valid,
 )
+from app.services.policy_assistance.task_service import sync_task_to_evaluation
 
 
 async def list_active_scenarios(db: AsyncSession) -> list[dict[str, Any]]:
@@ -331,6 +337,7 @@ async def create_evaluation(
     rule_key: str,
     raw_input: dict[str, Any],
     qa_record_id: int | None = None,
+    task_id: int | None = None,
 ) -> dict[str, Any]:
     rule = await _get_usable_active_rule(db, rule_key)
     if qa_record_id is not None:
@@ -339,6 +346,15 @@ async def create_evaluation(
             qa_record_id=qa_record_id,
             user_id=user.id,
         )
+    if task_id is not None:
+        task_exists = await db.scalar(
+            select(PersonalTask.id).where(
+                PersonalTask.id == task_id,
+                PersonalTask.user_id == user.id,
+            )
+        )
+        if task_exists is None:
+            raise AppError(404, "TASK_NOT_FOUND", "个人办理事项不存在")
 
     output, sources = _run_rule_engine(rule, raw_input)
     actions = dict(rule.actions_json or {})
@@ -418,7 +434,15 @@ async def create_evaluation(
             if deleted_drafts:
                 await db.commit()
                 await db.refresh(latest)
-            return await serialize_evaluation_detail(db, latest)
+            detail = await serialize_evaluation_detail(db, latest)
+            if task_id is not None:
+                await sync_task_to_evaluation(
+                    db,
+                    user=user,
+                    task_id=task_id,
+                    evaluation_id=latest.id,
+                )
+            return detail
         # 补全为正式报告后清理该规则遗留的所有旧草稿
         await _delete_user_rule_drafts(
             db,
@@ -445,8 +469,16 @@ async def create_evaluation(
     db.add_all(db_items)
     await db.commit()
     await db.refresh(evaluation)
+    detail = await serialize_evaluation_detail(db, evaluation, items=db_items)
+    if task_id is not None:
+        await sync_task_to_evaluation(
+            db,
+            user=user,
+            task_id=task_id,
+            evaluation_id=evaluation.id,
+        )
 
-    return await serialize_evaluation_detail(db, evaluation, items=db_items)
+    return detail
 
 
 async def list_user_evaluations(
