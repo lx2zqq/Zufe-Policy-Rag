@@ -289,6 +289,23 @@ async def test_clean_xsgl_breadcrumbs_helpers_and_apply(
         "第一条 首页>>\n\n>>学校规章详细\n\n浙江财经大学勤工助学管理办法\n\n本办法适用本科生。",
         "第一条",
     ) == "第一条 浙江财经大学勤工助学管理办法\n\n本办法适用本科生。"
+    # 条款号后紧跟中文分隔标点且无空格时也需保留原分隔格式。
+    assert cleaner.clean_chunk_content(
+        "一、首页>>\n>>学校规章详细\n正文。",
+        "一",
+    ) == "一、正文。"
+    assert cleaner.clean_chunk_content(
+        "第一条：首页>>\n>>学校规章详细\n正文。",
+        "第一条",
+    ) == "第一条：正文。"
+    assert cleaner.clean_chunk_content(
+        "（一）首页>>\n>>学校规章详细\n正文。",
+        "（一）",
+    ) == "（一）正文。"
+    assert cleaner.clean_chunk_content(
+        "一、首页>>\n>>学校规章详细",
+        "一",
+    ) == ""
     assert cleaner.clean_chunk_content(
         "首页>>\n\n>>学校规章详细\n\n前言正文内容。",
         "前言",

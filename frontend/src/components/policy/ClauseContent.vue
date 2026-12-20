@@ -53,6 +53,16 @@ function detectParagraphLevel(text: string): ParagraphLevel {
 
 const BLOCK_START_RE =
   /^\s*(?:第\s*[一二三四五六七八九十百零〇\d]+\s*[章节条]|[一二三四五六七八九十]+[、.．]|[（(][一二三四五六七八九十\d]+[）)]|\d{1,3}[、.．)）]|附件\s*\d*|(?:注|备注)\s*[：:])/
+const CLAUSE_TRAILING_SEPARATOR_RE = /^[：:、.．)）]*$/
+
+function isClauseOnlyText(text: string, clause: string): boolean {
+  const compactClause = clause.replace(/\s+/g, '')
+  const compactText = text.replace(/\s+/g, '')
+  if (!compactClause || !compactText || !compactText.startsWith(compactClause)) {
+    return false
+  }
+  return CLAUSE_TRAILING_SEPARATOR_RE.test(compactText.slice(compactClause.length))
+}
 
 const blocks = computed<ContentBlock[]>(() =>
   parseContent(props.content, props.stripLeadingClause),
@@ -152,6 +162,16 @@ function parseContent(
   }
 
   flushParagraph()
+  const firstBlock = result[0]
+  if (
+    stripLeadingClause &&
+    result.length > 1 &&
+    firstBlock?.type === 'paragraph' &&
+    isClauseOnlyText(firstBlock.text, stripLeadingClause)
+  ) {
+    // 条款号已由左侧标签展示，跳过独立成段的重复条款号，避免重复显示。
+    result.shift()
+  }
   return result
 }
 

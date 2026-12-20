@@ -133,10 +133,25 @@ def _split_leading_clause_prefix(
     if not compact_clause:
         return None, content
     clause_pattern = r"\s*".join(re.escape(ch) for ch in compact_clause)
-    match = re.match(rf"^\s*({clause_pattern})(?:\s+|$)", content)
+    if compact_clause.endswith(("）", ")")):
+        # 右括号已构成条款号边界，允许其后直接接正文或分隔标点。
+        match = re.match(
+            rf"^\s*({clause_pattern})(?:\s*([：:、.．])\s*|\s*)",
+            content,
+        )
+    else:
+        # 兼容“一、首页>>”“第一条：首页>>”等标点紧贴条款号的无空格写法。
+        match = re.match(
+            rf"^\s*({clause_pattern})(?:\s*([：:、.．)）])\s*|\s+|$)",
+            content,
+        )
     if match is None:
         return None, content
-    return match.group(1), content[match.end() :]
+    prefix = match.group(1)
+    separator_punctuation = match.group(2)
+    if separator_punctuation:
+        prefix = f"{prefix}{separator_punctuation}"
+    return prefix, content[match.end() :]
 
 
 def clean_chunk_content(content: str, clause_number: str | None) -> str:
@@ -147,7 +162,13 @@ def clean_chunk_content(content: str, clause_number: str | None) -> str:
         cleaned_body = _strip_breadcrumb_lines(body)
         if not cleaned_body:
             return ""
-        separator = "\n" if cleaned_body.startswith("|") else " "
+        if cleaned_body.startswith("|"):
+            separator = "\n"
+        elif prefix.endswith(("：", ":", "、", ".", "．", "）", ")")):
+            # 保留原条款号自带的顿号/冒号等格式，避免额外拼接空格。
+            separator = ""
+        else:
+            separator = " "
         return f"{prefix}{separator}{cleaned_body}".strip()
     return _strip_breadcrumb_lines(content)
 

@@ -104,6 +104,9 @@ let detailRequestSeq = 0
 let compareRequestSeq = 0
 let oldSearchSeq = 0
 let newSearchSeq = 0
+let compareOptionsRequestSeq = 0
+let compareOptionsPrefetching = false
+let policyCacheEpoch = 0
 let hasAutoOpened = false
 // 记录已消费的 old/new 查询组合，避免重复执行同一对比请求。
 let appliedCompareQuery = ''
@@ -322,6 +325,8 @@ function resetScrollContainers(): void {
 }
 
 function clearPolicyCache(): void {
+  // 递增批次号，使清空前的在途元数据请求失效，避免旧权限响应回填缓存。
+  policyCacheEpoch += 1
   for (const key of Object.keys(policyCache)) {
     delete policyCache[Number(key)]
   }
@@ -346,12 +351,45 @@ async function ensurePolicyCached(docId: number | null): Promise<void> {
   if (!docId || policyCache[docId]) {
     return
   }
+  const epoch = policyCacheEpoch
   try {
     const response = await getPolicy(docId)
+    if (epoch !== policyCacheEpoch) {
+      return
+    }
     rememberPolicies([response.document])
   } catch {
     // 单篇元数据补拉失败时不阻断对比主流程。
   }
+}
+
+function isPendingReviewSelection(policyId: number | null): boolean {
+  if (!policyId) {
+    return false
+  }
+  if (policyCache[policyId]?.status === 'pending_review') {
+    return true
+  }
+  return [compareOldOptions.value, compareNewOptions.value].some((options) =>
+    options.some(
+      (policy) => policy.id === policyId && policy.status === 'pending_review',
+    ),
+  )
+}
+
+function hasPendingReviewCompareState(): boolean {
+  const current = comparison.value
+  if (
+    current &&
+    (current.old_document.status === 'pending_review' ||
+      current.new_document.status === 'pending_review')
+  ) {
+    return true
+  }
+  return (
+    isPendingReviewSelection(compareOldId.value) ||
+    isPendingReviewSelection(compareNewId.value)
+  )
 }
 
 onMounted(() => {
@@ -476,17 +514,24 @@ watch(
         queryPatch.doc = undefined
         queryPatch.clause = undefined
       }
-      if (
-        comparison.value &&
-        (comparison.value.old_document.status === 'pending_review' ||
-          comparison.value.new_document.status === 'pending_review')
-      ) {
+      if (hasPendingReviewCompareState()) {
         resetComparison()
+        compareOldId.value = null
+        compareNewId.value = null
+        queryPatch.old = undefined
+        queryPatch.new = undefined
       }
     }
     if (Object.keys(queryPatch).length) {
       patchRouteQuery(queryPatch)
     }
+    // 角色或账号切换后失效在途候选请求，避免旧权限响应回填待核验数据。
+    oldSearchSeq += 1
+    newSearchSeq += 1
+    oldOptionsLoading.value = false
+    newOptionsLoading.value = false
+    compareOptionsRequestSeq += 1
+    compareOptionsPrefetching = false
     compareOldOptions.value = []
     compareNewOptions.value = []
     clearPolicyCache()
@@ -614,6 +659,40 @@ async function searchNewPolicies(keyword: string): Promise<void> {
   }
 }
 
+async function ensureCompareOptionsLoaded(): Promise<void> {
+  if (
+    compareOldOptions.value.length ||
+    compareNewOptions.value.length ||
+    oldOptionsLoading.value ||
+    newOptionsLoading.value ||
+    compareOptionsPrefetching
+  ) {
+    return
+  }
+  compareOptionsPrefetching = true
+  const requestId = ++compareOptionsRequestSeq
+  try {
+    const response = await listPolicies({ page_size: 20 })
+    if (requestId !== compareOptionsRequestSeq) {
+      return
+    }
+    rememberPolicies(response.items)
+    // 预取返回期间若用户已触发远程搜索，只补充仍为空的候选列表。
+    if (!compareOldOptions.value.length && !oldOptionsLoading.value) {
+      compareOldOptions.value = [...response.items]
+    }
+    if (!compareNewOptions.value.length && !newOptionsLoading.value) {
+      compareNewOptions.value = [...response.items]
+    }
+  } catch {
+    // 候选初始化失败不阻断对比主流程，用户仍可通过远程搜索选择。
+  } finally {
+    if (requestId === compareOptionsRequestSeq) {
+      compareOptionsPrefetching = false
+    }
+  }
+}
+
 function scheduleSearch(): void {
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
@@ -705,18 +784,21 @@ async function openRouteComparison(): Promise<void> {
       viewMode.value = 'compare'
       compareOldId.value = oldId
       compareNewId.value = newId
+      void ensureCompareOptionsLoaded()
       void Promise.all([ensurePolicyCached(oldId), ensurePolicyCached(newId)])
     }
     return
   }
   const signature = `${oldId}-${newId}`
   if (signature === appliedCompareQuery && viewMode.value === 'compare') {
+    void ensureCompareOptionsLoaded()
     return
   }
   appliedCompareQuery = signature
   compareOldId.value = oldId
   compareNewId.value = newId
   viewMode.value = 'compare'
+  void ensureCompareOptionsLoaded()
   // 保留 mode/old/new 在 URL 中，确保刷新页面可恢复对比视图与结果。
   void Promise.all([ensurePolicyCached(oldId), ensurePolicyCached(newId)])
   await runCompare()
@@ -1008,6 +1090,7 @@ async function openCompareMode(): Promise<void> {
   const historyMode = viewMode.value === 'compare' ? 'replace' : 'push'
   viewMode.value = 'compare'
   appliedCompareQuery = currentCompareSignature()
+  void ensureCompareOptionsLoaded()
   syncCompareQuery(historyMode)
   await nextTick()
   if (compareBodyRef.value) {
@@ -1076,6 +1159,7 @@ function compareFromRelation(relation: PolicyRelationLink): void {
   compareOldId.value = relation.old_doc_id
   compareNewId.value = relation.new_doc_id
   viewMode.value = 'compare'
+  void ensureCompareOptionsLoaded()
   void runCompare(historyMode)
 }
 
@@ -1083,6 +1167,7 @@ function compareFromPair(relation: PolicyRelationLink): void {
   compareOldId.value = relation.old_doc_id
   compareNewId.value = relation.new_doc_id
   viewMode.value = 'compare'
+  void ensureCompareOptionsLoaded()
   void runCompare('replace')
 }
 
