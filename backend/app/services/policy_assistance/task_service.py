@@ -551,7 +551,9 @@ async def _update_personal_task_from_evaluation(
     task.process_name = resolved_name[:200]
     task.scenario = snapshot.get("scenario")
     task.source_evaluation_id = evaluation.id
-    task.source_process_id = resolved_process_id
+    # 新核对规则未绑定办事清单时保留原有清单关联，避免升级后与清单断链导致重复导入。
+    if resolved_process_id is not None:
+        task.source_process_id = resolved_process_id
     task.snapshot_json = _task_snapshot_from_evaluation(evaluation, snapshot)
     task.updated_at = datetime.now(UTC)
     await db.execute(
@@ -746,6 +748,19 @@ async def create_task_from_evaluation(
 
     resolved_name = _resolved_task_name(snapshot, process_name)
     item_templates = _item_templates_from_snapshot(snapshot)
+    adopted_process_task = False
+    if target_task is None and resolved_process_id is not None:
+        # 未显式指定目标事项时，同一办事清单已有关联事项则原地同步，避免生成同名事项。
+        target_task = await db.scalar(
+            select(PersonalTask)
+            .where(
+                PersonalTask.user_id == user.id,
+                PersonalTask.source_process_id == resolved_process_id,
+            )
+            .order_by(PersonalTask.updated_at.desc(), PersonalTask.id.desc())
+            .limit(1)
+        )
+        adopted_process_task = target_task is not None
     if target_task is not None:
         return await _update_personal_task_from_evaluation(
             db,
@@ -756,7 +771,10 @@ async def create_task_from_evaluation(
             resolved_name=resolved_name,
             resolved_process_id=resolved_process_id,
             item_templates=item_templates,
-            delete_replaced_evaluation=delete_replaced_evaluation,
+            # 隐式并入同清单事项时保留被替代的旧核对报告，避免另一入口的核对历史被静默删除。
+            delete_replaced_evaluation=(
+                delete_replaced_evaluation and not adopted_process_task
+            ),
         )
     task_snapshot = _task_snapshot_from_evaluation(evaluation, snapshot)
     return await _persist_personal_task(
@@ -834,6 +852,18 @@ async def create_personal_task(
             .order_by(PersonalTask.id.asc())
             .limit(1)
         )
+        if existing is None:
+            # 直接导入的通用清单若已原地升级或由核对生成，复用该事项避免再建同名通用清单。
+            existing = await db.scalar(
+                select(PersonalTask)
+                .where(
+                    PersonalTask.user_id == user.id,
+                    PersonalTask.source_process_id == source_process_id,
+                    PersonalTask.source_evaluation_id.is_not(None),
+                )
+                .order_by(PersonalTask.updated_at.desc(), PersonalTask.id.desc())
+                .limit(1)
+            )
         if existing is not None:
             items_map = await _load_task_items(db, [existing.id])
             return _serialize_task(existing, items_map.get(existing.id, []))

@@ -4,7 +4,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch }
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { listAssistanceScenarios } from '@/api/assistance'
-import type { ScenarioCatalogItem } from '@/api/assistance'
+import type { EvaluationDetailResponse, ScenarioCatalogItem } from '@/api/assistance'
 import { listProcesses } from '@/api/processes'
 import { createTask, listTasks } from '@/api/tasks'
 import type { ProcessChecklistItem } from '@/api/processes'
@@ -32,14 +32,14 @@ const processes = ref<ProcessChecklistItem[]>([])
 const scenarios = ref<ScenarioCatalogItem[]>([])
 const drawerVisible = ref(false)
 const activeRuleKey = ref<string | null>(null)
+// 打开核对抽屉时携带的原地升级目标，仅限尚未关联核对报告的直接导入事项。
+const assistanceUpdateTaskId = ref<number | null>(null)
 const importingTask = ref(false)
 const loading = ref(true)
 const loadError = ref('')
 const activeCategory = ref('全部')
 const activeId = ref<number | null>(null)
 const detailRef = ref<HTMLElement | null>(null)
-// 办事清单 id -> 直接导入生成的个人事项 id（不含核对报告生成的事项）。
-const importedTaskMap = ref<Record<number, number>>({})
 // 递增请求序号：静默刷新与用户切换并发时，只接受最后一次请求的响应。
 let loadRequestSeq = 0
 let tasksRequestSeq = 0
@@ -52,6 +52,16 @@ interface ParsedProcessStep {
   label: string | null
   text: string
 }
+
+interface ProcessTaskLink {
+  // 「已在我的事项 · 去查看」定位的事项：优先核对生成/升级后的事项，其次直接导入事项。
+  taskId: number
+  // 仅当该清单尚无核对生成事项时，记录直接导入事项 id 作为原地升级目标。
+  upgradeTaskId: number | null
+}
+
+// 办事清单 id -> 关联的个人事项信息（直接导入与核对生成/升级后的事项都参与防重映射）。
+const linkedTaskMap = ref<Record<number, ProcessTaskLink>>({})
 
 const categories = computed(() => {
   const values = Array.from(
@@ -83,12 +93,38 @@ const activeProcess = computed(
   () => processes.value.find((item) => item.id === activeId.value) ?? null,
 )
 
-const activeProcessTaskId = computed<number | null>(() => {
+const activeLinkedTask = computed<ProcessTaskLink | null>(() => {
   const process = activeProcess.value
   if (!process) {
     return null
   }
-  return importedTaskMap.value[process.id] ?? null
+  return linkedTaskMap.value[process.id] ?? null
+})
+
+const activeProcessTaskId = computed<number | null>(
+  () => activeLinkedTask.value?.taskId ?? null,
+)
+
+// 已关联核对报告的事项不作为升级目标，避免从办事清单再次核对时覆盖已有核对进度。
+const activeDirectTaskId = computed<number | null>(
+  () => activeLinkedTask.value?.upgradeTaskId ?? null,
+)
+
+const importButtonLabel = computed(() => {
+  if (importingTask.value) {
+    return '导入中…'
+  }
+  if (activeProcessTaskId.value !== null) {
+    return '已在我的事项 · 去查看'
+  }
+  return matchedScenario.value ? '直接导入通用清单' : '导入我的事项'
+})
+
+const importButtonClass = computed(() => {
+  if (activeProcessTaskId.value !== null) {
+    return 'is-imported'
+  }
+  return matchedScenario.value ? 'is-secondary' : 'is-primary'
 })
 
 const parsedSteps = computed<ParsedProcessStep[]>(() => {
@@ -264,6 +300,7 @@ onActivated(() => {
     const pending = assistance.consumePendingRestore('processes')
     if (pending && auth.isAuthenticated) {
       activeRuleKey.value = pending.ruleKey
+      assistanceUpdateTaskId.value = pending.updateTaskId ?? null
       drawerVisible.value = true
     }
   }
@@ -311,7 +348,7 @@ async function loadScenarios(): Promise<void> {
 
 async function loadImportedTasks(): Promise<void> {
   if (!auth.isAuthenticated || auth.loggingOut) {
-    importedTaskMap.value = {}
+    linkedTaskMap.value = {}
     tasksLoaded = false
     return
   }
@@ -323,18 +360,40 @@ async function loadImportedTasks(): Promise<void> {
     if (requestId !== tasksRequestSeq) {
       return
     }
-    const mapping: Record<number, number> = {}
+    // listTasks 已按更新时间倒序返回：同一清单内先遇到的就是最近更新的事项。
+    const grouped: Record<
+      number,
+      { evalTaskId: number | null; directTaskId: number | null }
+    > = {}
     for (const task of items) {
-      // 仅直接导入任务参与映射；核对报告生成的事项即使带 source_process_id 也不复用。
-      if (task.source_evaluation_id !== null || task.source_process_id === null) {
+      const processId = task.source_process_id
+      if (processId === null) {
         continue
       }
-      const processId = task.source_process_id
-      if (mapping[processId] === undefined || task.id < mapping[processId]) {
-        mapping[processId] = task.id
+      const entry = grouped[processId] ?? { evalTaskId: null, directTaskId: null }
+      if (task.source_evaluation_id === null) {
+        if (entry.directTaskId === null) {
+          entry.directTaskId = task.id
+        }
+      } else if (entry.evalTaskId === null) {
+        entry.evalTaskId = task.id
+      }
+      grouped[processId] = entry
+    }
+    const mapping: Record<number, ProcessTaskLink> = {}
+    for (const [processId, entry] of Object.entries(grouped)) {
+      const taskId = entry.evalTaskId ?? entry.directTaskId
+      if (taskId === null) {
+        continue
+      }
+      mapping[Number(processId)] = {
+        // 直接导入事项升级或由核对生成后仍保持关联，按钮不再退回「直接导入通用清单」。
+        taskId,
+        // 已存在核对生成事项时不再把直接导入事项作为升级目标，避免误覆盖核对进度。
+        upgradeTaskId: entry.evalTaskId === null ? taskId : null,
       }
     }
-    importedTaskMap.value = mapping
+    linkedTaskMap.value = mapping
   } catch {
     if (requestId === tasksRequestSeq) {
       // 失败时允许下次页面激活时重试。
@@ -454,6 +513,7 @@ function openAssistanceCheck(): void {
     return
   }
   assistance.clearPendingRestore()
+  assistanceUpdateTaskId.value = activeDirectTaskId.value
   activeRuleKey.value = matchedScenario.value.rule_key
   drawerVisible.value = true
 }
@@ -467,7 +527,20 @@ function handleAssistanceNavigateSource(): void {
     ruleKey: activeRuleKey.value,
     qaRecordId: null,
     initialInputs: null,
+    updateTaskId: assistanceUpdateTaskId.value,
   })
+}
+
+function handleAssistanceSaved(detail: EvaluationDetailResponse): void {
+  if (detail.is_draft) {
+    return
+  }
+  // 完整报告保存可能已将直接导入事项原地升级，刷新映射避免继续沿用旧升级目标。
+  void loadImportedTasks()
+}
+
+function handleAssistanceTaskCreated(): void {
+  void loadImportedTasks()
 }
 
 async function importProcessToTask(): Promise<void> {
@@ -482,8 +555,8 @@ async function importProcessToTask(): Promise<void> {
     })
     return
   }
-  const existingTaskId = importedTaskMap.value[process.id]
-  if (existingTaskId !== undefined) {
+  const existingTaskId = activeLinkedTask.value?.taskId ?? null
+  if (existingTaskId !== null) {
     void router.push({ path: '/tasks', query: { task: String(existingTaskId) } })
     return
   }
@@ -491,7 +564,15 @@ async function importProcessToTask(): Promise<void> {
   try {
     const task = await createTask({ source_process_id: process.id })
     if (typeof task.id === 'number') {
-      importedTaskMap.value = { ...importedTaskMap.value, [process.id]: task.id }
+      // 后端可能复用已升级的关联事项，只有仍为直接导入的事项才可继续作为升级目标。
+      const isDirect = task.source_evaluation_id === null
+      linkedTaskMap.value = {
+        ...linkedTaskMap.value,
+        [process.id]: {
+          taskId: task.id,
+          upgradeTaskId: isDirect ? task.id : null,
+        },
+      }
     }
     freshness.bumpTasks()
     seenTasksVersion.value = freshness.tasksVersion
@@ -613,17 +694,11 @@ const missingNoticeSourceIds = computed(() => {
             <button
               type="button"
               class="ask-button"
-              :class="{ 'is-imported': activeProcessTaskId !== null }"
+              :class="importButtonClass"
               :disabled="importingTask"
               @click="importProcessToTask"
             >
-              {{
-                importingTask
-                  ? '导入中…'
-                  : activeProcessTaskId !== null
-                    ? '已导入 · 去查看'
-                    : '导入我的事项'
-              }}
+              {{ importButtonLabel }}
             </button>
             <button type="button" class="ask-button" @click="askAboutProcess">
               在问答中咨询
@@ -775,6 +850,9 @@ const missingNoticeSourceIds = computed(() => {
     <AssistanceDrawer
       v-model="drawerVisible"
       :rule-key="activeRuleKey"
+      :update-task-id="assistanceUpdateTaskId"
+      @saved="handleAssistanceSaved"
+      @task-created="handleAssistanceTaskCreated"
       @navigate-source="handleAssistanceNavigateSource"
     />
   </section>
@@ -1015,6 +1093,33 @@ const missingNoticeSourceIds = computed(() => {
 .ask-button:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* 有核对规则时，通用清单导入作为次要入口弱化显示 */
+.ask-button.is-secondary {
+  color: var(--ink-faint);
+  background: transparent;
+  border-color: var(--line);
+}
+
+.ask-button.is-secondary:hover {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.18);
+}
+
+/* 无核对规则时，导入事项作为唯一主入口 */
+.ask-button.is-primary {
+  color: #fff;
+  background: var(--indigo);
+  border-color: var(--indigo);
+  font-weight: 600;
+}
+
+.ask-button.is-primary:hover {
+  color: #fff;
+  background: var(--indigo-deep);
+  border-color: var(--indigo-deep);
 }
 
 .ask-button.is-imported {
