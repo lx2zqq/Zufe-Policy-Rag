@@ -35,6 +35,7 @@ export interface NoticeListQuery extends PageQuery {
   semester_only?: boolean
   source_portal?: NoticeSourcePortal
   keyword?: string
+  locate_notice_id?: number
   sort_by?: NoticeSortBy
 }
 

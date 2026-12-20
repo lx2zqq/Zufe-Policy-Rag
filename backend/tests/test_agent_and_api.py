@@ -1493,6 +1493,187 @@ async def test_list_policies_locate_doc_id(
 
 
 @pytest.mark.asyncio
+async def test_list_notices_locate_notice_id(
+    api_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with api_db() as session:
+        # 12 条本学期有效通知（page_size=5 时共 3 页），来源交替 xsgl/jwc。
+        notices: list[NoticeSnapshot] = []
+        for idx in range(1, 13):
+            notices.append(
+                NoticeSnapshot(
+                    title=f"定位通知 {idx}",
+                    source_portal="jwc" if idx % 2 == 0 else "xsgl",
+                    notice_type="notice",
+                    source_url=f"https://xsgl.zufe.edu.cn/locate-{idx}.htm",
+                    publish_date=date(2026, 9, idx),
+                    # fetched_at 采用相反顺序，用于验证排序规则切换后的定位页码。
+                    fetched_at=datetime(2026, 9, 13 - idx, 8, 0, tzinfo=UTC),
+                    content=f"定位通知正文 {idx}",
+                    attachment_links=[],
+                    is_expired=False,
+                )
+            )
+        # 往期未过期通知：默认学期筛选下不可见，放开筛选后位于完整目录末尾。
+        past_notice = NoticeSnapshot(
+            title="往期通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/locate-past.htm",
+            publish_date=date(2025, 1, 10),
+            fetched_at=datetime(2025, 1, 10, 8, 0, tzinfo=UTC),
+            content="往期通知正文",
+            attachment_links=[],
+            is_expired=False,
+        )
+        # 已过期通知：默认 only_active 过滤，完整目录中排在未过期通知之后。
+        expired_notice = NoticeSnapshot(
+            title="已过期通知",
+            source_portal="jwc",
+            notice_type="notice",
+            source_url="https://jwc.zufe.edu.cn/locate-expired.htm",
+            publish_date=date(2026, 9, 5),
+            fetched_at=datetime(2026, 9, 5, 8, 0, tzinfo=UTC),
+            content="已过期通知正文",
+            attachment_links=[],
+            is_expired=True,
+        )
+        session.add_all([*notices, past_notice, expired_notice])
+        await session.commit()
+        newest_id = notices[11].id
+        oldest_id = notices[0].id
+        jwc_oldest_id = notices[1].id
+        past_id = past_notice.id
+        expired_id = expired_notice.id
+
+    state = {"user": _user(1)}
+    async with _api_client(api_db, state) as client:
+        # 1. 首页目标：即使缺省 page，也返回目标所在第 1 页。
+        first = await client.get(
+            "/api/v1/notices",
+            params={"page": 1, "page_size": 5, "locate_notice_id": newest_id},
+        )
+        assert first.status_code == 200
+        first_body = first.json()
+        assert first_body["page"] == 1
+        assert first_body["total"] == 12
+        assert first_body["pages"] == 3
+        assert newest_id in [item["id"] for item in first_body["items"]]
+
+        # 2. 跨页目标：按 publish_date 倒序，最早一条位于第 3 页。
+        cross_page = await client.get(
+            "/api/v1/notices",
+            params={"page": 1, "page_size": 5, "locate_notice_id": oldest_id},
+        )
+        assert cross_page.status_code == 200
+        cross_body = cross_page.json()
+        assert cross_body["page"] == 3
+        assert cross_body["total"] == 12
+        assert cross_body["pages"] == 3
+        assert oldest_id in [item["id"] for item in cross_body["items"]]
+
+        # 3. 按 sort_by=fetched_at 倒序时，同一条通知回到第 1 页。
+        fetched_located = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 1,
+                "page_size": 5,
+                "sort_by": "fetched_at",
+                "locate_notice_id": oldest_id,
+            },
+        )
+        assert fetched_located.status_code == 200
+        fetched_body = fetched_located.json()
+        assert fetched_body["page"] == 1
+        assert oldest_id in [item["id"] for item in fetched_body["items"]]
+
+        # 4. 携带来源筛选时，按筛选结果中的排名计算页码。
+        filtered = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 1,
+                "page_size": 2,
+                "source_portal": "jwc",
+                "locate_notice_id": jwc_oldest_id,
+            },
+        )
+        assert filtered.status_code == 200
+        filtered_body = filtered.json()
+        assert filtered_body["page"] == 3
+        assert filtered_body["total"] == 6
+        assert filtered_body["pages"] == 3
+        assert jwc_oldest_id in [item["id"] for item in filtered_body["items"]]
+
+        # 5. 目标被当前筛选条件排除时保持默认页码；
+        # 放开学期/时效筛选后可完整定位，并包含往期与已过期通知。
+        excluded = await client.get(
+            "/api/v1/notices",
+            params={"page": 1, "page_size": 5, "locate_notice_id": past_id},
+        )
+        assert excluded.status_code == 200
+        excluded_body = excluded.json()
+        assert excluded_body["page"] == 1
+        assert excluded_body["total"] == 12
+        assert past_id not in [item["id"] for item in excluded_body["items"]]
+
+        full_past = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 1,
+                "page_size": 5,
+                "only_active": False,
+                "semester_only": False,
+                "locate_notice_id": past_id,
+            },
+        )
+        assert full_past.status_code == 200
+        full_past_body = full_past.json()
+        assert full_past_body["page"] == 3
+        assert full_past_body["total"] == 14
+        assert full_past_body["pages"] == 3
+        assert past_id in [item["id"] for item in full_past_body["items"]]
+
+        full_expired = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 1,
+                "page_size": 5,
+                "only_active": False,
+                "semester_only": False,
+                "locate_notice_id": expired_id,
+            },
+        )
+        assert full_expired.status_code == 200
+        full_expired_body = full_expired.json()
+        assert full_expired_body["page"] == 3
+        assert full_expired_body["total"] == 14
+        assert expired_id in [item["id"] for item in full_expired_body["items"]]
+
+        # 6. 不存在的 ID 或空结果时保持正常默认行为。
+        missing = await client.get(
+            "/api/v1/notices",
+            params={"page": 1, "page_size": 5, "locate_notice_id": 999999},
+        )
+        assert missing.status_code == 200
+        assert missing.json()["page"] == 1
+        assert len(missing.json()["items"]) == 5
+
+        empty = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 1,
+                "page_size": 5,
+                "keyword": "完全不存在的关键词xyz",
+                "locate_notice_id": newest_id,
+            },
+        )
+        assert empty.status_code == 200
+        assert empty.json()["page"] == 1
+        assert empty.json()["total"] == 0
+        assert empty.json()["items"] == []
+
+
+@pytest.mark.asyncio
 async def test_policy_pending_review_role_isolation(
     api_db: async_sessionmaker[AsyncSession],
 ) -> None:

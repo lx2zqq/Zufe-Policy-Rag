@@ -95,6 +95,7 @@ const workspaceRef = ref<HTMLElement | null>(null)
 const catalogPanelRef = ref<InstanceType<typeof PolicyCatalogPanel> | null>(null)
 const readerBodyRef = ref<HTMLElement | null>(null)
 const compareBodyRef = ref<HTMLElement | null>(null)
+const readerScrolled = ref(false)
 const loadingDocId = ref<number | null>(null)
 let searchTimer: number | undefined
 let locatingDocId: number | null = null
@@ -144,8 +145,20 @@ const categoryOptions = computed(() =>
     ? policyCategories.value
     : policyCategories.value.filter((category) => !INTERNAL_POLICY_CATEGORIES.has(category)),
 )
+const hasNonFirstSelection = computed(() => {
+  const firstId = result.value.items[0]?.id
+  if (firstId === undefined) {
+    return false
+  }
+  const currentId = selectedDocId.value
+  return currentId !== null && currentId !== firstId
+})
 const canResetFilters = computed(
-  () => hasActiveFilters() || result.value.page > 1,
+  () =>
+    hasActiveFilters() ||
+    result.value.page > 1 ||
+    hasNonFirstSelection.value ||
+    readerScrolled.value,
 )
 const highlightClause = computed(() => {
   const raw = route.query.clause
@@ -206,7 +219,7 @@ function hasExplicitFilterQuery(): boolean {
   )
 }
 
-function hydrateFiltersFromRoute(): {
+function hydrateFiltersFromRoute(options: { includePage?: boolean } = {}): {
   changed: boolean
   filterChanged: boolean
   droppedStatus: boolean
@@ -251,10 +264,12 @@ function hydrateFiltersFromRoute(): {
     filters.keyword = nextKeyword
     filterChanged = true
   }
-  const nextPage = readQueryPage(route.query.page)
-  if (result.value.page !== nextPage) {
-    result.value.page = nextPage
-    pageChanged = true
+  if (options.includePage !== false) {
+    const nextPage = readQueryPage(route.query.page)
+    if (result.value.page !== nextPage) {
+      result.value.page = nextPage
+      pageChanged = true
+    }
   }
   return {
     changed: filterChanged || pageChanged,
@@ -322,6 +337,11 @@ function resetScrollContainers(): void {
   if (readerBodyRef.value) {
     readerBodyRef.value.scrollTop = 0
   }
+  readerScrolled.value = false
+}
+
+function handleReaderScroll(): void {
+  readerScrolled.value = Boolean(readerBodyRef.value && readerBodyRef.value.scrollTop > 0)
 }
 
 function clearPolicyCache(): void {
@@ -445,14 +465,15 @@ onActivated(() => {
         })
       }
     } else {
-      const hydrated = hydrateFiltersFromRoute()
+      // 仅有 ?doc=X 时不能用缺失的 page 覆写已定位好的页码。
+      const hasFilters = hasExplicitFilterQuery()
+      const hydrated = hydrateFiltersFromRoute({ includePage: hasFilters })
       if (hydrated.droppedStatus || hydrated.droppedCategory) {
         patchRouteQuery({
           ...(hydrated.droppedStatus ? { status: undefined } : {}),
           ...(hydrated.droppedCategory ? { category: undefined } : {}),
         })
       }
-      const hasFilters = hasExplicitFilterQuery()
       const isCompareQuery =
         readQueryString(route.query.mode) === 'compare' ||
         Boolean(parsePositiveId(route.query.old)) ||
@@ -477,7 +498,9 @@ onActivated(() => {
       } else {
         locatingRouteDoc =
           docId !== null && !result.value.items.some((item) => item.id === docId)
-        void openRouteDocument()
+        void openRouteDocument({
+          forceLocate: !hasFilters && hydrated.filterChanged,
+        })
       }
       void openRouteComparison()
     }
@@ -490,6 +513,9 @@ onActivated(() => {
     }
   }
   viewActive = true
+  void nextTick(() => {
+    catalogPanelRef.value?.scrollSelectedIntoView()
+  })
 })
 
 watch(
@@ -742,11 +768,13 @@ function clearFilterValues(): void {
   result.value.page = 1
 }
 
-async function openRouteDocument(): Promise<void> {
+async function openRouteDocument(options: { forceLocate?: boolean } = {}): Promise<void> {
   const docId = routeDocId()
   if (!docId) {
     return
   }
+  // 带 doc 的路由总是阅读意图，避免从对比态跳回时仍停留在对比视图。
+  viewMode.value = 'reader'
   const isSelfTriggered =
     loadingDocId.value === docId || detail.value?.document.id === docId
   const inCurrentPage = result.value.items.some((item) => item.id === docId)
@@ -755,7 +783,7 @@ async function openRouteDocument(): Promise<void> {
   if (!isSelfTriggered) {
     tasks.push(openDetail(docId, { scroll: false }))
   }
-  if (!inCurrentPage && locatingDocId !== docId) {
+  if ((!inCurrentPage || options.forceLocate) && locatingDocId !== docId) {
     if (hasActiveFilters() && !hasExplicitFilterQuery()) {
       clearFilterValues()
     }
@@ -764,6 +792,8 @@ async function openRouteDocument(): Promise<void> {
   if (tasks.length) {
     await Promise.all(tasks)
   }
+  await nextTick()
+  catalogPanelRef.value?.scrollSelectedIntoView()
 }
 
 async function openRouteComparison(): Promise<void> {
@@ -837,6 +867,8 @@ async function loadPolicies(
   const requestId = ++listRequestSeq
   const targetLocateId = options.locateDocId ?? null
   locatingDocId = targetLocateId
+  let pendingResetScroll = false
+  let pendingScrollListTop = false
   if (!options.silent) {
     loading.value = true
     listError.value = ''
@@ -890,17 +922,11 @@ async function loadPolicies(
           if ('clause' in route.query) {
             patchRouteQuery({ clause: undefined })
           }
-          await nextTick()
-          if (requestId === listRequestSeq) {
-            resetScrollContainers()
-          }
+          pendingResetScroll = true
         } else {
           hasAutoOpened = true
           void openDetail(firstId, { scroll: false })
-          await nextTick()
-          if (requestId === listRequestSeq) {
-            resetScrollContainers()
-          }
+          pendingResetScroll = true
         }
       } else if (!currentId || !response.items.some((item) => item.id === currentId)) {
         hasAutoOpened = true
@@ -919,10 +945,7 @@ async function loadPolicies(
       // 窄屏不自动滚动，把阅读位置留给用户。
       void openDetail(response.items[0].id, { scroll: false })
     } else if (options.scrollListTop) {
-      await nextTick()
-      if (requestId === listRequestSeq) {
-        catalogPanelRef.value?.scrollToTop()
-      }
+      pendingScrollListTop = true
     }
   } catch (error) {
     if (requestId !== listRequestSeq) {
@@ -936,6 +959,21 @@ async function loadPolicies(
     if (requestId === listRequestSeq) {
       loading.value = false
       locatingDocId = null
+    }
+  }
+  if (requestId !== listRequestSeq) {
+    return
+  }
+  if (pendingResetScroll) {
+    // 等 loading 结束、列表重新挂载后再滚动容器，避免命中骨架屏空节点。
+    await nextTick()
+    if (requestId === listRequestSeq) {
+      resetScrollContainers()
+    }
+  } else if (pendingScrollListTop) {
+    await nextTick()
+    if (requestId === listRequestSeq) {
+      catalogPanelRef.value?.scrollToTop()
     }
   }
 }
@@ -970,9 +1008,6 @@ function applyFilters(): void {
 }
 
 function resetFilters(): void {
-  if (!canResetFilters.value) {
-    return
-  }
   clearFilterValues()
   patchRouteQuery(buildFilterQueryPatch())
   void loadPolicies({ syncSelection: true, forceSelectFirst: true })
@@ -1044,6 +1079,7 @@ async function openDetail(
   if (readerBodyRef.value) {
     readerBodyRef.value.scrollTop = 0
   }
+  readerScrolled.value = false
   if (route.query.doc !== String(docId) || route.query.mode || route.query.old || route.query.new) {
     // 阅读模式不再保留对比参数，切换文档时清除上一篇的条款定位，避免误高亮。
     const query: LocationQuery = { ...route.query, doc: String(docId) }
@@ -1244,7 +1280,11 @@ function askAboutPolicy(): void {
             </span>
           </header>
 
-          <div ref="readerBodyRef" class="workspace-body">
+          <div
+            ref="readerBodyRef"
+            class="workspace-body"
+            @scroll.passive="handleReaderScroll"
+          >
             <PolicyDetailPanel
               :detail="detail"
               :loading="detailLoading"

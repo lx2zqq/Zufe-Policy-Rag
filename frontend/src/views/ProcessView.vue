@@ -840,7 +840,7 @@ const missingNoticeSourceIds = computed(() => {
                 v-for="notice in activeProcess.source_notices"
                 :key="`notice-${notice.id}`"
                 class="source-chip is-notice"
-                :to="{ path: '/notices', query: { keyword: notice.title, id: notice.id } }"
+                :to="{ path: '/notices', query: { id: String(notice.id) } }"
                 :title="notice.title"
               >
                 {{ notice.title }}

@@ -41,8 +41,7 @@ watch(
       return
     }
     await nextTick()
-    const activeRow = listRef.value?.querySelector<HTMLElement>('.policy-row.active')
-    activeRow?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    scrollSelectedIntoView()
   },
   { flush: 'post', immediate: true },
 )
@@ -57,7 +56,25 @@ function scrollToTop(): void {
   }
 }
 
-defineExpose({ scrollToTop })
+function scrollSelectedIntoView(): void {
+  const container = listRef.value
+  if (!container) {
+    return
+  }
+  const activeRow = container.querySelector<HTMLElement>('.policy-row.active')
+  if (!activeRow) {
+    return
+  }
+  const containerRect = container.getBoundingClientRect()
+  const rowRect = activeRow.getBoundingClientRect()
+  if (rowRect.top < containerRect.top) {
+    container.scrollTop += rowRect.top - containerRect.top - 6
+  } else if (rowRect.bottom > containerRect.bottom) {
+    container.scrollTop += rowRect.bottom - containerRect.bottom + 6
+  }
+}
+
+defineExpose({ scrollToTop, scrollSelectedIntoView })
 </script>
 
 <template>

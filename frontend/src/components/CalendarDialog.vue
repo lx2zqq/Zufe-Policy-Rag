@@ -595,16 +595,14 @@ onBeforeUnmount(() => {
           <div class="section-head">
             <div class="section-title">
               <h4>校历原图</h4>
-              <button
-                v-if="isCompositeSingle"
-                type="button"
-                class="calendar-full-button"
-                @click="openImageViewer(0)"
-              >
-                查看完整学年原图
-              </button>
             </div>
-            <span v-if="imageAttachments.length">点击图片可放大查看</span>
+            <span v-if="imageAttachments.length">
+              {{
+                isCompositeSingle
+                  ? '点击图片查看完整学年原图'
+                  : '点击图片可放大查看'
+              }}
+            </span>
           </div>
 
           <div v-if="imageAttachments.length" class="calendar-images">
@@ -1085,28 +1083,6 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-}
-
-.calendar-full-button {
-  padding: 3px 9px;
-  color: var(--indigo);
-  background: var(--indigo-faint);
-  border: 1px solid rgba(30, 58, 95, 0.1);
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.6;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
-}
-
-.calendar-full-button:hover {
-  color: #fff;
-  background: var(--indigo);
-  border-color: var(--indigo);
 }
 
 .calendar-images {

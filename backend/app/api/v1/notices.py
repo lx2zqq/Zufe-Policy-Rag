@@ -52,6 +52,7 @@ async def list_notices(
     semester_only: bool = Query(default=True),
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
+    locate_notice_id: int | None = Query(default=None, ge=1),
     sort_by: Literal["publish_date", "fetched_at"] = Query(default="publish_date"),
     db: AsyncSession = Depends(get_db),
     _current_user: User | None = Depends(get_optional_current_user),
@@ -97,6 +98,19 @@ async def list_notices(
             NoticeSnapshot.publish_date.desc().nulls_last(),
             NoticeSnapshot.id.desc(),
         )
+    if locate_notice_id is not None and total > 0:
+        ranked_stmt = select(
+            NoticeSnapshot.id.label("notice_id"),
+            func.row_number().over(order_by=order_by).label("rn"),
+        )
+        if conditions:
+            ranked_stmt = ranked_stmt.where(*conditions)
+        ranked_subq = ranked_stmt.subquery()
+        row_num = await db.scalar(
+            select(ranked_subq.c.rn).where(ranked_subq.c.notice_id == locate_notice_id)
+        )
+        if row_num is not None:
+            page = (int(row_num) - 1) // page_size + 1
     notices = list(
         await db.scalars(
             base.order_by(*order_by)

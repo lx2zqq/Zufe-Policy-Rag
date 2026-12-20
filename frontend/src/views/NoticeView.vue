@@ -79,6 +79,7 @@ const readerBodyRef = ref<HTMLElement | null>(null)
 let searchTimer: number | undefined
 let loadRequestSeq = 0
 let viewActive = true
+let activatedBefore = false
 
 const VALID_SOURCES = new Set<NoticeSourcePortal>(['open', 'zufe', 'xsgl', 'jwc'])
 
@@ -134,6 +135,15 @@ function readRouteSemesterOnly(): boolean | null {
     return true
   }
   return null
+}
+
+function hasExplicitFilterQuery(): boolean {
+  return Boolean(
+    readQueryString(route.query.source) ||
+      readRouteSemesterOnly() !== null ||
+      routeKeyword() ||
+      readQueryString(route.query.page),
+  )
 }
 
 function hydrateFromRoute(): boolean {
@@ -246,9 +256,10 @@ function syncSelectedQuery(): void {
   void router.replace({ path: route.path, query: nextQuery })
 }
 
-function resolveSelectionAfterLoad(): void {
+function resolveSelectionAfterLoad(
+  preferredId: number | null = selectedNoticeId.value,
+): void {
   const items = result.value.items
-  const preferredId = selectedNoticeId.value
   const matched =
     preferredId !== null ? items.find((item) => item.id === preferredId) : undefined
   selectedNoticeId.value = matched?.id ?? items[0]?.id ?? null
@@ -292,8 +303,13 @@ function scrollSelectedRowIntoView(): void {
 
 onMounted(() => {
   hydrateFromRoute()
-  selectedNoticeId.value = routeNoticeId()
-  void loadNotices()
+  const requestedId = routeNoticeId()
+  selectedNoticeId.value = requestedId
+  if (requestedId !== null) {
+    void openRouteNotice()
+  } else {
+    void loadNotices()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -307,15 +323,26 @@ onDeactivated(() => {
 })
 
 onActivated(() => {
-  // 缓存页重新激活时补处理带筛选/keyword 进入的场景，恢复无 query 返回的筛选 URL，并同步管理端改动。
+  // KeepAlive 首次挂载也会触发 onActivated，此时路由与加载已由 onMounted 处理。
+  const isFirstActivation = !activatedBefore
+  activatedBefore = true
+  // 缓存页重新激活时补处理带筛选/keyword/id 进入的场景，恢复无 query 返回的筛选 URL，并同步管理端改动。
   let routeApplied = false
-  if (route.name === 'notices') {
+  if (!isFirstActivation && route.name === 'notices') {
     if (Object.keys(route.query).length === 0) {
       syncRouteQuery()
     } else {
       routeApplied = applyRouteKeyword(true)
       if (!routeApplied) {
-        if (hydrateFromRoute()) {
+        const requestedId = routeNoticeId()
+        if (requestedId !== null) {
+          // 仅带 id 进入时保留已定位页码；带显式筛选/页码时先按路由同步条件。
+          const explicitQuery = hasExplicitFilterQuery()
+          const stateStale = explicitQuery ? hydrateFromRoute() : false
+          selectedNoticeId.value = requestedId
+          void openRouteNotice({ stateStale })
+          routeApplied = true
+        } else if (hydrateFromRoute()) {
           selectedNoticeId.value = routeNoticeId()
           void loadNotices()
           routeApplied = true
@@ -349,8 +376,14 @@ watch(
       return
     }
     if (hydrateFromRoute()) {
-      selectedNoticeId.value = routeNoticeId()
-      void loadNotices()
+      const requestedId = routeNoticeId()
+      if (requestedId !== null) {
+        selectedNoticeId.value = requestedId
+        void openRouteNotice({ stateStale: true })
+      } else {
+        selectedNoticeId.value = null
+        void loadNotices()
+      }
     }
   },
 )
@@ -363,19 +396,22 @@ watch(
     }
     const requested = routeNoticeId()
     if (requested === selectedNoticeId.value) {
+      if (requested !== null) {
+        void nextTick(() => scrollSelectedRowIntoView())
+      }
       return
     }
-    selectedNoticeId.value = requested
-    // 加载进行中由列表响应统一校验选中，避免与筛选触发的请求互相覆盖。
-    if (loading.value || !result.value.items.length) {
+    if (requested === null) {
+      selectedNoticeId.value = null
+      // 加载进行中由列表响应统一校验选中，避免与筛选触发的请求互相覆盖。
+      if (loading.value || !result.value.items.length) {
+        return
+      }
+      selectedNoticeId.value = result.value.items[0]?.id ?? null
+      syncSelectedQuery()
       return
     }
-    const matched =
-      requested !== null
-        ? result.value.items.find((item) => item.id === requested)
-        : undefined
-    selectedNoticeId.value = matched?.id ?? result.value.items[0].id
-    syncSelectedQuery()
+    void openRouteNotice()
   },
 )
 
@@ -419,7 +455,7 @@ function applyRouteKeyword(forceReset = false): boolean {
   }
   filters.keyword = keyword
   filters.source = ''
-  // 从办事清单跳到往期来源通知时，关闭“本学期”筛选避免显示空页。
+  // 关键词兜底跳往常可能命中往期通知，关闭“本学期”筛选避免显示空页。
   filters.semesterOnly = false
   // URL 未显式指定 id 时清空旧选中，加载后默认选中第一条匹配通知。
   selectedNoticeId.value = routeNoticeId()
@@ -431,6 +467,58 @@ function routeKeyword(): string {
   const raw = route.query.keyword
   const value = Array.isArray(raw) ? raw[0] : raw
   return typeof value === 'string' ? value.trim() : ''
+}
+
+async function openRouteNotice(options: { stateStale?: boolean } = {}): Promise<void> {
+  const targetId = routeNoticeId()
+  if (targetId === null) {
+    return
+  }
+  if (!hasExplicitFilterQuery()) {
+    // 仅带 id 进入：恢复默认筛选，确保左侧展示完整通知目录后再定位目标。
+    let filtersChanged = false
+    if (filters.source !== '') {
+      filters.source = ''
+      filtersChanged = true
+    }
+    if (filters.keyword.trim() !== '') {
+      filters.keyword = ''
+      filtersChanged = true
+    }
+    if (filters.semesterOnly !== true) {
+      filters.semesterOnly = true
+      filtersChanged = true
+    }
+    const inCurrentPage = result.value.items.some((item) => item.id === targetId)
+    if (!filtersChanged && !options.stateStale && inCurrentPage) {
+      selectedNoticeId.value = targetId
+      syncRouteQuery()
+      await nextTick()
+      scrollSelectedRowIntoView()
+      return
+    }
+    selectedNoticeId.value = targetId
+    await loadNotices({
+      locateNoticeId: targetId,
+      allowSemesterFallback: true,
+      scrollSelected: true,
+    })
+    return
+  }
+  const inCurrentPage = result.value.items.some((item) => item.id === targetId)
+  if (!options.stateStale && inCurrentPage) {
+    selectedNoticeId.value = targetId
+    syncSelectedQuery()
+    await nextTick()
+    scrollSelectedRowIntoView()
+    return
+  }
+  selectedNoticeId.value = targetId
+  await loadNotices({
+    locateNoticeId: targetId,
+    allowSemesterFallback: true,
+    scrollSelected: true,
+  })
 }
 
 function scheduleSearch(): void {
@@ -471,34 +559,58 @@ function selectNotice(id: number): void {
 }
 
 async function loadNotices(
-  options: { silent?: boolean; scrollListTop?: boolean } = {},
+  options: {
+    silent?: boolean
+    scrollListTop?: boolean
+    scrollReaderTop?: boolean
+    scrollSelected?: boolean
+    locateNoticeId?: number | null
+    allowSemesterFallback?: boolean
+  } = {},
 ): Promise<void> {
   const requestId = ++loadRequestSeq
+  const targetLocateId = options.locateNoticeId ?? null
   if (!options.silent) {
     loading.value = true
     loadError.value = ''
   }
-  try {
-    const response = await listNotices({
-      page: result.value.page,
+  const fetchPage = (page: number) =>
+    listNotices({
+      page,
       page_size: result.value.page_size,
       exclude_calendar: true,
       source_portal: filters.source || undefined,
       only_active: filters.semesterOnly,
       semester_only: filters.semesterOnly,
       keyword: filters.keyword.trim() || undefined,
+      locate_notice_id: targetLocateId ?? undefined,
     })
+  let applied = false
+  try {
+    let response = await fetchPage(targetLocateId !== null ? 1 : result.value.page)
     if (requestId !== loadRequestSeq) {
       return
     }
-    result.value = response
-    resolveSelectionAfterLoad()
-    if (options.scrollListTop) {
-      await nextTick()
-      if (requestId === loadRequestSeq && listRef.value) {
-        listRef.value.scrollTop = 0
+    if (
+      targetLocateId !== null &&
+      options.allowSemesterFallback &&
+      filters.semesterOnly &&
+      !response.items.some((item) => item.id === targetLocateId)
+    ) {
+      // 本学期/仅有效筛选下未命中目标时放开筛选重新定位，并保留完整通知目录。
+      filters.semesterOnly = false
+      response = await fetchPage(1)
+      if (requestId !== loadRequestSeq) {
+        return
       }
     }
+    result.value = response
+    resolveSelectionAfterLoad(targetLocateId ?? selectedNoticeId.value)
+    if (targetLocateId !== null) {
+      // 定位可能自动翻页或放开学期筛选，同步 URL 保持刷新后状态一致。
+      syncRouteQuery()
+    }
+    applied = true
   } catch (error) {
     if (requestId !== loadRequestSeq) {
       return
@@ -509,6 +621,32 @@ async function loadNotices(
   } finally {
     if (requestId === loadRequestSeq) {
       loading.value = false
+    }
+  }
+  if (!applied || requestId !== loadRequestSeq) {
+    return
+  }
+  if (options.scrollListTop) {
+    // 等 loading 结束、列表重新挂载后再滚动，避免命中骨架屏空节点。
+    await nextTick()
+    if (requestId !== loadRequestSeq) {
+      return
+    }
+    if (listRef.value) {
+      listRef.value.scrollTop = 0
+    }
+    if (options.scrollReaderTop && readerBodyRef.value) {
+      readerBodyRef.value.scrollTop = 0
+    }
+  } else if (options.scrollSelected) {
+    await nextTick()
+    if (requestId === loadRequestSeq) {
+      scrollSelectedRowIntoView()
+    }
+  } else if (options.scrollReaderTop) {
+    await nextTick()
+    if (requestId === loadRequestSeq && readerBodyRef.value) {
+      readerBodyRef.value.scrollTop = 0
     }
   }
 }
@@ -532,8 +670,9 @@ function resetFilters(): void {
   filters.semesterOnly = true
   filters.keyword = ''
   result.value.page = 1
+  selectedNoticeId.value = null
   syncRouteQuery()
-  void loadNotices()
+  void loadNotices({ scrollListTop: true, scrollReaderTop: true })
 }
 
 function goToPage(page: number): void {
