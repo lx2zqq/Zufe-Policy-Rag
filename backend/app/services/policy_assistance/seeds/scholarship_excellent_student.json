@@ -1,13 +1,13 @@
 {
   "rule_key": "scholarship_excellent_student",
   "revision": 1,
-  "title": "优秀学生奖学金（一/二/三等）条件辅助核对",
+  "title": "奖学金申请条件辅助核对",
   "scenario": "scholarship",
   "process_name_hint": "奖助学金申请",
   "subject_scope": {
-    "student_types": ["本科生"],
-    "tiers": ["一等奖学金", "二等奖学金", "三等奖学金"],
-    "note": "仅核对公开可计算量化条件；第五条思想品德等定性要求及最终名额以学院、学校评审公示为准。"
+    "student_types": ["本科生", "研究生"],
+    "tiers": ["本科生：优秀学生奖学金一/二/三等", "研究生：国家奖学金、学业奖学金、励学奖学金"],
+    "note": "仅核对公开可计算或可自核条件；思想品德等定性要求、成果认定及最终名额以学院、学校评审公示为准。"
   },
   "input_schema": {
     "fields": [
@@ -22,7 +22,7 @@
           {"value": "研究生", "label": "研究生（硕士/博士）"},
           {"value": "其他", "label": "其他类别学生"}
         ],
-        "help_text": "《浙江财经大学本科学生奖学金评审办法》第二条规定本办法适用于学校全日制普通本科学生。"
+        "help_text": "本科生适用《浙江财经大学本科学生奖学金评审办法》；研究生适用《浙江财经大学研究生国家奖学金评审办法》《浙江财经大学研究生学业奖学金管理办法》《浙江财经大学研究生励学奖学金管理办法》。"
       },
       {
         "key": "is_graduating_year",
@@ -214,6 +214,232 @@
           {"field": "student_type", "op": "eq", "value": "本科生"},
           {"field": "is_graduating_year", "op": "eq", "value": false}
         ]
+      },
+      {
+        "key": "grad_category",
+        "label": "研究生参评奖学金类别",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "options": [
+          {"value": "national", "label": "研究生国家奖学金"},
+          {"value": "academic", "label": "研究生学业奖学金"},
+          {"value": "lixin", "label": "研究生励学奖学金"}
+        ],
+        "help_text": "国家奖学金依据浙财大〔2023〕298号；学业奖学金依据浙财大〔2023〕299号；励学奖学金依据浙财大〔2025〕62号。"
+      },
+      {
+        "key": "grad_degree_level",
+        "label": "研究生培养层次",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "options": [
+          {"value": "phd", "label": "博士研究生"},
+          {"value": "master", "label": "硕士研究生"}
+        ],
+        "help_text": "用于区分国家奖学金第五条第（一）/（二）项成果条件及学业奖学金第五、六条奖励标准。"
+      },
+      {
+        "key": "grad_scope_ok",
+        "label": "是否属于规定评定对象（纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生）",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "help_text": "国家奖学金第二条、学业奖学金第二条、励学奖学金第二条；国家奖学金还要求具有中华人民共和国国籍；MBA、MPA、MPAcc等非全日制研究生的学业奖学金办法由所在学院（研究院）另行制定并报学校备案。"
+      },
+      {
+        "key": "grad_disqualified",
+        "label": "是否存在取消当学年参评资格的情形",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "in", "value": ["national", "academic"]}
+        ],
+        "options": [
+          {"value": "none", "label": "不存在下列任一情形"},
+          {"value": "confirmed", "label": "存在下列任一情形（已确认）"},
+          {"value": "unclear", "label": "存在疑义或待核实"}
+        ],
+        "help_text": "国家奖学金第八条：受处分；必修课或专业选修课首考不合格或中期考核不合格；学术不端；保留学籍或休学（公派出国/校际交流境外除外）；延期毕业或当学年因病/创业等未在校学习；无正当理由不按时足额缴费。学业奖学金第九条除上述情形外，还包括学校和学院（研究院）认为不适合参评的其它情况。"
+      },
+      {
+        "key": "grad_national_phd_achievement",
+        "label": "是否符合第五条第（一）项博士研究生国家奖学金具体申请条件（至少一项）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "national"},
+          {"field": "grad_degree_level", "op": "eq", "value": "phd"}
+        ],
+        "options": [
+          {"value": "met", "label": "已取得第五条第（一）项任一高水平成果（如二级A及以上期刊一作/通讯、国家授权发明专利前三、省级及以上科研成果奖励前三、主持省级及以上科研项目、省级及以上领导批示/政府采纳前三、省级三等奖及以上学科竞赛前三、专著/译著、省级及以上奖项荣誉或学校认定其他高水平成果）"},
+          {"value": "not_met", "label": "暂未取得上述任一成果"},
+          {"value": "unclear", "label": "成果是否符合认定标准待学院（研究院）评审委员会认定"}
+        ],
+        "help_text": "第五条博士条件共9项；成果署名单位须为浙江财经大学且与所学学科紧密相关，须提供原件校验（第七条）。"
+      },
+      {
+        "key": "grad_national_master_achievement",
+        "label": "是否符合第五条第（二）项硕士研究生国家奖学金具体申请条件（至少一项）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "national"},
+          {"field": "grad_degree_level", "op": "eq", "value": "master"}
+        ],
+        "options": [
+          {"value": "met", "label": "已取得第五条第（二）项任一高水平成果（如二级B及以上期刊一作/通讯、国家授权发明专利前三、厅级及以上科研成果奖励前三、主持厅级及以上科研项目、副省级及以上领导批示/地市级及以上政府采纳前三、省级及以上学科竞赛前三、专著/译著、省级及以上奖项荣誉或学校认定其他高水平成果）"},
+          {"value": "not_met", "label": "暂未取得上述任一成果"},
+          {"value": "unclear", "label": "成果是否符合认定标准待学院（研究院）评审委员会认定"}
+        ],
+        "help_text": "第五条硕士条件共9项；成果署名单位须为浙江财经大学且与所学学科紧密相关，须提供原件校验（第七条）；其他高水平成果须经学院评审委员会讨论通过并报校评审领导小组审核（第六条）。"
+      },
+      {
+        "key": "grad_national_graduating",
+        "label": "是否为评选当年毕业的研究生",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "national"}
+        ],
+        "help_text": "第十一条：评选当年毕业的研究生，不再具备申请研究生国家奖学金资格。"
+      },
+      {
+        "key": "grad_national_fresh_achievements",
+        "label": "参评成果是否未在往次国家奖学金评选中重复申报使用",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "national"}
+        ],
+        "help_text": "第十一条：在规定学制年限内可多次获得国家奖学金，但获奖成果不可重复申报使用。"
+      },
+      {
+        "key": "grad_academic_stage",
+        "label": "当前学业奖学金评定阶段",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "academic"}
+        ],
+        "options": [
+          {"value": "new_student", "label": "一年级新生（按入学考试成绩评定）"},
+          {"value": "second_year_plus", "label": "二年级及以上（按上一学年综合素质测评表现评定）"}
+        ],
+        "help_text": "第四条：一年级新生学业奖学金按入学考试成绩评定，二年级及以上按上一学年综合素质测评表现评定；具体评定标准参照《浙江财经大学研究生综合素质测评办法》执行。"
+      },
+      {
+        "key": "grad_lixin_category",
+        "label": "拟核对的研究生励学奖学金奖项",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "lixin"}
+        ],
+        "options": [
+          {"value": "research", "label": "优秀科研成果奖学金（第四条）"},
+          {"value": "competition", "label": "学科及创新创业竞赛奖学金（第七条）"},
+          {"value": "thesis", "label": "优秀学位论文奖学金（第十条）"},
+          {"value": "visiting", "label": "国内访学交流奖学金（含学术会议项目，第十四、十五条）"},
+          {"value": "special_honor", "label": "特别荣誉奖学金（第十七条）"}
+        ]
+      },
+      {
+        "key": "grad_lixin_disqualified",
+        "label": "是否存在取消励学奖学金获奖资格的下列行为",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "lixin"}
+        ],
+        "options": [
+          {"value": "none", "label": "不存在下列任一行为"},
+          {"value": "confirmed", "label": "存在下列任一行为（已确认）"},
+          {"value": "unclear", "label": "存在疑义或待核实"}
+        ],
+        "help_text": "第二十条：学术不端；违反校纪校规并被学校处分；评审过程中弄虚作假；无正当理由不按时注册、不按时足额缴纳学费；在社会上给学校造成恶劣影响。"
+      },
+      {
+        "key": "grad_lixin_research_met",
+        "label": "是否符合优秀科研成果奖学金评定条件（第四条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "lixin"},
+          {"field": "grad_lixin_category", "op": "eq", "value": "research"}
+        ],
+        "options": [
+          {"value": "met", "label": "符合第四条条件之一（一级B及以上期刊发表；国家发明专利授权；研究报告获省级及以上领导肯定性批示），且成果为评奖前一自然年度正式发表/授权、以浙江财经大学为第一署名单位、本人为通讯作者或第一作者（排名第一）"},
+          {"value": "not_met", "label": "不符合上述任一条件"},
+          {"value": "unclear", "label": "成果等级/时间/署名是否符合待研究生院或培养单位审核"}
+        ]
+      },
+      {
+        "key": "grad_lixin_competition_met",
+        "label": "是否符合学科及创新创业竞赛奖学金评定条件（第七条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "lixin"},
+          {"field": "grad_lixin_category", "op": "eq", "value": "competition"}
+        ],
+        "options": [
+          {"value": "met", "label": "在“中国研究生创新实践系列大赛”或全国专业学位研究生教育指导委员会主办的全国性研究生学科竞赛中获奖"},
+          {"value": "not_met", "label": "不符合上述条件"},
+          {"value": "unclear", "label": "竞赛认定或获奖等级是否符合待审核"}
+        ],
+        "help_text": "第八条：奖励标准参照《浙江财经大学学生科技竞赛管理办法》等执行；其它赛事按学校制度认定等级但不纳入奖励范围。"
+      },
+      {
+        "key": "grad_lixin_thesis_met",
+        "label": "是否符合优秀学位论文奖学金评定条件（第十条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "lixin"},
+          {"field": "grad_lixin_category", "op": "eq", "value": "thesis"}
+        ],
+        "options": [
+          {"value": "met", "label": "属于浙江财经大学优秀博士/硕士学位论文评选范围或符合活动组织机构评选条件"},
+          {"value": "not_met", "label": "不符合评选条件"},
+          {"value": "unclear", "label": "评选范围或条件是否符合待审核"}
+        ],
+        "help_text": "第十条：校级优秀学位论文评选条件参照《浙江财经大学优秀博士、硕士学位论文评选办法》执行；其他奖项评选条件按活动组织机构评选条件执行。"
+      },
+      {
+        "key": "grad_lixin_visiting_met",
+        "label": "是否符合国内访学交流/学术会议奖学金评选条件（第十四、十五条）",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "lixin"},
+          {"field": "grad_lixin_category", "op": "eq", "value": "visiting"}
+        ],
+        "options": [
+          {"value": "met", "label": "当年度已参加或成功申报学校组织实施或认可的国内访学项目（国内访学原则上三个月及以上；学术会议须论文被大会录用或获奖、本人参会并作口头报告，备齐邀请函/口头报告证明/照片/论文录用证明/会议手册等）"},
+          {"value": "not_met", "label": "不符合上述任一条件"},
+          {"value": "unclear", "label": "项目认可或材料是否符合待审核"}
+        ],
+        "help_text": "第十四、十五条；研究生在校期间原则上只享受一次资助，已获政府或学校组织项目支持资助的等同于已发放奖学金，不重复发放。"
       }
     ]
   },
@@ -329,303 +555,1113 @@
         "title": "浙江财经大学本科学生奖学金评审办法",
         "clause_number": "第二十七条"
       }
+    },
+    {
+      "source_key": "doc_298_art2",
+      "kind": "policy",
+      "title": "浙江财经大学研究生国家奖学金评审办法",
+      "doc_number": "浙财大〔2023〕298号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2023〕298号 第二条",
+      "excerpt": "第二条 研究生国家奖学金的评定对象为具有中华人民共和国国籍、纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕298号",
+        "title": "浙江财经大学研究生国家奖学金评审办法",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "doc_298_art5",
+      "kind": "policy",
+      "title": "浙江财经大学研究生国家奖学金评审办法",
+      "doc_number": "浙财大〔2023〕298号",
+      "clause_number": "第五条",
+      "source_label": "正式政策 · 浙财大〔2023〕298号 第五条",
+      "excerpt": "第五条 研究生国家奖学金具体申请条件： （一）博士研究生国家奖学金申请者，须符合以下任一条 件： 1.以第一作者（除导师组成员外）或通讯作者在二级 A 及 以上期刊发表学术论文； 2.获国家授权的发明专利(不含外观设计专利、实用新型专 利,排名前三)； 3.获省级及以上科研成果奖励（排名前三）； 4.主持省级及以上科研项目； 5.研究报告获得正部（省）级及以上领导批示或省级及以 上政府部门采纳（排名前三）； 6.获得省级三等奖及以上学科竞赛奖励（排名前三）； 7.出版本学科专业领域学术专著或译著 1 部及以上（排名 前三或撰写10 万字以上）； 8.在道德风尚、社会实践、志愿服务、文体艺术等方面表 现特别优秀，得到社会广泛认可，获得省级及以上奖项或荣誉称号； 9.取得经学校认定的其他高水平成果。 （二）硕士研究生国家奖学金申请者，须符合以下任一条 件： 1.以第一作者（除导师组成员外）或通讯作者在二级 B 及 以上期刊发表学术论文； 2.获国家授权的发明专利(不含外观设计专利、实用新型专 利,排名前三)； 3.获厅级及以上科研成果奖励（排名前三）； 4.主持厅级及以上科研项目； 5.研究报告获得副省级及以上领导批示或地市级及以上政 府部门采纳（排名前三）； 6.获得省级及以上学科竞赛奖励（排名前三）； 7.出版本学科专业领域学术专著或译著 1 部及以上（排名 前三或撰写5 万字以上）； 8.在道德风尚、社会实践、志愿服务、文体艺术等方面表 现特别优秀，得到社会广泛认可，获得省级及以上奖项或荣誉称号； 9.取得经学校认定的其他高水平成果。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕298号",
+        "title": "浙江财经大学研究生国家奖学金评审办法",
+        "clause_number": "第五条"
+      }
+    },
+    {
+      "source_key": "doc_298_art6",
+      "kind": "policy",
+      "title": "浙江财经大学研究生国家奖学金评审办法",
+      "doc_number": "浙财大〔2023〕298号",
+      "clause_number": "第六条",
+      "source_label": "正式政策 · 浙财大〔2023〕298号 第六条",
+      "excerpt": "第六条 学科竞赛主要包括《浙江财经大学科技竞赛管理办法》中列举的各类竞赛，中国研究生创新实践系列大赛、全国各专业学位研究生教育指导委员会主办的专业技能大赛等；所指论文、报告、著作、项目、学科竞赛等成果认定均以学校科研处、校团委、教务处、创业学院、研究生院认定的标准为依据；其他高水平成果，须由学院（研究院）研究生奖助学金评审委员会讨论通过后，报校研究生奖助学金评审领导小组审核，未经报备的成果不予承认。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕298号",
+        "title": "浙江财经大学研究生国家奖学金评审办法",
+        "clause_number": "第六条"
+      }
+    },
+    {
+      "source_key": "doc_298_art7",
+      "kind": "policy",
+      "title": "浙江财经大学研究生国家奖学金评审办法",
+      "doc_number": "浙财大〔2023〕298号",
+      "clause_number": "第七条",
+      "source_label": "正式政策 · 浙财大〔2023〕298号 第七条",
+      "excerpt": "第七条 研究生国家奖学金所有参评成果署名单位必须为浙江财经大学，与所学学科紧密相关，并提供刊物或证书原件以 作校验。其中，学术论文以期刊原件为认定依据，用稿通知等不予采信；专利以专利证书为认定依据，学科竞赛以获奖证书为认定依据，各类科研项目以原始申报书为认定依据，著作撰写以全书正式出版、版权页上署名（或“前言”“后记”中参与编写的说明）为认定依据。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕298号",
+        "title": "浙江财经大学研究生国家奖学金评审办法",
+        "clause_number": "第七条"
+      }
+    },
+    {
+      "source_key": "doc_298_art8",
+      "kind": "policy",
+      "title": "浙江财经大学研究生国家奖学金评审办法",
+      "doc_number": "浙财大〔2023〕298号",
+      "clause_number": "第八条",
+      "source_label": "正式政策 · 浙财大〔2023〕298号 第八条",
+      "excerpt": "第八条 凡有下列情形之一的，取消当学年参评研究生国家奖学金的资格： （一）违反国家法律、校纪校规受到处分的; （二）所修必修课或专业选修课首考成绩不合格或中期考 核不合格的； （三）有抄袭剽窃等学术不端行为经查证属实的; （四）保留学籍或休学的（公派出国留学或参与校际交流 在境外学习的研究生除外）； （五）延期毕业或当学年由于疾病、创业等原因未在校学 习的； （六）无正当理由不按时足额缴纳相关费用的。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕298号",
+        "title": "浙江财经大学研究生国家奖学金评审办法",
+        "clause_number": "第八条"
+      }
+    },
+    {
+      "source_key": "doc_298_art11",
+      "kind": "policy",
+      "title": "浙江财经大学研究生国家奖学金评审办法",
+      "doc_number": "浙财大〔2023〕298号",
+      "clause_number": "第十一条",
+      "source_label": "正式政策 · 浙财大〔2023〕298号 第十一条",
+      "excerpt": "第十一条 研究生在规定学制年限内可多次获得研究生国家奖学金，但获奖成果不可重复申报使用。评选当年毕业的研究生，不再具备申请研究生国家奖学金资格。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕298号",
+        "title": "浙江财经大学研究生国家奖学金评审办法",
+        "clause_number": "第十一条"
+      }
+    },
+    {
+      "source_key": "doc_298_art19",
+      "kind": "policy",
+      "title": "浙江财经大学研究生国家奖学金评审办法",
+      "doc_number": "浙财大〔2023〕298号",
+      "clause_number": "第十九条",
+      "source_label": "正式政策 · 浙财大〔2023〕298号 第十九条",
+      "excerpt": "第十九条 申请国家奖学金的研究生，本人应如实填写《浙江财经大学研究生国家奖学金申请审批表》，在规定的期限内向学院（研究院）评审委员会提出申请。因本人原因未按时提交 的视同放弃，事后不再受理。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕298号",
+        "title": "浙江财经大学研究生国家奖学金评审办法",
+        "clause_number": "第十九条"
+      }
+    },
+    {
+      "source_key": "doc_298_art21",
+      "kind": "policy",
+      "title": "浙江财经大学研究生国家奖学金评审办法",
+      "doc_number": "浙财大〔2023〕298号",
+      "clause_number": "第二十一条",
+      "source_label": "正式政策 · 浙财大〔2023〕298号 第二十一条",
+      "excerpt": "第二十一条 各学院（研究院）评审委员会确定拟推荐名单及候选人名单后，应在学院（研究院）内进行不少于 5 个工作日的公示。公示无异议后，提交学校研究生奖助学金评审领导小组进行审定或二次评审，评审结果在全校范围内进行不少于5 个工作日的公示。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕298号",
+        "title": "浙江财经大学研究生国家奖学金评审办法",
+        "clause_number": "第二十一条"
+      }
+    },
+    {
+      "source_key": "doc_299_art2",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第二条",
+      "excerpt": "第二条 研究生学业奖学金的评定对象为中华人民共和国国籍、纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生。MBA、MPA、MPAcc 等非全日制研究生的学业奖学金办法由所在学院（研究院）另行制定并报学校备案。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "doc_299_art4",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第四条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第四条",
+      "excerpt": "第四条 根据“全面惠及、奖励优秀”的原则，分别对一年级新生和二年级及以上研究生采取不同的研究生学业奖学金政策。一年级新生学业奖学金按入学考试成绩评定，二年级及以上研究生学业奖学金按上一学年的综合素质测评表现评定，具体评定标准参照《浙江财经大学研究生综合素质测评办法》执 行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第四条"
+      }
+    },
+    {
+      "source_key": "doc_299_art5",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第五条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第五条",
+      "excerpt": "第五条 新生学业奖学金标准及评定条件： | 类别 | 等级 | 标准（元/年） | 奖励条件 | | --- | --- | --- | --- | | 博士研究生 | | 15000 | 具备申请资格的所有学生。 | | 硕士研究生 | 一等奖 | 12000 | 免试推荐研究生；第一志愿报考我校，初试成绩高于国家复试分数线总分 50 分及以上，单科最低分超过相应分数线 10分及以上，录取总成绩排名本专业前三的考生（以录取时的排名为准）。 | | 硕士研究生 | 二等奖 | 8000 | 其他考生。 |",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第五条"
+      }
+    },
+    {
+      "source_key": "doc_299_art6",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第六条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第六条",
+      "excerpt": "第六条 二年级及以上研究生学业奖学金标准及评定比例（研究生在半学年内，学业奖学金减半发放）： | 类别 | 等级 | 标准（元/年） | 比例（％） | | --- | --- | --- | --- | | 博士研究生 | 一等奖 | 18000 | 20 | | 博士研究生 | 二等奖 | 15000 | 30 | | 类别 | 等级 | 标准（元/年） | 比例（％） | | --- | --- | --- | --- | | 博士研究生 | 三等奖 | 10000 | 50 | | 硕士研究生 | 一等奖 | 12000 | 20 | | 硕士研究生 | 二等奖 | 8000 | 30 | | 硕士研究生 | 三等奖 | 6000 | 50 |",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第六条"
+      }
+    },
+    {
+      "source_key": "doc_299_art8",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第八条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第八条",
+      "excerpt": "第八条 研究生学业奖学金基本申请条件： （一）热爱社会主义祖国，拥护中国共产党的领导； （二）遵守宪法和法律，遵守学校规章制度； （三）诚实守信，品学兼优； （四）积极参与科学研究和社会实践。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第八条"
+      }
+    },
+    {
+      "source_key": "doc_299_art9",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第九条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第九条",
+      "excerpt": "第九条 凡有下列情况之一者，取消当学年参评研究生学业奖学金的资格： （一）违反国家法律、校纪校规受到处分的; （二）所修必修课或专业选修课首考成绩不合格或中期考 核不合格的； （三）有抄袭剽窃等学术不端行为经查证属实的; （四）保留学籍或休学的（公派出国留学或参与校际交流 在境外学习的研究生除外）； （五）延期毕业或当学年由于疾病、创业等原因未在校学 习的； （六）无正当理由不按时足额缴纳相关费用的； （七）学校和学院（研究院）认为不适合参评的其它情 况。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第九条"
+      }
+    },
+    {
+      "source_key": "doc_299_art11",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第十一条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第十一条",
+      "excerpt": "第十一条 研究生学业奖学金获得者，可同时获得研究生国家奖学金、研究生国家助学金等其他研究生国家奖助政策以及校内研究生奖助政策资助。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第十一条"
+      }
+    },
+    {
+      "source_key": "doc_299_art16",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第十六条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第十六条",
+      "excerpt": "第十六条 研究生学业奖学金于每年 11 月中旬之前评定。 申请学业奖学金的研究生，本人应如实填写《浙江财经大学研究生学业奖学金申请表》，向学院（研究院）评审委员会提出申请，因本人原因未按时提交的视同放弃，事后不再受理。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第十六条"
+      }
+    },
+    {
+      "source_key": "doc_299_art17",
+      "kind": "policy",
+      "title": "浙江财经大学研究生学业奖学金管理办法",
+      "doc_number": "浙财大〔2023〕299号",
+      "clause_number": "第十七条",
+      "source_label": "正式政策 · 浙财大〔2023〕299号 第十七条",
+      "excerpt": "第十七条 学院（研究院）评审委员会经初步评审，确定本学院（研究院）获奖学生名单后，在学院（研究院）范围内进行不少于 5 个工作日的公示。公示无异议后，提交学校研究生学业奖学金评审领导小组审定，审定结果在全校范围内进行不少于 5 个工作日的公示。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2023〕299号",
+        "title": "浙江财经大学研究生学业奖学金管理办法",
+        "clause_number": "第十七条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art2",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第二条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第二条",
+      "excerpt": "第二条 奖励对象为纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第二条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art3",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第三条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第三条",
+      "excerpt": "第三条 研究生励学奖学金包括优秀科研成果奖学金、学科及创新创业竞赛奖学金、优秀学位论文奖学金、国内访学交流奖学金和特别荣誉奖学金等五个奖项。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第三条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art4",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第四条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第四条",
+      "excerpt": "第四条 评定条件申请者需满足下列条件之一： 1.成果在一级B及以上期刊发表； 2.获得国家发明专利授权（不含外观专利、实用新型专利） ； 3.研究报告获得省级及以上领导肯定性批示。 以上成果为评奖前一自然年度正式发表或授权，当年毕业研究生成果截止至评奖通知发布当日。以浙江财经大学为第一署名单位，研究生为通讯作者或第一作者（排名第一） 。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第四条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art7",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第七条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第七条",
+      "excerpt": "第七条 评定条件 1.在由教育部学位管理与研究生教育司指导、中国学位与研 究生教育学会和中国科协青少年科技中心共同主办的“中国研究生创新实践系列大赛”中获奖； 2.在由全国专业学位研究生教育指导委员会主办的全国性 研究生学科竞赛中获奖。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第七条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art8",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第八条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第八条",
+      "excerpt": "第八条 奖励标准奖励标准参照 《浙江财经大学学生科技竞赛管理办法》 执行。 创业学院、校团委、学生处等归口部门组织认定的竞赛由归口部门按相关政策标准进行管理和考核奖励。研究生参与其他赛事，根据学校制度认定对应等级，但不纳入奖励范围。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第八条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art10",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第十条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第十条",
+      "excerpt": "第十条 评定条件 1.浙江财经大学优秀博士、硕士学位论文评选条件参照《浙 江财经大学优秀博士、硕士学位论文评选办法》执行。 2.其他奖项评选条件按照活动组织机构的评选条件执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第十条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art14",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第十四条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第十四条",
+      "excerpt": "第十四条 评选条件 1.热爱祖国，遵纪守法，政治素质好，组织观念强； 2.诚实守信，品德优良，遵守学校各项规章制度，在校学习 期间无违法违纪行为； 3.学习努力，积极上进，成绩优良，身心健康； 4.评选当年度已参加或成功申报学校组织实施或认可的国 内访学项目。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第十四条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art15",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第十五条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第十五条",
+      "excerpt": "第十五条 奖励类别和奖励标准 1.奖励类别 研究生国内访学交流奖学金分团体国内访学交流项目（以下简称“团体项目”） 、个人国内访学交流项目（以下简称“个人项目”） 和学术会议项目三类。 国内访学项目用于资助研究生赴国内高水平院校或科研机构（原则上应为“双一流”建设高校或经学校审核认可的其他高水平单位）进行三个月（含）以上的专业学习；学术会议项目用于资助研究生参加所在学科领域高水平学术会议，申请人须本人参加会议，且提交的学术论文被大会录用或获奖（一篇论文只资助一人） ，并在会上做口头报告方可申请（需提供主办方出具的正式邀请函、口头报告证明、照片、论文录用情况证明及会议手册等证明材料） 。 2.奖励标准 （1）国内访学奖学金：一等奖3000元/人，二等奖 2000元/人 ； 团体项目实行项目化评审， 人均奖励标准不超过2500元/人 ； （2）学术会议奖学金：1500元/人。 研究生在校期间原则上只享受一次资助；已经获得政府或学校组织项目支持资助的研究生，等同于已经发放奖学金，不重复发放。鼓励各培养单位相关经费配套发放奖学金。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第十五条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art17",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第十七条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第十七条",
+      "excerpt": "第十七条 研究生在其它方面获得的产生重大社会影响、对社会有重大贡献的特殊荣誉，经培养单位推荐，研究生院审核，报学校审批给予特别荣誉奖学金，奖励标准根据荣誉情况一事一议。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第十七条"
+      }
+    },
+    {
+      "source_key": "doc_lixin_art20",
+      "kind": "policy",
+      "title": "浙江财经大学研究生励学奖学金管理办法",
+      "doc_number": "浙财大〔2025〕62号",
+      "clause_number": "第二十条",
+      "source_label": "正式政策 · 浙财大〔2025〕62号 第二十条",
+      "excerpt": "第二十条 有下列行为之一者，取消其获奖资格，并视情节轻重决定是否记录学生档案： 1.有学术不端行为者； 2.违反校纪校规并被学校处分者； 3.在评审过程中有弄虚作假行为者； 4.无正当理由不按时注册、不按时足额缴纳学费者； 5.在社会上给学校造成恶劣影响者。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕62号",
+        "title": "浙江财经大学研究生励学奖学金管理办法",
+        "clause_number": "第二十条"
+      }
     }
   ],
   "expression": {
     "op": "all",
     "children": [
       {
-        "op": "eq",
-        "condition_key": "student_scope",
-        "label": "适用对象：全日制普通本科学生",
+        "op": "in",
+        "condition_key": "student_type_selected",
+        "label": "已选择学生类别",
         "field": "student_type",
-        "value": "本科生",
-        "source_keys": ["doc_302_art2"],
-        "sort_order": 10,
+        "value": ["本科生", "研究生", "其他"],
+        "source_keys": ["doc_302_art2", "doc_298_art2", "doc_299_art2", "doc_lixin_art2"],
+        "sort_order": 5,
         "explanations": {
-          "satisfied": "符合第二条“全日制普通本科学生”适用范围。",
-          "unsatisfied": "《浙江财经大学本科学生奖学金评审办法》仅适用于全日制普通本科学生，研究生或其他类别学生不适用本规则。",
+          "satisfied": "已确认学生类别。",
           "missing": "请选择您的学生类别。"
         }
       },
       {
-        "op": "eq",
-        "condition_key": "non_graduating_year",
-        "label": "参评学年非毕业学年",
-        "field": "is_graduating_year",
-        "value": false,
+        "op": "all",
         "when": [
           {"field": "student_type", "op": "eq", "value": "本科生"}
         ],
-        "source_keys": ["doc_302_art22"],
-        "sort_order": 20,
-        "explanations": {
-          "satisfied": "参评学年属于非毕业学年，符合第二十二条评奖时间范围。",
-          "unsatisfied": "依据第二十二条，毕业学年表现不列入优秀学生奖学金评奖范围。",
-          "missing": "请确认参评学年是否为毕业学年。"
-        }
+        "children": [
+          {
+            "op": "eq",
+            "condition_key": "student_scope",
+            "label": "适用对象：全日制普通本科学生",
+            "field": "student_type",
+            "value": "本科生",
+            "source_keys": ["doc_302_art2"],
+            "sort_order": 10,
+            "explanations": {
+              "satisfied": "符合第二条“全日制普通本科学生”适用范围。",
+              "unsatisfied": "《浙江财经大学本科学生奖学金评审办法》仅适用于全日制普通本科学生，研究生或其他类别学生不适用本规则。",
+              "missing": "请选择您的学生类别。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "non_graduating_year",
+            "label": "参评学年非毕业学年",
+            "field": "is_graduating_year",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"}
+            ],
+            "source_keys": ["doc_302_art22"],
+            "sort_order": 20,
+            "explanations": {
+              "satisfied": "参评学年属于非毕业学年，符合第二十二条评奖时间范围。",
+              "unsatisfied": "依据第二十二条，毕业学年表现不列入优秀学生奖学金评奖范围。",
+              "missing": "请确认参评学年是否为毕业学年。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "no_disciplinary_penalty",
+            "label": "无参评学年内处分且不在处分影响期内",
+            "field": "has_disciplinary_penalty",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false}
+            ],
+            "source_keys": ["doc_302_art6"],
+            "sort_order": 30,
+            "explanations": {
+              "satisfied": "未受党、团纪律处分或行政处分（警告及以上）且不在处分影响期内。",
+              "unsatisfied": "依据第六条第1、2项，受警告及以上处分或仍在处分影响期内取消奖学金申请资格。",
+              "missing": "请确认参评学年内是否受处分或处于影响期。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "no_unpaid_tuition",
+            "label": "无参评学年内无故欠缴学费",
+            "field": "has_unpaid_tuition",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false}
+            ],
+            "source_keys": ["doc_302_art6"],
+            "sort_order": 40,
+            "explanations": {
+              "satisfied": "无无故欠缴学费情形。",
+              "unsatisfied": "依据第六条第3项，无故欠缴学费取消奖学金申请资格。",
+              "missing": "请确认是否存在无故欠缴学费。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "no_academic_warning",
+            "label": "无学业警告或退学警告",
+            "field": "has_academic_warning",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false}
+            ],
+            "source_keys": ["doc_302_art6"],
+            "sort_order": 50,
+            "explanations": {
+              "satisfied": "参评学年内未受到学业警告或退学警告。",
+              "unsatisfied": "依据第六条第4项，受到学业警告或退学警告取消奖学金申请资格。",
+              "missing": "请确认是否受到学业警告或退学警告。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "no_failed_course",
+            "label": "参评学年所学课程无不及格",
+            "field": "has_failed_course",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 60,
+            "explanations": {
+              "satisfied": "参评学年所学课程全部及格。",
+              "unsatisfied": "依据第十条第1项，优秀学生奖学金要求参评学年所学课程无不及格。",
+              "missing": "请确认参评学年所学课程是否有不及格。"
+            }
+          },
+          {
+            "op": "credit_floor_met",
+            "condition_key": "credit_floor",
+            "label": "第 K 学年修读学分不低于培养计划下限 N",
+            "params": {
+              "C": "current_year_credits",
+              "T": "program_total_credits",
+              "P": "prior_completed_credits",
+              "L": "program_length_years",
+              "K": "study_year_k"
+            },
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 70,
+            "explanations": {
+              "satisfied": "满足第十条第1项学分下限公式。",
+              "unsatisfied": "未达到第十条第1项规定的第 K 学年最低修读学分要求。",
+              "missing": "请完整填写学制 L、参评学年 K、培养计划总学分 T、前 (K-1) 学年已修学分 P 与第 K 学年修读学分 C。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "pe_test_met",
+            "label": "《国家学生体质健康标准》测试良好及以上（或已获免测）",
+            "field": "pe_test_level",
+            "value": ["excellent", "good", "exempt"],
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 80,
+            "explanations": {
+              "satisfied": "体质健康测试等级达到良好及以上或属于因病/残疾等免予执行情形。",
+              "unsatisfied": "依据第十条第2项，优秀学生奖学金须达到体质健康标准测试良好及以上（获批免测除外）。",
+              "missing": "请选择体测成绩等级。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "dorm_grade_met",
+            "label": "所在寝室为 B 级及以上寝室",
+            "field": "dorm_grade",
+            "value": ["A", "B"],
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 90,
+            "explanations": {
+              "satisfied": "所在寝室等级符合 B 级及以上要求。",
+              "unsatisfied": "依据第十条第3项，所在寝室须为 B 级及以上寝室。",
+              "missing": "请选择所在寝室等级。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "target_tier_selected",
+            "label": "已选择拟核对的优秀学生奖学金档次",
+            "field": "target_tier",
+            "value": ["first", "second", "third"],
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 100,
+            "explanations": {
+              "satisfied": "已选定对应分档门槛。",
+              "unsatisfied": "请选择一等、二等或三等优秀学生奖学金。",
+              "missing": "请选择拟核对的奖学金档次。"
+            }
+          },
+          {
+            "op": "lte",
+            "condition_key": "tier1_ranking",
+            "label": "一等奖学金排名门槛：综合测评前 10%（含）",
+            "field": "ranking_percent",
+            "value": 10,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false},
+              {"field": "target_tier", "op": "eq", "value": "first"}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 110,
+            "explanations": {
+              "satisfied": "综合测评排名百分比 ≤ 10%，达到一等奖学金排名要求。",
+              "unsatisfied": "依据第十条第4项，一等奖学金要求综合测评成绩列班级（或同专业年级）前 10%（≤10%）。",
+              "missing": "请填写综合测评排名百分比。"
+            }
+          },
+          {
+            "op": "gte",
+            "condition_key": "tier1_min_score",
+            "label": "一等奖学金单科最低分门槛：≥ 75 分",
+            "field": "min_course_score",
+            "value": 75,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false},
+              {"field": "target_tier", "op": "eq", "value": "first"}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 115,
+            "explanations": {
+              "satisfied": "当学年课程最低分 ≥ 75 分，达到一等奖学金最低分要求。",
+              "unsatisfied": "依据第十条第4项，一等奖学金要求当学年所学课程最低分达 75 分。",
+              "missing": "请填写当学年所学课程最低分。"
+            }
+          },
+          {
+            "op": "lte",
+            "condition_key": "tier2_ranking",
+            "label": "二等奖学金排名门槛：综合测评前 20%（含）",
+            "field": "ranking_percent",
+            "value": 20,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false},
+              {"field": "target_tier", "op": "eq", "value": "second"}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 120,
+            "explanations": {
+              "satisfied": "综合测评排名百分比 ≤ 20%，达到二等奖学金排名要求。",
+              "unsatisfied": "依据第十条第5项，二等奖学金要求综合测评成绩列班级（或同专业年级）前 20%（≤20%）。",
+              "missing": "请填写综合测评排名百分比。"
+            }
+          },
+          {
+            "op": "gte",
+            "condition_key": "tier2_min_score",
+            "label": "二等奖学金单科最低分门槛：≥ 70 分",
+            "field": "min_course_score",
+            "value": 70,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false},
+              {"field": "target_tier", "op": "eq", "value": "second"}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 125,
+            "explanations": {
+              "satisfied": "当学年课程最低分 ≥ 70 分，达到二等奖学金最低分要求。",
+              "unsatisfied": "依据第十条第5项，二等奖学金要求当学年所学课程最低分达 70 分。",
+              "missing": "请填写当学年所学课程最低分。"
+            }
+          },
+          {
+            "op": "lte",
+            "condition_key": "tier3_ranking",
+            "label": "三等奖学金排名门槛：综合测评前 40%（含）",
+            "field": "ranking_percent",
+            "value": 40,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false},
+              {"field": "target_tier", "op": "eq", "value": "third"}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 130,
+            "explanations": {
+              "satisfied": "综合测评排名百分比 ≤ 40%，达到三等奖学金排名要求。",
+              "unsatisfied": "依据第十条第6项，三等奖学金要求综合测评成绩列班级（或同专业年级）前 40%（≤40%）。",
+              "missing": "请填写综合测评排名百分比。"
+            }
+          },
+          {
+            "op": "gte",
+            "condition_key": "tier3_min_score",
+            "label": "三等奖学金单科最低分门槛：≥ 65 分",
+            "field": "min_course_score",
+            "value": 65,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "is_graduating_year", "op": "eq", "value": false},
+              {"field": "target_tier", "op": "eq", "value": "third"}
+            ],
+            "source_keys": ["doc_302_art10"],
+            "sort_order": 135,
+            "explanations": {
+              "satisfied": "当学年课程最低分 ≥ 65 分，达到三等奖学金最低分要求。",
+              "unsatisfied": "依据第十条第6项，三等奖学金要求当学年所学课程最低分达 65 分。",
+              "missing": "请填写当学年所学课程最低分。"
+            }
+          }
+        ]
       },
       {
-        "op": "eq",
-        "condition_key": "no_disciplinary_penalty",
-        "label": "无参评学年内处分且不在处分影响期内",
-        "field": "has_disciplinary_penalty",
-        "value": false,
+        "op": "all",
         "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false}
+          {"field": "student_type", "op": "eq", "value": "研究生"}
         ],
-        "source_keys": ["doc_302_art6"],
-        "sort_order": 30,
-        "explanations": {
-          "satisfied": "未受党、团纪律处分或行政处分（警告及以上）且不在处分影响期内。",
-          "unsatisfied": "依据第六条第1、2项，受警告及以上处分或仍在处分影响期内取消奖学金申请资格。",
-          "missing": "请确认参评学年内是否受处分或处于影响期。"
-        }
+        "children": [
+          {
+            "op": "in",
+            "condition_key": "grad_category_valid",
+            "label": "已选择研究生参评奖学金类别",
+            "field": "grad_category",
+            "value": ["national", "academic", "lixin"],
+            "source_keys": ["doc_298_art2", "doc_299_art2", "doc_lixin_art2"],
+            "sort_order": 200,
+            "explanations": {
+              "satisfied": "已选择参评类别（国家奖学金/学业奖学金/励学奖学金）。",
+              "missing": "请选择参评的研究生奖学金类别。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_degree_level_valid",
+            "label": "已确认研究生培养层次",
+            "field": "grad_degree_level",
+            "value": ["phd", "master"],
+            "source_keys": ["doc_298_art5", "doc_299_art5", "doc_299_art6"],
+            "sort_order": 205,
+            "explanations": {
+              "satisfied": "已确认博士研究生或硕士研究生层次。",
+              "missing": "请选择研究生培养层次。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "grad_scope_valid",
+            "label": "属于规定评定对象（全脱产学习全日制在读研究生）",
+            "field": "grad_scope_ok",
+            "value": true,
+            "source_keys": ["doc_298_art2", "doc_299_art2", "doc_lixin_art2"],
+            "sort_order": 210,
+            "explanations": {
+              "satisfied": "符合规定评定对象范围（国家/学业奖学金还要求具有中华人民共和国国籍）。",
+              "unsatisfied": "依据国家奖学金第二条、学业奖学金第二条、励学奖学金第二条，评定对象为纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生；不符合范围则不能参评。",
+              "missing": "请确认是否属于规定评定对象范围。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_no_disqualification",
+            "label": "不存在取消当学年参评资格的情形",
+            "field": "grad_disqualified",
+            "value": ["none", "unclear"],
+            "when": [
+              {"field": "grad_category", "op": "in", "value": ["national", "academic"]}
+            ],
+            "source_keys": ["doc_298_art8", "doc_299_art9"],
+            "sort_order": 220,
+            "explanations": {
+              "satisfied": "未确认存在取消当学年参评资格情形（或标注待核实）。",
+              "unsatisfied": "依据国家奖学金第八条/学业奖学金第九条，存在所列情形之一者取消当学年参评资格。",
+              "missing": "请确认是否存在取消当学年参评资格情形。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_disqualification_unclear_review",
+            "label": "取消参评资格情形待核实",
+            "field": "grad_disqualified",
+            "when": [
+              {"field": "grad_category", "op": "in", "value": ["national", "academic"]},
+              {"field": "grad_disqualified", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_298_art8", "doc_299_art9"],
+            "sort_order": 225,
+            "explanations": {
+              "needs_review": "请向学院（研究院）评审委员会核实是否命中取消参评资格情形及认定口径（国家奖学金第八条、学业奖学金第九条）。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_national_phd_achievement_met",
+            "label": "博士研究生国家奖学金第五条第（一）项具体条件",
+            "field": "grad_national_phd_achievement",
+            "value": ["met", "unclear"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "national"},
+              {"field": "grad_degree_level", "op": "eq", "value": "phd"}
+            ],
+            "source_keys": ["doc_298_art5", "doc_298_art6", "doc_298_art7"],
+            "sort_order": 230,
+            "explanations": {
+              "satisfied": "已具备或待认定第五条第（一）项任一高水平成果。",
+              "unsatisfied": "依据第五条第（一）项，博士研究生国家奖学金申请者须符合所列任一高水平成果条件。",
+              "missing": "请确认是否已取得第五条第（一）项任一高水平成果。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_national_phd_unclear_review",
+            "label": "博士研究生国家奖学金成果认定待核实",
+            "field": "grad_national_phd_achievement",
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "national"},
+              {"field": "grad_degree_level", "op": "eq", "value": "phd"},
+              {"field": "grad_national_phd_achievement", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_298_art5", "doc_298_art6", "doc_298_art7"],
+            "sort_order": 232,
+            "explanations": {
+              "needs_review": "请按第五、六、七条核对成果层次、署名单位、作者排名及原件材料，其他高水平成果须经学院评审委员会讨论通过并报校评审领导小组审核。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_national_master_achievement_met",
+            "label": "硕士研究生国家奖学金第五条第（二）项具体条件",
+            "field": "grad_national_master_achievement",
+            "value": ["met", "unclear"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "national"},
+              {"field": "grad_degree_level", "op": "eq", "value": "master"}
+            ],
+            "source_keys": ["doc_298_art5", "doc_298_art6", "doc_298_art7"],
+            "sort_order": 235,
+            "explanations": {
+              "satisfied": "已具备或待认定第五条第（二）项任一高水平成果。",
+              "unsatisfied": "依据第五条第（二）项，硕士研究生国家奖学金申请者须符合所列任一高水平成果条件。",
+              "missing": "请确认是否已取得第五条第（二）项任一高水平成果。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_national_master_unclear_review",
+            "label": "硕士研究生国家奖学金成果认定待核实",
+            "field": "grad_national_master_achievement",
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "national"},
+              {"field": "grad_degree_level", "op": "eq", "value": "master"},
+              {"field": "grad_national_master_achievement", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_298_art5", "doc_298_art6", "doc_298_art7"],
+            "sort_order": 237,
+            "explanations": {
+              "needs_review": "请按第五、六、七条核对成果层次、署名单位、作者排名及原件材料，其他高水平成果须经学院评审委员会讨论通过并报校评审领导小组审核。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "grad_national_graduating_check",
+            "label": "非评选当年毕业研究生",
+            "field": "grad_national_graduating",
+            "value": false,
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "national"}
+            ],
+            "source_keys": ["doc_298_art11"],
+            "sort_order": 240,
+            "explanations": {
+              "satisfied": "不属于评选当年毕业研究生。",
+              "unsatisfied": "依据第十一条，评选当年毕业的研究生，不再具备申请研究生国家奖学金资格。",
+              "missing": "请确认是否为评选当年毕业的研究生。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "grad_national_fresh_achievement_check",
+            "label": "参评成果未重复申报使用",
+            "field": "grad_national_fresh_achievements",
+            "value": true,
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "national"}
+            ],
+            "source_keys": ["doc_298_art11"],
+            "sort_order": 245,
+            "explanations": {
+              "satisfied": "参评成果未在往次国家奖学金评选中重复申报使用。",
+              "unsatisfied": "依据第十一条，国家奖学金获奖成果不可重复申报使用。",
+              "missing": "请确认参评成果是否未重复申报使用。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_academic_stage_valid",
+            "label": "学业奖学金评定阶段确认",
+            "field": "grad_academic_stage",
+            "value": ["new_student", "second_year_plus"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "academic"}
+            ],
+            "source_keys": ["doc_299_art4", "doc_299_art5", "doc_299_art6"],
+            "sort_order": 250,
+            "explanations": {
+              "satisfied": "已确认学业奖学金评定阶段（一年级新生按入学考试成绩，二年级及以上按上一学年综合素质测评表现）。",
+              "missing": "请选择当前学业奖学金评定阶段。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_lixin_category_valid",
+            "label": "已选择励学奖学金奖项类别",
+            "field": "grad_lixin_category",
+            "value": ["research", "competition", "thesis", "visiting", "special_honor"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"}
+            ],
+            "source_keys": ["doc_lixin_art3"],
+            "sort_order": 255,
+            "explanations": {
+              "satisfied": "已选择拟核对的励学奖学金奖项。",
+              "missing": "请选择拟核对的励学奖学金奖项。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_lixin_disqualification_check",
+            "label": "不存在取消励学奖学金获奖资格的行为",
+            "field": "grad_lixin_disqualified",
+            "value": ["none", "unclear"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"}
+            ],
+            "source_keys": ["doc_lixin_art20"],
+            "sort_order": 260,
+            "explanations": {
+              "satisfied": "未确认存在取消获奖资格行为（或标注待核实）。",
+              "unsatisfied": "依据励学奖学金第二十条，有学术不端、受处分、弄虚作假、无正当理由不按时注册或欠缴学费、造成恶劣影响等行为之一者取消获奖资格。",
+              "missing": "请确认是否存在取消励学奖学金获奖资格的行为。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_lixin_disqualification_unclear_review",
+            "label": "励学奖学金取消资格行为待核实",
+            "field": "grad_lixin_disqualified",
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_disqualified", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_lixin_art20"],
+            "sort_order": 262,
+            "explanations": {
+              "needs_review": "请向培养单位或研究生院核实是否存在励学奖学金第二十条所列取消获奖资格行为。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_lixin_research_check",
+            "label": "优秀科研成果奖学金评定条件（第四条）",
+            "field": "grad_lixin_research_met",
+            "value": ["met", "unclear"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "research"}
+            ],
+            "source_keys": ["doc_lixin_art4"],
+            "sort_order": 265,
+            "explanations": {
+              "satisfied": "符合或待审核优秀科研成果奖学金评定条件。",
+              "unsatisfied": "依据第四条，优秀科研成果奖学金须满足所列条件之一，并符合成果时间、署名单位与作者排名要求。",
+              "missing": "请确认是否符合优秀科研成果奖学金评定条件。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_lixin_research_unclear_review",
+            "label": "优秀科研成果奖学金成果认定待核实",
+            "field": "grad_lixin_research_met",
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "research"},
+              {"field": "grad_lixin_research_met", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_lixin_art4"],
+            "sort_order": 266,
+            "explanations": {
+              "needs_review": "请按第四条核对成果等级、评奖前一自然年度发表/授权时间、浙江财经大学第一署名单位及通讯作者/第一作者要求。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_lixin_competition_check",
+            "label": "学科及创新创业竞赛奖学金评定条件（第七条）",
+            "field": "grad_lixin_competition_met",
+            "value": ["met", "unclear"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "competition"}
+            ],
+            "source_keys": ["doc_lixin_art7", "doc_lixin_art8"],
+            "sort_order": 270,
+            "explanations": {
+              "satisfied": "符合或待审核学科及创新创业竞赛奖学金评定条件。",
+              "unsatisfied": "依据第七条，须在“中国研究生创新实践系列大赛”或全国专业学位研究生教育指导委员会主办的全国性研究生学科竞赛中获奖。",
+              "missing": "请确认是否符合学科及创新创业竞赛奖学金评定条件。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_lixin_competition_unclear_review",
+            "label": "学科及创新创业竞赛奖学金认定待核实",
+            "field": "grad_lixin_competition_met",
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "competition"},
+              {"field": "grad_lixin_competition_met", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_lixin_art7", "doc_lixin_art8"],
+            "sort_order": 271,
+            "explanations": {
+              "needs_review": "请向培养单位或研究生院核实赛事范围、获奖等级及奖励标准认定（第七、八条）。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_lixin_thesis_check",
+            "label": "优秀学位论文奖学金评定条件（第十条）",
+            "field": "grad_lixin_thesis_met",
+            "value": ["met", "unclear"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "thesis"}
+            ],
+            "source_keys": ["doc_lixin_art10"],
+            "sort_order": 275,
+            "explanations": {
+              "satisfied": "符合或待审核优秀学位论文奖学金评选条件。",
+              "unsatisfied": "依据第十条，校级优秀学位论文评选条件参照学校优秀博士/硕士学位论文评选办法执行，其他奖项按活动组织机构评选条件执行。",
+              "missing": "请确认是否符合优秀学位论文奖学金评定条件。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_lixin_thesis_unclear_review",
+            "label": "优秀学位论文奖学金认定待核实",
+            "field": "grad_lixin_thesis_met",
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "thesis"},
+              {"field": "grad_lixin_thesis_met", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_lixin_art10"],
+            "sort_order": 276,
+            "explanations": {
+              "needs_review": "请对照《浙江财经大学优秀博士、硕士学位论文评选办法》或活动组织机构评选条件核实（第十条）。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_lixin_visiting_check",
+            "label": "国内访学交流/学术会议奖学金评定条件（第十四、十五条）",
+            "field": "grad_lixin_visiting_met",
+            "value": ["met", "unclear"],
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "visiting"}
+            ],
+            "source_keys": ["doc_lixin_art14", "doc_lixin_art15"],
+            "sort_order": 280,
+            "explanations": {
+              "satisfied": "符合或待审核国内访学交流/学术会议奖学金评选条件。",
+              "unsatisfied": "依据第十四、十五条，申请人须符合所列基本条件并已参加或成功申报学校组织实施或认可的国内访学项目，学术会议项目还须论文被录用/获奖并作口头报告及备齐证明材料。",
+              "missing": "请确认是否符合国内访学交流/学术会议奖学金评选条件。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_lixin_visiting_unclear_review",
+            "label": "国内访学交流奖学金认定待核实",
+            "field": "grad_lixin_visiting_met",
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "visiting"},
+              {"field": "grad_lixin_visiting_met", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_lixin_art14", "doc_lixin_art15"],
+            "sort_order": 281,
+            "explanations": {
+              "needs_review": "请向培养单位或研究生院核实项目认可范围、访学期限、会议口头报告与证明材料要求，以及是否已享受过同类资助（第十四、十五条）。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_lixin_special_honor_review",
+            "label": "特别荣誉奖学金推荐审核确认",
+            "field": "grad_lixin_category",
+            "when": [
+              {"field": "grad_category", "op": "eq", "value": "lixin"},
+              {"field": "grad_lixin_category", "op": "eq", "value": "special_honor"}
+            ],
+            "source_keys": ["doc_lixin_art17"],
+            "sort_order": 285,
+            "explanations": {
+              "needs_review": "第十七条：在其他方面产生重大社会影响、对社会有重大贡献的特殊荣誉，经培养单位推荐、研究生院审核、报学校审批给予特别荣誉奖学金，奖励标准根据荣誉情况一事一议；请按程序提交推荐审核。"
+            }
+          }
+        ]
       },
       {
-        "op": "eq",
-        "condition_key": "no_unpaid_tuition",
-        "label": "无参评学年内无故欠缴学费",
-        "field": "has_unpaid_tuition",
-        "value": false,
+        "op": "manual_review",
+        "condition_key": "other_student_type_review",
+        "label": "其他类别学生奖学金适用范围核实",
+        "field": "student_type",
         "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false}
+          {"field": "student_type", "op": "eq", "value": "其他"}
         ],
-        "source_keys": ["doc_302_art6"],
-        "sort_order": 40,
+        "source_keys": ["doc_302_art2", "doc_298_art2", "doc_299_art2", "doc_lixin_art2"],
+        "sort_order": 300,
         "explanations": {
-          "satisfied": "无无故欠缴学费情形。",
-          "unsatisfied": "依据第六条第3项，无故欠缴学费取消奖学金申请资格。",
-          "missing": "请确认是否存在无故欠缴学费。"
-        }
-      },
-      {
-        "op": "eq",
-        "condition_key": "no_academic_warning",
-        "label": "无学业警告或退学警告",
-        "field": "has_academic_warning",
-        "value": false,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false}
-        ],
-        "source_keys": ["doc_302_art6"],
-        "sort_order": 50,
-        "explanations": {
-          "satisfied": "参评学年内未受到学业警告或退学警告。",
-          "unsatisfied": "依据第六条第4项，受到学业警告或退学警告取消奖学金申请资格。",
-          "missing": "请确认是否受到学业警告或退学警告。"
-        }
-      },
-      {
-        "op": "eq",
-        "condition_key": "no_failed_course",
-        "label": "参评学年所学课程无不及格",
-        "field": "has_failed_course",
-        "value": false,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 60,
-        "explanations": {
-          "satisfied": "参评学年所学课程全部及格。",
-          "unsatisfied": "依据第十条第1项，优秀学生奖学金要求参评学年所学课程无不及格。",
-          "missing": "请确认参评学年所学课程是否有不及格。"
-        }
-      },
-      {
-        "op": "credit_floor_met",
-        "condition_key": "credit_floor",
-        "label": "第 K 学年修读学分不低于培养计划下限 N",
-        "params": {
-          "C": "current_year_credits",
-          "T": "program_total_credits",
-          "P": "prior_completed_credits",
-          "L": "program_length_years",
-          "K": "study_year_k"
-        },
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 70,
-        "explanations": {
-          "satisfied": "满足第十条第1项学分下限公式。",
-          "unsatisfied": "未达到第十条第1项规定的第 K 学年最低修读学分要求。",
-          "missing": "请完整填写学制 L、参评学年 K、培养计划总学分 T、前 (K-1) 学年已修学分 P 与第 K 学年修读学分 C。"
-        }
-      },
-      {
-        "op": "in",
-        "condition_key": "pe_test_met",
-        "label": "《国家学生体质健康标准》测试良好及以上（或已获免测）",
-        "field": "pe_test_level",
-        "value": ["excellent", "good", "exempt"],
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 80,
-        "explanations": {
-          "satisfied": "体质健康测试等级达到良好及以上或属于因病/残疾等免予执行情形。",
-          "unsatisfied": "依据第十条第2项，优秀学生奖学金须达到体质健康标准测试良好及以上（获批免测除外）。",
-          "missing": "请选择体测成绩等级。"
-        }
-      },
-      {
-        "op": "in",
-        "condition_key": "dorm_grade_met",
-        "label": "所在寝室为 B 级及以上寝室",
-        "field": "dorm_grade",
-        "value": ["A", "B"],
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 90,
-        "explanations": {
-          "satisfied": "所在寝室等级符合 B 级及以上要求。",
-          "unsatisfied": "依据第十条第3项，所在寝室须为 B 级及以上寝室。",
-          "missing": "请选择所在寝室等级。"
-        }
-      },
-      {
-        "op": "in",
-        "condition_key": "target_tier_selected",
-        "label": "已选择拟核对的优秀学生奖学金档次",
-        "field": "target_tier",
-        "value": ["first", "second", "third"],
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 100,
-        "explanations": {
-          "satisfied": "已选定对应分档门槛。",
-          "unsatisfied": "请选择一等、二等或三等优秀学生奖学金。",
-          "missing": "请选择拟核对的奖学金档次。"
-        }
-      },
-      {
-        "op": "lte",
-        "condition_key": "tier1_ranking",
-        "label": "一等奖学金排名门槛：综合测评前 10%（含）",
-        "field": "ranking_percent",
-        "value": 10,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false},
-          {"field": "target_tier", "op": "eq", "value": "first"}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 110,
-        "explanations": {
-          "satisfied": "综合测评排名百分比 ≤ 10%，达到一等奖学金排名要求。",
-          "unsatisfied": "依据第十条第4项，一等奖学金要求综合测评成绩列班级（或同专业年级）前 10%（≤10%）。",
-          "missing": "请填写综合测评排名百分比。"
-        }
-      },
-      {
-        "op": "gte",
-        "condition_key": "tier1_min_score",
-        "label": "一等奖学金单科最低分门槛：≥ 75 分",
-        "field": "min_course_score",
-        "value": 75,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false},
-          {"field": "target_tier", "op": "eq", "value": "first"}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 115,
-        "explanations": {
-          "satisfied": "当学年课程最低分 ≥ 75 分，达到一等奖学金最低分要求。",
-          "unsatisfied": "依据第十条第4项，一等奖学金要求当学年所学课程最低分达 75 分。",
-          "missing": "请填写当学年所学课程最低分。"
-        }
-      },
-      {
-        "op": "lte",
-        "condition_key": "tier2_ranking",
-        "label": "二等奖学金排名门槛：综合测评前 20%（含）",
-        "field": "ranking_percent",
-        "value": 20,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false},
-          {"field": "target_tier", "op": "eq", "value": "second"}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 120,
-        "explanations": {
-          "satisfied": "综合测评排名百分比 ≤ 20%，达到二等奖学金排名要求。",
-          "unsatisfied": "依据第十条第5项，二等奖学金要求综合测评成绩列班级（或同专业年级）前 20%（≤20%）。",
-          "missing": "请填写综合测评排名百分比。"
-        }
-      },
-      {
-        "op": "gte",
-        "condition_key": "tier2_min_score",
-        "label": "二等奖学金单科最低分门槛：≥ 70 分",
-        "field": "min_course_score",
-        "value": 70,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false},
-          {"field": "target_tier", "op": "eq", "value": "second"}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 125,
-        "explanations": {
-          "satisfied": "当学年课程最低分 ≥ 70 分，达到二等奖学金最低分要求。",
-          "unsatisfied": "依据第十条第5项，二等奖学金要求当学年所学课程最低分达 70 分。",
-          "missing": "请填写当学年所学课程最低分。"
-        }
-      },
-      {
-        "op": "lte",
-        "condition_key": "tier3_ranking",
-        "label": "三等奖学金排名门槛：综合测评前 40%（含）",
-        "field": "ranking_percent",
-        "value": 40,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false},
-          {"field": "target_tier", "op": "eq", "value": "third"}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 130,
-        "explanations": {
-          "satisfied": "综合测评排名百分比 ≤ 40%，达到三等奖学金排名要求。",
-          "unsatisfied": "依据第十条第6项，三等奖学金要求综合测评成绩列班级（或同专业年级）前 40%（≤40%）。",
-          "missing": "请填写综合测评排名百分比。"
-        }
-      },
-      {
-        "op": "gte",
-        "condition_key": "tier3_min_score",
-        "label": "三等奖学金单科最低分门槛：≥ 65 分",
-        "field": "min_course_score",
-        "value": 65,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "is_graduating_year", "op": "eq", "value": false},
-          {"field": "target_tier", "op": "eq", "value": "third"}
-        ],
-        "source_keys": ["doc_302_art10"],
-        "sort_order": 135,
-        "explanations": {
-          "satisfied": "当学年课程最低分 ≥ 65 分，达到三等奖学金最低分要求。",
-          "unsatisfied": "依据第十条第6项，三等奖学金要求当学年所学课程最低分达 65 分。",
-          "missing": "请填写当学年所学课程最低分。"
+          "needs_review": "现行奖学金规则分别对应本科生与研究生；其他类别学生请向所在学院及学生资助/研究生管理部门确认适用政策与评审办法。"
         }
       }
     ]
@@ -639,26 +1675,7 @@
       "incomplete": "请补全所有必填量化条件后查看完整核对结果。",
       "needs_review": "存在需人工确认的情形，请结合学院评审要求核实。"
     },
-    "advisory_notes": [
-      {
-        "note_key": "qualitative_review_art5",
-        "title": "第五条定性基本条件须人工评议",
-        "content": "办法第五条规定的热爱祖国、遵纪守法、诚实守信、团结同学等定性要求需由学院评审小组与班级评议确认，本核对仅覆盖公开可计算条件。",
-        "source_keys": ["doc_302_art5"]
-      },
-      {
-        "note_key": "non_concurrent_art27",
-        "title": "第二十七条兼得与互斥规则",
-        "content": "优秀学生奖学金与单项奖学金不可同时申请；同学年获政府奖学金或文华奖学金与优秀学生奖学金时，荣誉可以兼得、奖金就高发放。最终获评还受评选比例（一等4%、二等10%、三等20%）限制。",
-        "source_keys": ["doc_302_art10", "doc_302_art27"]
-      },
-      {
-        "note_key": "publicity_and_approval_art24_25",
-        "title": "评审公示与最终审批口径",
-        "content": "学院初评须公示不少于 3 个工作日，校奖学金评审领导小组办公室审查后须公示不少于 5 个工作日，最终结果以学校正式表彰决定为准。",
-        "source_keys": ["doc_302_art24", "doc_302_art25"]
-      }
-    ],
+    "advisory_notes": [],
     "branches": [
       {
         "branch_key": "scholarship_apply_checklist",
@@ -695,6 +1712,434 @@
             "required": true,
             "source_keys": ["doc_302_art24", "doc_302_art25"],
             "sort_order": 40
+          }
+        ],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ]
+      },
+      {
+        "branch_key": "scholarship_ug_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "summary": "存在未满足的优秀学生奖学金条件，请按核查清单核对未达标项，并确认是否符合其他档次或其他奖助项目条件（最终以学院评奖通知与评审结果为准）。",
+        "items": [
+          {
+            "item_key": "sch_ug_verify_unmet_conditions",
+            "item_type": "verify",
+            "label": "逐项核对未满足条件：是否属于毕业学年、处分/欠费/学业警告/不及格等取消资格情形、学分公式、体测等级、寝室等级及所选档次排名/最低分门槛",
+            "required": true,
+            "source_keys": ["doc_302_art6", "doc_302_art10", "doc_302_art22"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "sch_ug_check_other_tier",
+            "item_type": "verify",
+            "label": "若仅排名或最低分未达目标档次，确认是否符合二等/三等优秀学生奖学金或其他单项奖学金条件，并注意优秀学生奖学金与单项奖学金不可同时申请",
+            "required": true,
+            "source_keys": ["doc_302_art10", "doc_302_art27"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "sch_ug_check_notice_and_quota",
+            "item_type": "verify",
+            "label": "关注学院当期评奖通知、评选比例（一等4%、二等10%、三等20%）及学院/学校公示要求",
+            "required": true,
+            "source_keys": ["doc_302_art10", "doc_302_art24", "doc_302_art25"],
+            "sort_order": 30
+          }
+        ]
+      },
+      {
+        "branch_key": "scholarship_ug_advisory_notes",
+        "when_overall": ["satisfied", "unsatisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "items": [],
+        "advisory_notes": [
+          {
+            "note_key": "qualitative_review_art5",
+            "title": "第五条定性基本条件须人工评议",
+            "content": "办法第五条规定的热爱祖国、遵纪守法、诚实守信、团结同学等定性要求需由学院评审小组与班级评议确认，本核对仅覆盖公开可计算条件。",
+            "source_keys": ["doc_302_art5"]
+          },
+          {
+            "note_key": "non_concurrent_art27",
+            "title": "第二十七条兼得与互斥规则",
+            "content": "优秀学生奖学金与单项奖学金不可同时申请；同学年获政府奖学金或文华奖学金与优秀学生奖学金时，荣誉可以兼得、奖金就高发放。最终获评还受评选比例（一等4%、二等10%、三等20%）限制。",
+            "source_keys": ["doc_302_art10", "doc_302_art27"]
+          },
+          {
+            "note_key": "publicity_and_approval_art24_25",
+            "title": "评审公示与最终审批口径",
+            "content": "学院初评须公示不少于 3 个工作日，校奖学金评审领导小组办公室审查后须公示不少于 5 个工作日，最终结果以学校正式表彰决定为准。",
+            "source_keys": ["doc_302_art24", "doc_302_art25"]
+          }
+        ]
+      },
+      {
+        "branch_key": "scholarship_grad_advisory_notes",
+        "when_overall": ["satisfied", "unsatisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "items": [],
+        "advisory_notes": [
+          {
+            "note_key": "grad_national_rule_note",
+            "title": "研究生国家奖学金申请要点",
+            "content": "国家奖学金评定对象为具有中华人民共和国国籍、纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生（第二条）；评奖当年毕业的研究生不再具备申请资格，获奖成果不可重复申报使用（第十一条）；申请人须在规定期限内填写《浙江财经大学研究生国家奖学金申请审批表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十九条）；学院内公示不少于5个工作日，学校审定/二次评审后全校公示不少于5个工作日（第二十一条）。",
+            "source_keys": ["doc_298_art2", "doc_298_art11", "doc_298_art19", "doc_298_art21"]
+          },
+          {
+            "note_key": "grad_academic_rule_note",
+            "title": "研究生学业奖学金申请要点",
+            "content": "学业奖学金每年11月中旬之前评定，申请人须填写《浙江财经大学研究生学业奖学金申请表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十六条）；一年级新生按入学考试成绩评定（第五条），二年级及以上按上一学年综合素质测评表现评定（第四条、第六条）；学业奖学金获得者还可同时获得国家奖学金、国家助学金等其他奖助政策资助（第十一条）；学院与学校公示均不少于5个工作日（第十七条）。",
+            "source_keys": ["doc_299_art4", "doc_299_art5", "doc_299_art6", "doc_299_art11", "doc_299_art16", "doc_299_art17"]
+          },
+          {
+            "note_key": "grad_lixin_rule_note",
+            "title": "研究生励学奖学金申请要点",
+            "content": "励学奖学金包括优秀科研成果、学科及创新创业竞赛、优秀学位论文、国内访学交流和特别荣誉等五个奖项（第三条）；各奖项按第四条、第七条、第十条、第十四至十五条及第十七条对应条件申请，具体申报时间与材料以研究生院及培养单位评奖通知为准。",
+            "source_keys": ["doc_lixin_art3", "doc_lixin_art4", "doc_lixin_art7", "doc_lixin_art10", "doc_lixin_art14", "doc_lixin_art15", "doc_lixin_art17"]
+          },
+          {
+            "note_key": "grad_qualitative_and_publicity",
+            "title": "研究生奖学金公示与异议渠道",
+            "content": "国家奖学金第二十一条、学业奖学金第十七条要求学院（研究院）公示不少于5个工作日、学校层面公示不少于5个工作日；对评审结果有异议请在公示阶段向学院（研究院）评审委员会提出，仍存异议可按学校公示阶段渠道提请裁决。",
+            "source_keys": ["doc_298_art21", "doc_299_art17"]
+          }
+        ]
+      },
+      {
+        "branch_key": "scholarship_grad_satisfied_national",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "national"}
+        ],
+        "summary": "公开可核对条件符合研究生国家奖学金申请要求；具体成果认定、学院评审细则、名额与最终结果以学院（研究院）评审委员会及学校公示为准。",
+        "items": [
+          {
+            "item_key": "sch_grad_nat_mat_form",
+            "item_type": "material",
+            "label": "如实填写《浙江财经大学研究生国家奖学金申请审批表》，并准备成果原件及证明材料（期刊原件、专利证书、获奖证书、项目申报书、著作版权页等）",
+            "required": true,
+            "source_keys": ["doc_298_art7", "doc_298_art19"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "sch_grad_nat_step_submit",
+            "item_type": "step",
+            "label": "在规定期限内向学院（研究院）评审委员会提出申请（因本人原因未按时提交视同放弃，事后不再受理）",
+            "required": true,
+            "source_keys": ["doc_298_art19"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "sch_grad_nat_verify_criteria",
+            "item_type": "verify",
+            "label": "对照第五条、第六条、第七条核对成果层次与署名单位（浙江财经大学）、作者排名及原件校验口径，确认成果未重复申报且评选当年未毕业",
+            "required": true,
+            "source_keys": ["doc_298_art5", "doc_298_art6", "doc_298_art7", "doc_298_art11"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "sch_grad_nat_verify_publicity",
+            "item_type": "verify",
+            "label": "关注学院（研究院）公示与学校公示（各不少于5个工作日），有异议在公示阶段向学院评审委员会提出",
+            "required": true,
+            "source_keys": ["doc_298_art21"],
+            "sort_order": 40
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "grad_national_rule_note",
+            "title": "研究生国家奖学金申请要点",
+            "content": "国家奖学金评定对象为具有中华人民共和国国籍、纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生（第二条）；评奖当年毕业的研究生不再具备申请资格，获奖成果不可重复申报使用（第十一条）；申请人须在规定期限内填写《浙江财经大学研究生国家奖学金申请审批表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十九条）；学院内公示不少于5个工作日，学校审定/二次评审后全校公示不少于5个工作日（第二十一条）。",
+            "source_keys": ["doc_298_art2", "doc_298_art11", "doc_298_art19", "doc_298_art21"]
+          },
+          {
+            "note_key": "grad_academic_rule_note",
+            "title": "研究生学业奖学金申请要点",
+            "content": "学业奖学金每年11月中旬之前评定，申请人须填写《浙江财经大学研究生学业奖学金申请表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十六条）；一年级新生按入学考试成绩评定（第五条），二年级及以上按上一学年综合素质测评表现评定（第四条、第六条）；学业奖学金获得者还可同时获得国家奖学金、国家助学金等其他奖助政策资助（第十一条）；学院与学校公示均不少于5个工作日（第十七条）。",
+            "source_keys": ["doc_299_art4", "doc_299_art5", "doc_299_art6", "doc_299_art11", "doc_299_art16", "doc_299_art17"]
+          },
+          {
+            "note_key": "grad_lixin_rule_note",
+            "title": "研究生励学奖学金申请要点",
+            "content": "励学奖学金包括优秀科研成果、学科及创新创业竞赛、优秀学位论文、国内访学交流和特别荣誉等五个奖项（第三条）；各奖项按第四条、第七条、第十条、第十四至十五条及第十七条对应条件申请，具体申报时间与材料以研究生院及培养单位评奖通知为准。",
+            "source_keys": ["doc_lixin_art3", "doc_lixin_art4", "doc_lixin_art7", "doc_lixin_art10", "doc_lixin_art14", "doc_lixin_art15", "doc_lixin_art17"]
+          },
+          {
+            "note_key": "grad_qualitative_and_publicity",
+            "title": "研究生奖学金公示与异议渠道",
+            "content": "国家奖学金第二十一条、学业奖学金第十七条要求学院（研究院）公示不少于5个工作日、学校层面公示不少于5个工作日；对评审结果有异议请在公示阶段向学院（研究院）评审委员会提出，仍存异议可按学校公示阶段渠道提请裁决。",
+            "source_keys": ["doc_298_art21", "doc_299_art17"]
+          }
+        ]
+      },
+      {
+        "branch_key": "scholarship_grad_satisfied_academic",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "academic"}
+        ],
+        "summary": "公开可核对条件符合研究生学业奖学金基本申请要求；具体等级、比例与金额按当年学院（研究院）实施细则及评审结果确定。",
+        "items": [
+          {
+            "item_key": "sch_grad_acad_mat_form",
+            "item_type": "material",
+            "label": "如实填写《浙江财经大学研究生学业奖学金申请表》",
+            "required": true,
+            "source_keys": ["doc_299_art16"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "sch_grad_acad_step_submit",
+            "item_type": "step",
+            "label": "每年11月中旬之前向学院（研究院）评审委员会提出申请（因本人原因未按时提交视同放弃，事后不再受理）",
+            "required": true,
+            "source_keys": ["doc_299_art16"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "sch_grad_acad_verify_standard",
+            "item_type": "verify",
+            "label": "对照第四、五、六条确认评定阶段与标准：一年级新生按入学考试成绩评定，二年级及以上按上一学年综合素质测评表现评定，并核对学院（研究院）实施细则",
+            "required": true,
+            "source_keys": ["doc_299_art4", "doc_299_art5", "doc_299_art6"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "sch_grad_acad_verify_publicity",
+            "item_type": "verify",
+            "label": "关注学院（研究院）公示与学校公示（各不少于5个工作日），有异议在公示阶段提出",
+            "required": true,
+            "source_keys": ["doc_299_art17"],
+            "sort_order": 40
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "grad_national_rule_note",
+            "title": "研究生国家奖学金申请要点",
+            "content": "国家奖学金评定对象为具有中华人民共和国国籍、纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生（第二条）；评奖当年毕业的研究生不再具备申请资格，获奖成果不可重复申报使用（第十一条）；申请人须在规定期限内填写《浙江财经大学研究生国家奖学金申请审批表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十九条）；学院内公示不少于5个工作日，学校审定/二次评审后全校公示不少于5个工作日（第二十一条）。",
+            "source_keys": ["doc_298_art2", "doc_298_art11", "doc_298_art19", "doc_298_art21"]
+          },
+          {
+            "note_key": "grad_academic_rule_note",
+            "title": "研究生学业奖学金申请要点",
+            "content": "学业奖学金每年11月中旬之前评定，申请人须填写《浙江财经大学研究生学业奖学金申请表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十六条）；一年级新生按入学考试成绩评定（第五条），二年级及以上按上一学年综合素质测评表现评定（第四条、第六条）；学业奖学金获得者还可同时获得国家奖学金、国家助学金等其他奖助政策资助（第十一条）；学院与学校公示均不少于5个工作日（第十七条）。",
+            "source_keys": ["doc_299_art4", "doc_299_art5", "doc_299_art6", "doc_299_art11", "doc_299_art16", "doc_299_art17"]
+          },
+          {
+            "note_key": "grad_lixin_rule_note",
+            "title": "研究生励学奖学金申请要点",
+            "content": "励学奖学金包括优秀科研成果、学科及创新创业竞赛、优秀学位论文、国内访学交流和特别荣誉等五个奖项（第三条）；各奖项按第四条、第七条、第十条、第十四至十五条及第十七条对应条件申请，具体申报时间与材料以研究生院及培养单位评奖通知为准。",
+            "source_keys": ["doc_lixin_art3", "doc_lixin_art4", "doc_lixin_art7", "doc_lixin_art10", "doc_lixin_art14", "doc_lixin_art15", "doc_lixin_art17"]
+          },
+          {
+            "note_key": "grad_qualitative_and_publicity",
+            "title": "研究生奖学金公示与异议渠道",
+            "content": "国家奖学金第二十一条、学业奖学金第十七条要求学院（研究院）公示不少于5个工作日、学校层面公示不少于5个工作日；对评审结果有异议请在公示阶段向学院（研究院）评审委员会提出，仍存异议可按学校公示阶段渠道提请裁决。",
+            "source_keys": ["doc_298_art21", "doc_299_art17"]
+          }
+        ]
+      },
+      {
+        "branch_key": "scholarship_grad_satisfied_lixin",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_category", "op": "eq", "value": "lixin"}
+        ],
+        "summary": "公开可核对条件符合所申研究生励学奖学金奖项要求；具体成果等级、奖励标准与名额以研究生院及培养单位评审结果为准。",
+        "items": [
+          {
+            "item_key": "sch_grad_lixin_prepare_materials",
+            "item_type": "material",
+            "label": "按申报奖项准备证明材料：论文/专利/领导批示原件或证明、竞赛获奖证书、学位论文证明、访学项目或学术会议邀请函、口头报告证明、照片、论文录用证明及会议手册等",
+            "required": true,
+            "source_keys": ["doc_lixin_art4", "doc_lixin_art7", "doc_lixin_art10", "doc_lixin_art14", "doc_lixin_art15"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "sch_grad_lixin_step_submit",
+            "item_type": "step",
+            "label": "关注研究生院及培养单位的评奖/项目申请通知，按要求向培养单位提出申请并接受审核公示",
+            "required": true,
+            "source_keys": ["doc_lixin_art3", "doc_lixin_art4", "doc_lixin_art7"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "sch_grad_lixin_verify_rules",
+            "item_type": "verify",
+            "label": "再次核对成果署名单位、本人作者排名/时间要求或访学项目期限与口头报告要求，以及同类资助不重复发放规定",
+            "required": true,
+            "source_keys": ["doc_lixin_art4", "doc_lixin_art14", "doc_lixin_art15", "doc_lixin_art17"],
+            "sort_order": 30
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "grad_national_rule_note",
+            "title": "研究生国家奖学金申请要点",
+            "content": "国家奖学金评定对象为具有中华人民共和国国籍、纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生（第二条）；评奖当年毕业的研究生不再具备申请资格，获奖成果不可重复申报使用（第十一条）；申请人须在规定期限内填写《浙江财经大学研究生国家奖学金申请审批表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十九条）；学院内公示不少于5个工作日，学校审定/二次评审后全校公示不少于5个工作日（第二十一条）。",
+            "source_keys": ["doc_298_art2", "doc_298_art11", "doc_298_art19", "doc_298_art21"]
+          },
+          {
+            "note_key": "grad_academic_rule_note",
+            "title": "研究生学业奖学金申请要点",
+            "content": "学业奖学金每年11月中旬之前评定，申请人须填写《浙江财经大学研究生学业奖学金申请表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十六条）；一年级新生按入学考试成绩评定（第五条），二年级及以上按上一学年综合素质测评表现评定（第四条、第六条）；学业奖学金获得者还可同时获得国家奖学金、国家助学金等其他奖助政策资助（第十一条）；学院与学校公示均不少于5个工作日（第十七条）。",
+            "source_keys": ["doc_299_art4", "doc_299_art5", "doc_299_art6", "doc_299_art11", "doc_299_art16", "doc_299_art17"]
+          },
+          {
+            "note_key": "grad_lixin_rule_note",
+            "title": "研究生励学奖学金申请要点",
+            "content": "励学奖学金包括优秀科研成果、学科及创新创业竞赛、优秀学位论文、国内访学交流和特别荣誉等五个奖项（第三条）；各奖项按第四条、第七条、第十条、第十四至十五条及第十七条对应条件申请，具体申报时间与材料以研究生院及培养单位评奖通知为准。",
+            "source_keys": ["doc_lixin_art3", "doc_lixin_art4", "doc_lixin_art7", "doc_lixin_art10", "doc_lixin_art14", "doc_lixin_art15", "doc_lixin_art17"]
+          },
+          {
+            "note_key": "grad_qualitative_and_publicity",
+            "title": "研究生奖学金公示与异议渠道",
+            "content": "国家奖学金第二十一条、学业奖学金第十七条要求学院（研究院）公示不少于5个工作日、学校层面公示不少于5个工作日；对评审结果有异议请在公示阶段向学院（研究院）评审委员会提出，仍存异议可按学校公示阶段渠道提请裁决。",
+            "source_keys": ["doc_298_art21", "doc_299_art17"]
+          }
+        ]
+      },
+      {
+        "branch_key": "scholarship_grad_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "summary": "存在未满足的研究生奖学金申请条件，请按核查清单核对未达项，并确认是否可申请其他类别或档次的研究生奖助政策（最终以学院及研究生院评审为准）。",
+        "items": [
+          {
+            "item_key": "sch_grad_verify_unmet_conditions",
+            "item_type": "verify",
+            "label": "逐项核对未满足条件：评定对象要求（国家/学业奖学金第二条、励学第二条）、取消参评资格情形（国家第八条、学业第九条、励学第二十条）、具体成果/奖项条件或毕业学年/成果重复使用限制",
+            "required": true,
+            "source_keys": ["doc_298_art2", "doc_298_art8", "doc_298_art11", "doc_299_art2", "doc_299_art9", "doc_lixin_art2", "doc_lixin_art4", "doc_lixin_art20"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "sch_grad_check_other_category",
+            "item_type": "verify",
+            "label": "若未达国家奖学金第五条成果条件，可核对是否符合学业奖学金基本申请条件（第八、九条）或励学奖学金对应奖项条件；注意学业奖学金获得者还可同时获得国家奖学金、国家助学金等（学业第十一条），励学国内访学交流奖学金原则上在校期间只享受一次资助、已获项目支持资助的不重复发放（励学第十五条）",
+            "required": true,
+            "source_keys": ["doc_298_art5", "doc_299_art8", "doc_299_art9", "doc_299_art11", "doc_lixin_art4", "doc_lixin_art15"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "sch_grad_check_notice",
+            "item_type": "verify",
+            "label": "联系学院（研究院）评审委员会或研究生院确认当期评奖通知、名额、学院实施细则及申请期限",
+            "required": true,
+            "source_keys": ["doc_298_art19", "doc_298_art21", "doc_299_art16", "doc_299_art17"],
+            "sort_order": 30
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "grad_national_rule_note",
+            "title": "研究生国家奖学金申请要点",
+            "content": "国家奖学金评定对象为具有中华人民共和国国籍、纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生（第二条）；评奖当年毕业的研究生不再具备申请资格，获奖成果不可重复申报使用（第十一条）；申请人须在规定期限内填写《浙江财经大学研究生国家奖学金申请审批表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十九条）；学院内公示不少于5个工作日，学校审定/二次评审后全校公示不少于5个工作日（第二十一条）。",
+            "source_keys": ["doc_298_art2", "doc_298_art11", "doc_298_art19", "doc_298_art21"]
+          },
+          {
+            "note_key": "grad_academic_rule_note",
+            "title": "研究生学业奖学金申请要点",
+            "content": "学业奖学金每年11月中旬之前评定，申请人须填写《浙江财经大学研究生学业奖学金申请表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十六条）；一年级新生按入学考试成绩评定（第五条），二年级及以上按上一学年综合素质测评表现评定（第四条、第六条）；学业奖学金获得者还可同时获得国家奖学金、国家助学金等其他奖助政策资助（第十一条）；学院与学校公示均不少于5个工作日（第十七条）。",
+            "source_keys": ["doc_299_art4", "doc_299_art5", "doc_299_art6", "doc_299_art11", "doc_299_art16", "doc_299_art17"]
+          },
+          {
+            "note_key": "grad_lixin_rule_note",
+            "title": "研究生励学奖学金申请要点",
+            "content": "励学奖学金包括优秀科研成果、学科及创新创业竞赛、优秀学位论文、国内访学交流和特别荣誉等五个奖项（第三条）；各奖项按第四条、第七条、第十条、第十四至十五条及第十七条对应条件申请，具体申报时间与材料以研究生院及培养单位评奖通知为准。",
+            "source_keys": ["doc_lixin_art3", "doc_lixin_art4", "doc_lixin_art7", "doc_lixin_art10", "doc_lixin_art14", "doc_lixin_art15", "doc_lixin_art17"]
+          },
+          {
+            "note_key": "grad_qualitative_and_publicity",
+            "title": "研究生奖学金公示与异议渠道",
+            "content": "国家奖学金第二十一条、学业奖学金第十七条要求学院（研究院）公示不少于5个工作日、学校层面公示不少于5个工作日；对评审结果有异议请在公示阶段向学院（研究院）评审委员会提出，仍存异议可按学校公示阶段渠道提请裁决。",
+            "source_keys": ["doc_298_art21", "doc_299_art17"]
+          }
+        ]
+      },
+      {
+        "branch_key": "scholarship_grad_needs_review_actions",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "summary": "存在需人工核实或学院认定的情形（如成果认定、取消资格疑义、学院评审细则或特别荣誉审批），请按清单联系学院（研究院）及研究生院确认。",
+        "items": [
+          {
+            "item_key": "sch_grad_verify_center",
+            "item_type": "verify",
+            "label": "联系学院（研究院）评审委员会及研究生院核实成果认定、取消参评资格情形、特殊荣誉推荐或学院实施细则等待确认事项",
+            "required": true,
+            "source_keys": ["doc_298_art5", "doc_298_art6", "doc_298_art8", "doc_299_art9", "doc_lixin_art17", "doc_lixin_art20"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "sch_grad_materials_and_deadline",
+            "item_type": "verify",
+            "label": "按要求在期限内准备申请表及成果原件/证明材料，未按时提交视同放弃",
+            "required": true,
+            "source_keys": ["doc_298_art7", "doc_298_art19", "doc_299_art16"],
+            "sort_order": 20
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "grad_national_rule_note",
+            "title": "研究生国家奖学金申请要点",
+            "content": "国家奖学金评定对象为具有中华人民共和国国籍、纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生（第二条）；评奖当年毕业的研究生不再具备申请资格，获奖成果不可重复申报使用（第十一条）；申请人须在规定期限内填写《浙江财经大学研究生国家奖学金申请审批表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十九条）；学院内公示不少于5个工作日，学校审定/二次评审后全校公示不少于5个工作日（第二十一条）。",
+            "source_keys": ["doc_298_art2", "doc_298_art11", "doc_298_art19", "doc_298_art21"]
+          },
+          {
+            "note_key": "grad_academic_rule_note",
+            "title": "研究生学业奖学金申请要点",
+            "content": "学业奖学金每年11月中旬之前评定，申请人须填写《浙江财经大学研究生学业奖学金申请表》并向学院（研究院）评审委员会提出申请，未按时提交视同放弃（第十六条）；一年级新生按入学考试成绩评定（第五条），二年级及以上按上一学年综合素质测评表现评定（第四条、第六条）；学业奖学金获得者还可同时获得国家奖学金、国家助学金等其他奖助政策资助（第十一条）；学院与学校公示均不少于5个工作日（第十七条）。",
+            "source_keys": ["doc_299_art4", "doc_299_art5", "doc_299_art6", "doc_299_art11", "doc_299_art16", "doc_299_art17"]
+          },
+          {
+            "note_key": "grad_lixin_rule_note",
+            "title": "研究生励学奖学金申请要点",
+            "content": "励学奖学金包括优秀科研成果、学科及创新创业竞赛、优秀学位论文、国内访学交流和特别荣誉等五个奖项（第三条）；各奖项按第四条、第七条、第十条、第十四至十五条及第十七条对应条件申请，具体申报时间与材料以研究生院及培养单位评奖通知为准。",
+            "source_keys": ["doc_lixin_art3", "doc_lixin_art4", "doc_lixin_art7", "doc_lixin_art10", "doc_lixin_art14", "doc_lixin_art15", "doc_lixin_art17"]
+          },
+          {
+            "note_key": "grad_qualitative_and_publicity",
+            "title": "研究生奖学金公示与异议渠道",
+            "content": "国家奖学金第二十一条、学业奖学金第十七条要求学院（研究院）公示不少于5个工作日、学校层面公示不少于5个工作日；对评审结果有异议请在公示阶段向学院（研究院）评审委员会提出，仍存异议可按学校公示阶段渠道提请裁决。",
+            "source_keys": ["doc_298_art21", "doc_299_art17"]
+          }
+        ]
+      },
+      {
+        "branch_key": "scholarship_other_scope_actions",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "其他"}
+        ],
+        "summary": "其他类别学生暂不属于本规则覆盖范围，请向所在学院及学生资助/研究生管理部门确认对应政策。",
+        "items": [
+          {
+            "item_key": "sch_other_verify_policy",
+            "item_type": "verify",
+            "label": "向所在学院学生工作办公室或学校学生资助管理中心、研究生院确认本人适用的奖学金政策与申请条件",
+            "required": true,
+            "source_keys": ["doc_302_art2", "doc_298_art2", "doc_299_art2", "doc_lixin_art2"],
+            "sort_order": 10
           }
         ]
       }

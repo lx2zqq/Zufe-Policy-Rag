@@ -1,12 +1,12 @@
 {
   "rule_key": "makeup_exam",
   "revision": 1,
-  "title": "本科普通课程补考资格辅助核对",
+  "title": "本研课程补考与重修条件辅助核对",
   "scenario": "makeup_exam",
   "process_name_hint": "补考与重修办理",
   "subject_scope": {
-    "student_types": ["本科生"],
-    "course_scope": "普通本科课程期末考核不及格（不含尔雅、标注不参与缓补考等特殊课程）"
+    "student_types": ["本科生", "研究生"],
+    "course_scope": "本科普通课程期末考核及研究生课程考核（分别依据对应课程考核/教学管理办法）"
   },
   "input_schema": {
     "fields": [
@@ -21,7 +21,7 @@
           {"value": "研究生", "label": "研究生（硕士/博士）"},
           {"value": "其他", "label": "其他类别学生"}
         ],
-        "help_text": "《本科生课程考核管理办法》仅适用于本科人才培养方案课程。"
+        "help_text": "本科生适用《浙江财经大学本科生课程考核管理办法》；研究生适用《浙江财经大学研究生课程教学管理办法》。"
       },
       {
         "key": "course_category",
@@ -105,6 +105,81 @@
           {"field": "is_final_failed", "op": "eq", "value": true}
         ],
         "help_text": "缓考者参加缓考，不按普通补考计算。"
+      },
+      {
+        "key": "grad_scope",
+        "label": "研究生培养类型",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "options": [
+          {"value": "full_time", "label": "全日制研究生"},
+          {"value": "part_time", "label": "非全日制研究生（参照执行）"}
+        ],
+        "help_text": "第三十八条：本办法适用于全日制研究生课程教学管理，非全日制研究生课程教学可参照执行。"
+      },
+      {
+        "key": "grad_course_type",
+        "label": "研究生课程类型",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "options": [
+          {"value": "required", "label": "必修课程"},
+          {"value": "elective", "label": "选修课程"}
+        ],
+        "help_text": "第三十一条补考适用于研究生课程；第三十二条随下一届重修仅针对必修课程。"
+      },
+      {
+        "key": "grad_is_failed",
+        "label": "该研究生课程成绩是否不合格",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "help_text": "第三十一条：研究生课程成绩不合格，可参加一次补考。"
+      },
+      {
+        "key": "grad_exclusion_status",
+        "label": "是否属于不予安排补考的情形",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_is_failed", "op": "eq", "value": true}
+        ],
+        "options": [
+          {"value": "none", "label": "不属于旷考、被取消考试资格、重修考生不及格或考试违纪"},
+          {"value": "absent", "label": "旷考"},
+          {"value": "cancelled", "label": "被取消考试资格"},
+          {"value": "retake_failed", "label": "重修考生不及格"},
+          {"value": "violation", "label": "考试违纪"},
+          {"value": "unclear", "label": "不确定或待核实"}
+        ],
+        "help_text": "第三十四条：凡旷考、被取消考试资格、重修考生不及格及考试违纪者，一律不予安排补考。"
+      },
+      {
+        "key": "grad_retake_path",
+        "label": "必修课未通过补考后的重修安排",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_is_failed", "op": "eq", "value": true},
+          {"field": "grad_course_type", "op": "eq", "value": "required"}
+        ],
+        "options": [
+          {"value": "not_needed", "label": "尚未需要申请重修（如尚在补考阶段或补考已通过）"},
+          {"value": "eligible", "label": "必修课未通过补考，且拟在开学两周内申请随下一届重修"},
+          {"value": "expired", "label": "必修课未通过补考，但已超过开学两周申请期限"},
+          {"value": "unclear", "label": "情况待核实"}
+        ],
+        "help_text": "第三十二条：研究生必修课程成绩不合格且未通过补考的可申请随下一届重修，学生在开学两周内提出重修申请，经导师和所在学院同意，报研究生院批准后，方可重修；重修课程成绩70分及以上即为合格。"
       }
     ]
   },
@@ -136,153 +211,372 @@
         "title": "浙江财经大学本科生课程考核管理办法",
         "clause_number": "第三十条"
       }
+    },
+    {
+      "source_key": "doc_223_art31",
+      "kind": "policy",
+      "title": "浙江财经大学研究生课程教学管理办法",
+      "doc_number": "浙财大〔2026〕223号",
+      "clause_number": "第三十一条",
+      "source_label": "正式政策 · 浙财大〔2026〕223号 第三十一条",
+      "excerpt": "第三十一条 研究生课程成绩不合格，可参加一次补考，补考时间一般在下一学期开学初。公共课缓补考由研究生院会同开课学院统一安排，专业课缓补考由开课学院自行安排。补考通过后，该课程按补考合格成绩认定，成绩单注明“补考”。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕223号",
+        "title": "浙江财经大学研究生课程教学管理办法",
+        "clause_number": "第三十一条"
+      }
+    },
+    {
+      "source_key": "doc_223_art32",
+      "kind": "policy",
+      "title": "浙江财经大学研究生课程教学管理办法",
+      "doc_number": "浙财大〔2026〕223号",
+      "clause_number": "第三十二条",
+      "source_label": "正式政策 · 浙财大〔2026〕223号 第三十二条",
+      "excerpt": "第三十二条 研究生必修课程成绩不合格且未通过补考的可申请随下一届重修，学生在开学两周内提出重修申请，经导师和所在学院同意，报研究生院批准后，方可重修。重修课程成绩70 分及以上即为合格，按实际考核分数录入成绩档案，成绩单注明“重修”。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕223号",
+        "title": "浙江财经大学研究生课程教学管理办法",
+        "clause_number": "第三十二条"
+      }
+    },
+    {
+      "source_key": "doc_223_art34",
+      "kind": "policy",
+      "title": "浙江财经大学研究生课程教学管理办法",
+      "doc_number": "浙财大〔2026〕223号",
+      "clause_number": "第三十四条",
+      "source_label": "正式政策 · 浙财大〔2026〕223号 第三十四条",
+      "excerpt": "第三十四条 凡旷考、被取消考试资格、重修考生不及格及考试违纪者，一律不予安排补考。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕223号",
+        "title": "浙江财经大学研究生课程教学管理办法",
+        "clause_number": "第三十四条"
+      }
+    },
+    {
+      "source_key": "doc_223_art38",
+      "kind": "policy",
+      "title": "浙江财经大学研究生课程教学管理办法",
+      "doc_number": "浙财大〔2026〕223号",
+      "clause_number": "第三十八条",
+      "source_label": "正式政策 · 浙财大〔2026〕223号 第三十八条",
+      "excerpt": "第三十八条 本办法适用于全日制研究生课程教学管理，非 全日制研究生课程教学可参照执行。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2026〕223号",
+        "title": "浙江财经大学研究生课程教学管理办法",
+        "clause_number": "第三十八条"
+      }
     }
   ],
   "expression": {
     "op": "all",
     "children": [
       {
-        "op": "eq",
-        "condition_key": "student_scope",
-        "label": "适用学生群体（全日制本科生）",
+        "op": "in",
+        "condition_key": "student_type_selected",
+        "label": "已选择学生类别",
         "field": "student_type",
-        "value": "本科生",
-        "source_keys": ["doc_311_art29"],
-        "sort_order": 10,
+        "value": ["本科生", "研究生", "其他"],
+        "source_keys": ["doc_311_art29", "doc_223_art31"],
+        "sort_order": 5,
         "explanations": {
-          "satisfied": "当前身份为本科生，适用《浙江财经大学本科生课程考核管理办法》。",
-          "unsatisfied": "《浙江财经大学本科生课程考核管理办法》仅适用于本科培养方案课程；研究生或其他学生请查询所属培养层次的考核管理办法。",
+          "satisfied": "已确认学生类别。",
           "missing": "请选择您的学生类别。"
         }
       },
       {
-        "op": "eq",
-        "condition_key": "course_type_eligible",
-        "label": "课程属于统一缓补考范围",
-        "field": "course_category",
-        "value": "normal_final",
+        "op": "all",
         "when": [
           {"field": "student_type", "op": "eq", "value": "本科生"}
         ],
-        "source_keys": ["doc_311_art30"],
-        "sort_order": 20,
-        "explanations": {
-          "satisfied": "普通课程期末考核纳入学校统一缓补考组织范围。",
-          "unsatisfied": "依据第三十条，尔雅及标注不参与缓补考等特殊课程不参加学校统一补考安排，请按开课单位规定或直接咨询重修。",
-          "missing": "请选择课程是否属于普通课程期末考核或特殊课程。"
-        }
+        "children": [
+          {
+            "op": "eq",
+            "condition_key": "student_scope",
+            "label": "适用学生群体（全日制本科生）",
+            "field": "student_type",
+            "value": "本科生",
+            "source_keys": ["doc_311_art29"],
+            "sort_order": 10,
+            "explanations": {
+              "satisfied": "当前身份为本科生，适用《浙江财经大学本科生课程考核管理办法》。",
+              "unsatisfied": "《浙江财经大学本科生课程考核管理办法》仅适用于本科培养方案课程；研究生或其他学生请查询所属培养层次的考核管理办法。",
+              "missing": "请选择您的学生类别。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "course_type_eligible",
+            "label": "课程属于统一缓补考范围",
+            "field": "course_category",
+            "value": "normal_final",
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"}
+            ],
+            "source_keys": ["doc_311_art30"],
+            "sort_order": 20,
+            "explanations": {
+              "satisfied": "普通课程期末考核纳入学校统一缓补考组织范围。",
+              "unsatisfied": "依据第三十条，尔雅及标注不参与缓补考等特殊课程不参加学校统一补考安排，请按开课单位规定或直接咨询重修。",
+              "missing": "请选择课程是否属于普通课程期末考核或特殊课程。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "final_failed_check",
+            "label": "期末考核结果属于不及格情形",
+            "field": "is_final_failed",
+            "value": true,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "course_category", "op": "eq", "value": "normal_final"}
+            ],
+            "source_keys": ["doc_311_art29"],
+            "sort_order": 30,
+            "explanations": {
+              "satisfied": "已确认期末考核不及格，进入补考排除项逐项核对。",
+              "unsatisfied": "依据第二十九条，补考针对“期末考核不及格者”；若课程成绩已及格则无需也不安排补考。",
+              "missing": "请明确确认该课程期末考核是否不及格。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "exclude_absent",
+            "label": "排除项（一）：非旷考",
+            "field": "is_absent_without_leave",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "course_category", "op": "eq", "value": "normal_final"},
+              {"field": "is_final_failed", "op": "eq", "value": true}
+            ],
+            "source_keys": ["doc_311_art29"],
+            "sort_order": 40,
+            "explanations": {
+              "satisfied": "已确认无旷考情形。",
+              "unsatisfied": "依据第二十九条第（一）项，旷考者不得参加补考（成绩记为“旷考”并按零分计，通常需按后续重修规定处理）。",
+              "missing": "请明确确认是否属于旷考（不得留空）。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "exclude_violation",
+            "label": "排除项（二）：非考试违纪",
+            "field": "is_exam_violation",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "course_category", "op": "eq", "value": "normal_final"},
+              {"field": "is_final_failed", "op": "eq", "value": true}
+            ],
+            "source_keys": ["doc_311_art29"],
+            "sort_order": 50,
+            "explanations": {
+              "satisfied": "已确认无考试违纪情形。",
+              "unsatisfied": "依据第二十九条第（二）项，考试违纪者不得参加补考。",
+              "missing": "请明确确认是否存在考试违纪（不得留空）。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "exclude_disqualified",
+            "label": "排除项（三）：未被取消考试资格",
+            "field": "is_disqualified",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "course_category", "op": "eq", "value": "normal_final"},
+              {"field": "is_final_failed", "op": "eq", "value": true}
+            ],
+            "source_keys": ["doc_311_art29"],
+            "sort_order": 60,
+            "explanations": {
+              "satisfied": "已确认未被取消考试资格。",
+              "unsatisfied": "依据第二十九条第（三）项，被取消考试资格者不得参加补考。",
+              "missing": "请明确确认是否被取消考试资格（不得留空）。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "exclude_retake",
+            "label": "排除项（四）：非重修课程",
+            "field": "is_retake_course",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "course_category", "op": "eq", "value": "normal_final"},
+              {"field": "is_final_failed", "op": "eq", "value": true}
+            ],
+            "source_keys": ["doc_311_art29"],
+            "sort_order": 70,
+            "explanations": {
+              "satisfied": "已确认不属于重修课程。",
+              "unsatisfied": "依据第二十九条第（四）项，重修课程不及格不得参加补考，请按学院重修安排再次修读。",
+              "missing": "请明确确认该课程是否属于重修（不得留空）。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "exclude_deferred",
+            "label": "排除项（四）：非缓考课程",
+            "field": "is_deferred_exam",
+            "value": false,
+            "when": [
+              {"field": "student_type", "op": "eq", "value": "本科生"},
+              {"field": "course_category", "op": "eq", "value": "normal_final"},
+              {"field": "is_final_failed", "op": "eq", "value": true}
+            ],
+            "source_keys": ["doc_311_art29"],
+            "sort_order": 80,
+            "explanations": {
+              "satisfied": "已确认不属于缓考课程。",
+              "unsatisfied": "依据第二十九条第（四）项，缓考者参加缓考而不列入普通补考；请按照缓考日程在教务系统核对缓考安排。",
+              "missing": "请明确确认该课程是否属于缓考（不得留空）。"
+            }
+          }
+        ]
       },
       {
-        "op": "eq",
-        "condition_key": "final_failed_check",
-        "label": "期末考核结果属于不及格情形",
-        "field": "is_final_failed",
-        "value": true,
+        "op": "all",
         "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "course_category", "op": "eq", "value": "normal_final"}
+          {"field": "student_type", "op": "eq", "value": "研究生"}
         ],
-        "source_keys": ["doc_311_art29"],
-        "sort_order": 30,
-        "explanations": {
-          "satisfied": "已确认期末考核不及格，进入补考排除项逐项核对。",
-          "unsatisfied": "依据第二十九条，补考针对“期末考核不及格者”；若课程成绩已及格则无需也不安排补考。",
-          "missing": "请明确确认该课程期末考核是否不及格。"
-        }
+        "children": [
+          {
+            "op": "in",
+            "condition_key": "grad_scope_check",
+            "label": "研究生培养类型确认",
+            "field": "grad_scope",
+            "value": ["full_time", "part_time"],
+            "source_keys": ["doc_223_art38"],
+            "sort_order": 210,
+            "explanations": {
+              "satisfied": "已确认研究生培养类型（非全日制可参照执行）。",
+              "missing": "请选择研究生培养类型。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_part_time_review",
+            "label": "非全日制研究生参照执行口径核实",
+            "field": "grad_scope",
+            "when": [
+              {"field": "grad_scope", "op": "eq", "value": "part_time"}
+            ],
+            "source_keys": ["doc_223_art38"],
+            "sort_order": 215,
+            "explanations": {
+              "needs_review": "第三十八条：本办法适用于全日制研究生课程教学管理，非全日制研究生课程教学可参照执行；请与开课学院及研究生院确认具体补考、重修安排。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_course_type_selected",
+            "label": "研究生课程类型确认",
+            "field": "grad_course_type",
+            "value": ["required", "elective"],
+            "source_keys": ["doc_223_art31", "doc_223_art32"],
+            "sort_order": 220,
+            "explanations": {
+              "satisfied": "已确认课程属于必修课程或选修课程。",
+              "missing": "请选择研究生课程类型。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "grad_failed_check",
+            "label": "研究生课程成绩属于不合格情形",
+            "field": "grad_is_failed",
+            "value": true,
+            "source_keys": ["doc_223_art31"],
+            "sort_order": 230,
+            "explanations": {
+              "satisfied": "已确认课程成绩不合格，进入补考与重修条件核对。",
+              "unsatisfied": "第三十一条补考针对课程成绩不合格者；成绩已合格则无需补考。",
+              "missing": "请确认该研究生课程成绩是否不合格。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_exclusion_check",
+            "label": "第三十四条不予安排补考情形核对",
+            "field": "grad_exclusion_status",
+            "value": ["none", "unclear"],
+            "when": [
+              {"field": "grad_is_failed", "op": "eq", "value": true}
+            ],
+            "source_keys": ["doc_223_art34"],
+            "sort_order": 240,
+            "explanations": {
+              "satisfied": "已确认不命中不予安排补考情形（或标注待核实）。",
+              "unsatisfied": "依据第三十四条，旷考、被取消考试资格、重修考生不及格及考试违纪者，一律不予安排补考。",
+              "missing": "请确认是否属于旷考、被取消考试资格、重修考生不及格或考试违纪。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_exclusion_unclear_review",
+            "label": "不予安排补考情形待核实",
+            "field": "grad_exclusion_status",
+            "when": [
+              {"field": "grad_is_failed", "op": "eq", "value": true},
+              {"field": "grad_exclusion_status", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_223_art34"],
+            "sort_order": 245,
+            "explanations": {
+              "needs_review": "是否属于第三十四条所列旷考、被取消考试资格、重修考生不及格或考试违纪，请向开课学院及研究生院核实。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "grad_retake_check",
+            "label": "必修课随下一届重修申请条件核对",
+            "field": "grad_retake_path",
+            "value": ["not_needed", "eligible", "unclear"],
+            "when": [
+              {"field": "grad_is_failed", "op": "eq", "value": true},
+              {"field": "grad_course_type", "op": "eq", "value": "required"}
+            ],
+            "source_keys": ["doc_223_art32"],
+            "sort_order": 250,
+            "explanations": {
+              "satisfied": "已核对必修课未通过补考后的重修安排（尚未需要、符合开学两周内申请条件或待核实）。",
+              "unsatisfied": "依据第三十二条，必修课未通过补考申请随下一届重修须在开学两周内提出申请；已超过期限请尽快联系学院及研究生院确认处理方式。",
+              "missing": "请确认必修课未通过补考后的重修安排。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "grad_retake_unclear_review",
+            "label": "必修课重修安排待核实",
+            "field": "grad_retake_path",
+            "when": [
+              {"field": "grad_is_failed", "op": "eq", "value": true},
+              {"field": "grad_course_type", "op": "eq", "value": "required"},
+              {"field": "grad_retake_path", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_223_art32"],
+            "sort_order": 255,
+            "explanations": {
+              "needs_review": "请向导师和所在学院确认补考状态、是否属于随下一届重修范围及开学两周内的申请安排（第三十二条）。"
+            }
+          }
+        ]
       },
       {
-        "op": "eq",
-        "condition_key": "exclude_absent",
-        "label": "排除项（一）：非旷考",
-        "field": "is_absent_without_leave",
-        "value": false,
+        "op": "manual_review",
+        "condition_key": "other_student_type_review",
+        "label": "其他类别学生补考与重修范围核实",
+        "field": "student_type",
         "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "course_category", "op": "eq", "value": "normal_final"},
-          {"field": "is_final_failed", "op": "eq", "value": true}
+          {"field": "student_type", "op": "eq", "value": "其他"}
         ],
-        "source_keys": ["doc_311_art29"],
-        "sort_order": 40,
+        "source_keys": ["doc_311_art29", "doc_223_art31"],
+        "sort_order": 300,
         "explanations": {
-          "satisfied": "已确认无旷考情形。",
-          "unsatisfied": "依据第二十九条第（一）项，旷考者不得参加补考（成绩记为“旷考”并按零分计，通常需按后续重修规定处理）。",
-          "missing": "请明确确认是否属于旷考（不得留空）。"
-        }
-      },
-      {
-        "op": "eq",
-        "condition_key": "exclude_violation",
-        "label": "排除项（二）：非考试违纪",
-        "field": "is_exam_violation",
-        "value": false,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "course_category", "op": "eq", "value": "normal_final"},
-          {"field": "is_final_failed", "op": "eq", "value": true}
-        ],
-        "source_keys": ["doc_311_art29"],
-        "sort_order": 50,
-        "explanations": {
-          "satisfied": "已确认无考试违纪情形。",
-          "unsatisfied": "依据第二十九条第（二）项，考试违纪者不得参加补考。",
-          "missing": "请明确确认是否存在考试违纪（不得留空）。"
-        }
-      },
-      {
-        "op": "eq",
-        "condition_key": "exclude_disqualified",
-        "label": "排除项（三）：未被取消考试资格",
-        "field": "is_disqualified",
-        "value": false,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "course_category", "op": "eq", "value": "normal_final"},
-          {"field": "is_final_failed", "op": "eq", "value": true}
-        ],
-        "source_keys": ["doc_311_art29"],
-        "sort_order": 60,
-        "explanations": {
-          "satisfied": "已确认未被取消考试资格。",
-          "unsatisfied": "依据第二十九条第（三）项，被取消考试资格者不得参加补考。",
-          "missing": "请明确确认是否被取消考试资格（不得留空）。"
-        }
-      },
-      {
-        "op": "eq",
-        "condition_key": "exclude_retake",
-        "label": "排除项（四）：非重修课程",
-        "field": "is_retake_course",
-        "value": false,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "course_category", "op": "eq", "value": "normal_final"},
-          {"field": "is_final_failed", "op": "eq", "value": true}
-        ],
-        "source_keys": ["doc_311_art29"],
-        "sort_order": 70,
-        "explanations": {
-          "satisfied": "已确认不属于重修课程。",
-          "unsatisfied": "依据第二十九条第（四）项，重修课程不及格不得参加补考，请按学院重修安排再次修读。",
-          "missing": "请明确确认该课程是否属于重修（不得留空）。"
-        }
-      },
-      {
-        "op": "eq",
-        "condition_key": "exclude_deferred",
-        "label": "排除项（四）：非缓考课程",
-        "field": "is_deferred_exam",
-        "value": false,
-        "when": [
-          {"field": "student_type", "op": "eq", "value": "本科生"},
-          {"field": "course_category", "op": "eq", "value": "normal_final"},
-          {"field": "is_final_failed", "op": "eq", "value": true}
-        ],
-        "source_keys": ["doc_311_art29"],
-        "sort_order": 80,
-        "explanations": {
-          "satisfied": "已确认不属于缓考课程。",
-          "unsatisfied": "依据第二十九条第（四）项，缓考者参加缓考而不列入普通补考；请按照缓考日程在教务系统核对缓考安排。",
-          "missing": "请明确确认该课程是否属于缓考（不得留空）。"
+          "needs_review": "现行补考与重修规则分别对应本科生与研究生课程；其他类别学生请向开课学院及教务/研究生管理部门确认适用办法。"
         }
       }
     ]
@@ -291,25 +585,12 @@
     "default_process_name": "补考与重修办理",
     "keywords": ["补考", "补考资格", "缓补考", "补考与重修办理"],
     "summary_templates": {
-      "satisfied": "已确认期末不及格且逐项排除五类不得补考情形，依据办法可获得一次免费补考机会，请于新学期开学前主动在教务系统核对缓补考名单、时间与地点。",
-      "unsatisfied": "存在前置条件不符或命中《管理办法》第二十九条/第三十条规定的不得补考情形，未生成补考参加步骤，请对照条款核实后续重修或缓考路径。",
-      "incomplete": "请逐项明确确认是否命中五类不得补考情形（不得留空）以完成核对。",
-      "needs_review": "存在需人工确认的情形，请结合条款联系学院教学办核实。"
+      "satisfied": "已确认课程考核不合格且不存在不得参加补考情形，请按对应培养层次通知参加补考；研究生必修课未通过补考可按第三十二条申请随下一届重修。",
+      "unsatisfied": "存在前置条件不符或命中不得补考/不予安排补考情形，请对照核查清单确认后续重修、缓考或特殊课程考核安排。",
+      "incomplete": "请逐项补全对应学生类别的补考与重修条件（不得留空）以完成核对。",
+      "needs_review": "存在需人工确认的情形（如非全日制参照执行、不予补考情形待核实等），请结合条款联系学院或研究生院核实。"
     },
-    "advisory_notes": [
-      {
-        "note_key": "makeup_score_record",
-        "title": "补考成绩记载与机会次数",
-        "content": "依据第二十九条，每门普通课程期末不及格仅有一次补考机会；学生因故自愿放弃补考资格，可在缓补考名单公布期间按规定申请放弃。",
-        "source_keys": ["doc_311_art29", "doc_311_art30"]
-      },
-      {
-        "note_key": "makeup_schedule_timing",
-        "title": "缓补考时间与名单发布",
-        "content": "学校统一组织的缓补考一般安排在新学期教学第一周内集中进行，具体名单、时间、地点于新学期开学前在教务系统公布。",
-        "source_keys": ["doc_311_art30"]
-      }
-    ],
+    "advisory_notes": [],
     "branches": [
       {
         "branch_key": "makeup_eligible_actions",
@@ -330,6 +611,254 @@
             "required": true,
             "source_keys": ["doc_311_art30"],
             "sort_order": 20
+          }
+        ],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ]
+      },
+      {
+        "branch_key": "makeup_ug_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "summary": "存在未满足的补考前置条件或命中不得补考情形，请按核查清单逐项确认，并结合条款核实后续重修、缓考或特殊课程考核安排。",
+        "items": [
+          {
+            "item_key": "makeup_ug_verify_unmet_conditions",
+            "item_type": "verify",
+            "label": "逐项核对未满足的补考条件：课程是否为普通课程期末考核、期末考核是否不及格（第二十九条），以及是否命中旷考、考试违纪、被取消考试资格、重修或缓考等不得补考情形",
+            "required": true,
+            "source_keys": ["doc_311_art29", "doc_311_art30"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "makeup_ug_confirm_alternative_path",
+            "item_type": "verify",
+            "label": "若因课程类型、重修或缓考情形不参加普通补考，请按条款确认对应路径：特殊课程咨询开课单位、缓考按缓考安排参加、重修按学校重修选课办理（必要时联系学院教学办确认）",
+            "required": true,
+            "source_keys": ["doc_311_art29", "doc_311_art30"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "makeup_ug_check_college_notice",
+            "item_type": "verify",
+            "label": "关注所在学院当期缓补考/重修通知与教务系统名单，确认是否可申请其他考核安排或后续重修",
+            "required": true,
+            "source_keys": ["doc_311_art30"],
+            "sort_order": 30
+          }
+        ]
+      },
+      {
+        "branch_key": "makeup_ug_advisory_notes",
+        "when_overall": ["satisfied", "unsatisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "本科生"}
+        ],
+        "items": [],
+        "advisory_notes": [
+          {
+            "note_key": "makeup_score_record",
+            "title": "补考成绩记载与机会次数",
+            "content": "依据第二十九条，每门普通课程期末不及格仅有一次补考机会；学生因故自愿放弃补考资格，可在缓补考名单公布期间按规定申请放弃。",
+            "source_keys": ["doc_311_art29", "doc_311_art30"]
+          },
+          {
+            "note_key": "makeup_schedule_timing",
+            "title": "缓补考时间与名单发布",
+            "content": "学校统一组织的缓补考一般安排在新学期教学第一周内集中进行，具体名单、时间、地点于新学期开学前在教务系统公布。",
+            "source_keys": ["doc_311_art30"]
+          }
+        ]
+      },
+      {
+        "branch_key": "makeup_grad_satisfied_actions",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "summary": "已确认研究生课程成绩不合格且不属于第三十四条不得补考情形，可参加一次补考，请在下一学期开学初按公共课/专业课安排参加；必修课未通过补考可按第三十二条申请随下一届重修。",
+        "items": [
+          {
+            "item_key": "makeup_grad_verify_schedule",
+            "item_type": "verify",
+            "label": "下一学期开学初核对补考安排：公共课缓补考由研究生院会同开课学院统一安排，专业课缓补考由开课学院自行安排",
+            "required": true,
+            "source_keys": ["doc_223_art31"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "makeup_grad_step_attend",
+            "item_type": "step",
+            "label": "按开课学院/研究生院通知参加课程补考（不合格课程可参加一次补考；补考通过后按补考合格成绩认定，成绩单注明“补考”）",
+            "required": true,
+            "source_keys": ["doc_223_art31"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "makeup_grad_verify_retake_timeline",
+            "item_type": "verify",
+            "label": "若为必修课程且未通过补考，须在开学两周内向导师和所在学院提出随下一届重修申请并报研究生院批准（重修成绩70分及以上为合格，成绩单注明“重修”）",
+            "required": true,
+            "source_keys": ["doc_223_art32"],
+            "sort_order": 30
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "makeup_grad_makeup_rule",
+            "title": "研究生补考机会与成绩记载",
+            "content": "依据第三十一条，研究生课程成绩不合格可参加一次补考，补考时间一般在下一学期开学初；公共课缓补考由研究生院会同开课学院统一安排，专业课缓补考由开课学院自行安排。补考通过后按补考合格成绩认定，成绩单注明“补考”。",
+            "source_keys": ["doc_223_art31"]
+          },
+          {
+            "note_key": "makeup_grad_retake_rule",
+            "title": "必修课随下一届重修要求",
+            "content": "依据第三十二条，研究生必修课程成绩不合格且未通过补考的可申请随下一届重修，须在开学两周内提出申请，经导师和所在学院同意并报研究生院批准后方可重修；重修课程成绩70分及以上为合格，按实际考核分数录入成绩档案，成绩单注明“重修”。",
+            "source_keys": ["doc_223_art32"]
+          },
+          {
+            "note_key": "makeup_grad_scope_and_exclusion",
+            "title": "适用范围与不予补考情形",
+            "content": "依据第三十八条，本办法适用于全日制研究生课程教学管理，非全日制研究生课程教学可参照执行；依据第三十四条，凡旷考、被取消考试资格、重修考生不及格及考试违纪者，一律不予安排补考。",
+            "source_keys": ["doc_223_art34", "doc_223_art38"]
+          }
+        ]
+      },
+      {
+        "branch_key": "makeup_grad_retake_detail_actions",
+        "when_overall": ["satisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"},
+          {"field": "grad_course_type", "op": "eq", "value": "required"},
+          {"field": "grad_retake_path", "op": "eq", "value": "eligible"}
+        ],
+        "items": [
+          {
+            "item_key": "makeup_grad_mat_retake_apply",
+            "item_type": "material",
+            "label": "准备随下一届重修申请，说明必修课程成绩不合格且未通过补考情况",
+            "required": true,
+            "source_keys": ["doc_223_art32"],
+            "sort_order": 35
+          },
+          {
+            "item_key": "makeup_grad_step_retake_apply",
+            "item_type": "step",
+            "label": "在开学两周内向导师和所在学院提出随下一届重修申请，经导师和所在学院同意后报研究生院批准",
+            "required": true,
+            "source_keys": ["doc_223_art32"],
+            "sort_order": 40
+          },
+          {
+            "item_key": "makeup_grad_verify_retake_score",
+            "item_type": "verify",
+            "label": "重修课程成绩70分及以上即为合格，按实际考核分数录入成绩档案，成绩单注明“重修”",
+            "required": true,
+            "source_keys": ["doc_223_art32"],
+            "sort_order": 45
+          }
+        ]
+      },
+      {
+        "branch_key": "makeup_grad_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "summary": "存在未满足的研究生课程补考或重修条件，请按核查清单逐项确认，并联系开课学院及研究生院核实后续安排。",
+        "items": [
+          {
+            "item_key": "makeup_grad_verify_unmet",
+            "item_type": "verify",
+            "label": "逐项核对未满足条件：课程成绩是否不合格（第三十一条）、是否命中第三十四条旷考/被取消考试资格/重修考生不及格/考试违纪不予补考情形，或必修课重修申请是否超过开学两周期限（第三十二条）",
+            "required": true,
+            "source_keys": ["doc_223_art31", "doc_223_art32", "doc_223_art34"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "makeup_grad_confirm_path",
+            "item_type": "verify",
+            "label": "如属第三十四条情形或已超过重修申请期限，请立即联系开课学院和研究生院确认是否可按其他路径处理（不得自行推定可补考）",
+            "required": true,
+            "source_keys": ["doc_223_art34", "doc_223_art32"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "makeup_grad_check_notice",
+            "item_type": "verify",
+            "label": "关注开课学院与研究生院当期补考/重修通知，确认后续安排",
+            "required": true,
+            "source_keys": ["doc_223_art31", "doc_223_art32"],
+            "sort_order": 30
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "makeup_grad_makeup_rule",
+            "title": "研究生补考机会与成绩记载",
+            "content": "依据第三十一条，研究生课程成绩不合格可参加一次补考，补考时间一般在下一学期开学初；公共课缓补考由研究生院会同开课学院统一安排，专业课缓补考由开课学院自行安排。补考通过后按补考合格成绩认定，成绩单注明“补考”。",
+            "source_keys": ["doc_223_art31"]
+          },
+          {
+            "note_key": "makeup_grad_retake_rule",
+            "title": "必修课随下一届重修要求",
+            "content": "依据第三十二条，研究生必修课程成绩不合格且未通过补考的可申请随下一届重修，须在开学两周内提出申请，经导师和所在学院同意并报研究生院批准后方可重修；重修课程成绩70分及以上为合格，按实际考核分数录入成绩档案，成绩单注明“重修”。",
+            "source_keys": ["doc_223_art32"]
+          },
+          {
+            "note_key": "makeup_grad_scope_and_exclusion",
+            "title": "适用范围与不予补考情形",
+            "content": "依据第三十八条，本办法适用于全日制研究生课程教学管理，非全日制研究生课程教学可参照执行；依据第三十四条，凡旷考、被取消考试资格、重修考生不及格及考试违纪者，一律不予安排补考。",
+            "source_keys": ["doc_223_art34", "doc_223_art38"]
+          }
+        ]
+      },
+      {
+        "branch_key": "makeup_grad_needs_review_actions",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "研究生"}
+        ],
+        "summary": "存在需人工核实情形（如非全日制参照执行、第三十四条情形待核或重修安排待确认），请先联系开课学院/研究生院核实。",
+        "items": [
+          {
+            "item_key": "makeup_grad_verify_center",
+            "item_type": "verify",
+            "label": "联系开课学院、导师及研究生院核实培养类型适用范围、第三十四条情形认定或重修申请资格与期限",
+            "required": true,
+            "source_keys": ["doc_223_art32", "doc_223_art34", "doc_223_art38"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "makeup_grad_verify_notice",
+            "item_type": "verify",
+            "label": "核实当期公共课/专业课补考与重修具体安排",
+            "required": true,
+            "source_keys": ["doc_223_art31"],
+            "sort_order": 20
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "makeup_grad_makeup_rule",
+            "title": "研究生补考机会与成绩记载",
+            "content": "依据第三十一条，研究生课程成绩不合格可参加一次补考，补考时间一般在下一学期开学初；公共课缓补考由研究生院会同开课学院统一安排，专业课缓补考由开课学院自行安排。补考通过后按补考合格成绩认定，成绩单注明“补考”。",
+            "source_keys": ["doc_223_art31"]
+          },
+          {
+            "note_key": "makeup_grad_retake_rule",
+            "title": "必修课随下一届重修要求",
+            "content": "依据第三十二条，研究生必修课程成绩不合格且未通过补考的可申请随下一届重修，须在开学两周内提出申请，经导师和所在学院同意并报研究生院批准后方可重修；重修课程成绩70分及以上为合格，按实际考核分数录入成绩档案，成绩单注明“重修”。",
+            "source_keys": ["doc_223_art32"]
+          },
+          {
+            "note_key": "makeup_grad_scope_and_exclusion",
+            "title": "适用范围与不予补考情形",
+            "content": "依据第三十八条，本办法适用于全日制研究生课程教学管理，非全日制研究生课程教学可参照执行；依据第三十四条，凡旷考、被取消考试资格、重修考生不及格及考试违纪者，一律不予安排补考。",
+            "source_keys": ["doc_223_art34", "doc_223_art38"]
           }
         ]
       }

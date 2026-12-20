@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,7 +17,8 @@ from app.models.assistance import (
     PolicyEvaluation,
     PolicyEvaluationItem,
 )
-from app.models.notice import ProcessChecklist
+from app.models.notice import NoticeSnapshot, ProcessChecklist
+from app.models.policy import PolicyDocument
 from app.models.user import User
 from app.services.ingestion.process_defaults import MISSING_VALUE, normalize_checklist_fields
 from app.services.policy_assistance.schemas import (
@@ -104,29 +106,168 @@ async def _load_task_items(
     return grouped
 
 
-def _items_from_process(checklist: ProcessChecklist) -> list[dict[str, Any]]:
+_STEP_PREFIX_RE = re.compile(r"^【([^】]+)】\s*(.*)$", re.DOTALL)
+_BRACKET_SEGMENT_RE = re.compile(r"【([^】]+)】")
+
+
+def _resolve_student_audience(student_type: str | None) -> str | None:
+    """把用户学生类别归类为本科/研究生；无法识别时不裁剪清单。"""
+
+    if not student_type:
+        return None
+    value = student_type.strip()
+    if not value:
+        return None
+    if "研究生" in value or "硕士" in value or "博士" in value:
+        return "graduate"
+    if "本科" in value:
+        return "undergraduate"
+    return None
+
+
+def _audience_from_label(label: str | None) -> str | None:
+    if not label:
+        return None
+    if "研究生" in label or "硕士" in label or "博士" in label:
+        return "graduate"
+    if "本科" in label:
+        return "undergraduate"
+    return None
+
+
+def _keep_for_audience(label: str | None, audience: str) -> bool:
+    label_audience = _audience_from_label(label)
+    return label_audience is None or label_audience == audience
+
+
+def _split_prefixed_segments(text: str) -> list[tuple[str | None, str]]:
+    """按【...】标签切分文本，返回 (标签, 正文) 列表。"""
+
+    matches = list(_BRACKET_SEGMENT_RE.finditer(text))
+    if not matches:
+        return [(None, text.strip())]
+    segments: list[tuple[str | None, str]] = []
+    leading = text[: matches[0].start()].strip()
+    if leading:
+        segments.append((None, leading))
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        body = text[match.end() : end].strip()
+        segments.append((match.group(1).strip(), body))
+    return segments
+
+
+def _filter_steps_by_audience(
+    steps: list[Any],
+    audience: str | None,
+) -> list[str]:
+    valid_steps = [
+        str(step).strip()
+        for step in steps
+        if str(step).strip() and str(step).strip() != MISSING_VALUE
+    ]
+    if audience is None:
+        return valid_steps
+    filtered: list[str] = []
+    for step in valid_steps:
+        matched = _STEP_PREFIX_RE.match(step)
+        label = matched.group(1).strip() if matched else None
+        if _keep_for_audience(label, audience):
+            filtered.append(step)
+    # 过滤后为空时回退保留全部，避免清单丢失。
+    return filtered or valid_steps
+
+
+async def _load_process_source_links(
+    db: AsyncSession,
+    checklist: ProcessChecklist,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    doc_ids = [int(item) for item in (checklist.source_doc_ids or [])]
+    notice_ids = [int(item) for item in (checklist.source_notice_ids or [])]
+    docs_by_id: dict[int, str] = {}
+    if doc_ids:
+        rows = await db.execute(
+            select(PolicyDocument.id, PolicyDocument.title).where(
+                PolicyDocument.id.in_(doc_ids)
+            )
+        )
+        docs_by_id = {int(doc_id): title for doc_id, title in rows.all()}
+    notices_by_id: dict[int, str] = {}
+    if notice_ids:
+        rows = await db.execute(
+            select(NoticeSnapshot.id, NoticeSnapshot.title).where(
+                NoticeSnapshot.id.in_(notice_ids)
+            )
+        )
+        notices_by_id = {int(notice_id): title for notice_id, title in rows.all()}
+    return (
+        [
+            {"id": doc_id, "title": docs_by_id[doc_id]}
+            for doc_id in doc_ids
+            if doc_id in docs_by_id
+        ],
+        [
+            {"id": notice_id, "title": notices_by_id[notice_id]}
+            for notice_id in notice_ids
+            if notice_id in notices_by_id
+        ],
+    )
+
+
+def _items_from_process(
+    checklist: ProcessChecklist,
+    user_student_type: str | None = None,
+) -> list[dict[str, Any]]:
     fields = normalize_checklist_fields(checklist.steps_json)
+    audience = _resolve_student_audience(user_student_type)
     generated: list[dict[str, Any]] = []
     order = 10
 
     materials = str(fields.get("materials") or "").strip()
     if materials and materials != MISSING_VALUE:
-        generated.append(
-            {
-                "item_key": "proc_materials",
-                "item_type": "material",
-                "label": f"准备申请材料：{materials}",
-                "required": True,
-                "source_keys": [],
-                "sort_order": order,
-            }
-        )
-        order += 10
+        segments = _split_prefixed_segments(materials)
+        if audience is not None and any(label for label, _ in segments):
+            kept_segments = [
+                segment
+                for segment in segments
+                if segment[0] is None or _keep_for_audience(segment[0], audience)
+            ]
+            if not kept_segments:
+                kept_segments = segments
+        else:
+            kept_segments = segments
+        material_index = 0
+        for label, body in kept_segments:
+            content = body.lstrip("：:").strip() or (label or "")
+            if not content:
+                continue
+            material_index += 1
+            item_key = (
+                "proc_materials"
+                if material_index == 1
+                else f"proc_materials_{material_index}"
+            )
+            item_label = (
+                f"准备申请材料（{label}）：{content}"
+                if label
+                else f"准备申请材料：{content}"
+            )
+            generated.append(
+                {
+                    "item_key": item_key,
+                    "item_type": "material",
+                    "label": item_label,
+                    "required": True,
+                    "source_keys": [],
+                    "sort_order": order,
+                }
+            )
+            order += 10
 
-    for idx, step in enumerate(fields.get("steps") or [], start=1):
-        text_step = str(step).strip()
-        if not text_step or text_step == MISSING_VALUE:
-            continue
+    for idx, text_step in enumerate(
+        _filter_steps_by_audience(list(fields.get("steps") or []), audience),
+        start=1,
+    ):
         generated.append(
             {
                 "item_key": f"proc_step_{idx}",
@@ -404,12 +545,18 @@ async def create_personal_task(
         resolved_name = (process_name or "").strip() or checklist.process_name
         resolved_scenario = None
         resolved_process_id = checklist.id
-        item_templates = _items_from_process(checklist)
+        item_templates = _items_from_process(
+            checklist,
+            user_student_type=user.student_type,
+        )
+        source_docs, source_notices = await _load_process_source_links(db, checklist)
         task_snapshot = {
             "process_id": checklist.id,
             "process_name": checklist.process_name,
             "category": checklist.category,
             "steps": normalize_checklist_fields(checklist.steps_json),
+            "source_docs": source_docs,
+            "source_notices": source_notices,
         }
         if note and note.strip():
             task_snapshot["note"] = note.strip()

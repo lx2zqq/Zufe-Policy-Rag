@@ -96,7 +96,39 @@ async def _seed_all_p0_corpus(
             status="effective",
             content_hash="hash_302_p2",
         )
-        session.add_all([doc_311, doc_302])
+        doc_223 = PolicyDocument(
+            title="浙江财经大学研究生课程教学管理办法",
+            doc_number="浙财大〔2026〕223号",
+            source_portal="open",
+            source_url="https://open.zufe.edu.cn/26233.pdf",
+            status="effective",
+            content_hash="hash_223_p2",
+        )
+        doc_298 = PolicyDocument(
+            title="浙江财经大学研究生国家奖学金评审办法",
+            doc_number="浙财大〔2023〕298号",
+            source_portal="open",
+            source_url="https://open.zufe.edu.cn/2023-298.pdf",
+            status="effective",
+            content_hash="hash_298_p2",
+        )
+        doc_299 = PolicyDocument(
+            title="浙江财经大学研究生学业奖学金管理办法",
+            doc_number="浙财大〔2023〕299号",
+            source_portal="open",
+            source_url="https://open.zufe.edu.cn/2023-299.pdf",
+            status="effective",
+            content_hash="hash_299_p2",
+        )
+        doc_lixin = PolicyDocument(
+            title="浙江财经大学研究生励学奖学金管理办法",
+            doc_number="浙财大〔2025〕62号",
+            source_portal="open",
+            source_url="https://open.zufe.edu.cn/2025-62.pdf",
+            status="effective",
+            content_hash="hash_lixin_p2",
+        )
+        session.add_all([doc_311, doc_302, doc_223, doc_298, doc_299, doc_lixin])
         await session.flush()
 
         session.add_all(
@@ -136,6 +168,80 @@ async def _seed_all_p0_corpus(
                             "第二十四条",
                             "第二十五条",
                             "第二十七条",
+                        ]
+                    )
+                ],
+                *[
+                    PolicyChunk(
+                        document_id=doc_223.id,
+                        clause_number=clause,
+                        content=f"{clause} 研究生课程条款……",
+                        chunk_index=idx,
+                    )
+                    for idx, clause in enumerate(
+                        ["第三十条", "第三十一条", "第三十二条", "第三十四条", "第三十八条"]
+                    )
+                ],
+                *[
+                    PolicyChunk(
+                        document_id=doc_298.id,
+                        clause_number=clause,
+                        content=f"{clause} 研究生国家奖学金条款……",
+                        chunk_index=idx,
+                    )
+                    for idx, clause in enumerate(
+                        [
+                            "第二条",
+                            "第五条",
+                            "第六条",
+                            "第七条",
+                            "第八条",
+                            "第十一条",
+                            "第十九条",
+                            "第二十一条",
+                        ]
+                    )
+                ],
+                *[
+                    PolicyChunk(
+                        document_id=doc_299.id,
+                        clause_number=clause,
+                        content=f"{clause} 研究生学业奖学金条款……",
+                        chunk_index=idx,
+                    )
+                    for idx, clause in enumerate(
+                        [
+                            "第二条",
+                            "第四条",
+                            "第五条",
+                            "第六条",
+                            "第八条",
+                            "第九条",
+                            "第十一条",
+                            "第十六条",
+                            "第十七条",
+                        ]
+                    )
+                ],
+                *[
+                    PolicyChunk(
+                        document_id=doc_lixin.id,
+                        clause_number=clause,
+                        content=f"{clause} 研究生励学奖学金条款……",
+                        chunk_index=idx,
+                    )
+                    for idx, clause in enumerate(
+                        [
+                            "第二条",
+                            "第三条",
+                            "第四条",
+                            "第七条",
+                            "第八条",
+                            "第十条",
+                            "第十四条",
+                            "第十五条",
+                            "第十七条",
+                            "第二十条",
                         ]
                     )
                 ],
@@ -220,14 +326,14 @@ def _base_scholarship_inputs(**overrides: Any) -> dict[str, Any]:
     ("override", "expected_status", "expected_items_nonempty"),
     [
         ({}, "satisfied", True),
-        ({"is_absent_without_leave": True}, "unsatisfied", False),
-        ({"is_exam_violation": True}, "unsatisfied", False),
-        ({"is_disqualified": True}, "unsatisfied", False),
-        ({"is_retake_course": True}, "unsatisfied", False),
-        ({"is_deferred_exam": True}, "unsatisfied", False),
-        ({"is_final_failed": False}, "unsatisfied", False),
-        ({"course_category": "special_course"}, "unsatisfied", False),
-        ({"student_type": "研究生"}, "unsatisfied", False),
+        ({"is_absent_without_leave": True}, "unsatisfied", True),
+        ({"is_exam_violation": True}, "unsatisfied", True),
+        ({"is_disqualified": True}, "unsatisfied", True),
+        ({"is_retake_course": True}, "unsatisfied", True),
+        ({"is_deferred_exam": True}, "unsatisfied", True),
+        ({"is_final_failed": False}, "unsatisfied", True),
+        ({"course_category": "special_course"}, "unsatisfied", True),
+        ({"student_type": "研究生"}, "incomplete", False),
         ({"is_absent_without_leave": None}, "incomplete", False),
         ({"is_deferred_exam": None}, "incomplete", False),
     ],

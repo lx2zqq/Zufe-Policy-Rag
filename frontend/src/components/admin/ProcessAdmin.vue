@@ -15,7 +15,6 @@ import { listProcesses } from '@/api/processes'
 import type { ProcessChecklistItem } from '@/api/processes'
 import {
   errorMessage,
-  formatDateTime,
   isMissingField,
 } from '@/utils/display'
 
@@ -280,9 +279,7 @@ function stepCount(item: ProcessChecklistItem): number {
               <span class="process-category">{{ item.category ?? '未分类' }}</span>
             </div>
             <p class="process-meta">
-              {{ stepCount(item) }} 个步骤 · 材料：
-              {{ item.steps.materials }} · 更新于
-              {{ formatDateTime(item.updated_at) }}
+              {{ stepCount(item) }} 个步骤 · 材料：{{ item.steps.materials }}
             </p>
             <div
               v-if="item.source_docs.length || item.source_notices.length"

@@ -1,12 +1,12 @@
 {
   "rule_key": "work_study",
   "revision": 1,
-  "title": "本科校内勤工助学申请条件核对",
+  "title": "勤工助学与“三助一辅”申请条件核对",
   "scenario": "work_study",
   "process_name_hint": "勤工助学申请",
   "subject_scope": {
-    "student_types": ["本科生"],
-    "note": "在校全日制普通本科生，学校组织的校内岗位"
+    "student_types": ["本科生", "研究生"],
+    "note": "本科生适用校内勤工助学管理办法；研究生适用“三助一辅”工作管理办法"
   },
   "input_schema": {
     "fields": [
@@ -21,7 +21,7 @@
           {"value": "graduate", "label": "研究生（硕士/博士）"},
           {"value": "other", "label": "其他类别学生"}
         ],
-        "help_text": "《浙江财经大学本科学生勤工助学管理办法》适用于在校全日制普通本科生。"
+        "help_text": "本科生适用《浙江财经大学本科学生勤工助学管理办法》；研究生适用《浙江财经大学研究生“三助一辅”工作管理办法》。"
       },
       {
         "key": "profile",
@@ -176,6 +176,126 @@
           {"value": "unclear", "label": "部分情形尚待学院或资助中心核实"}
         ],
         "help_text": "第十一条定性条件最终以学院审核与用工部门考察为准。"
+      },
+      {
+        "key": "grad_scope",
+        "label": "研究生适用范围与身份确认",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "options": [
+          {"value": "full_time_grad", "label": "纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生"},
+          {"value": "other_scope", "label": "其他身份（非全日制或不符合上述适用范围）"},
+          {"value": "pending", "label": "身份范围待核实"}
+        ],
+        "help_text": "第九条：本办法适用于纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生。"
+      },
+      {
+        "key": "grad_position",
+        "label": "拟申请“三助一辅”岗位类别",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "options": [
+          {"value": "assistant_teacher", "label": "助教"},
+          {"value": "assistant_research", "label": "助研"},
+          {"value": "assistant_admin", "label": "助管"},
+          {"value": "part_time_counselor", "label": "兼职辅导员"}
+        ],
+        "help_text": "第三条至第八条：研究生“三助一辅”包括助教、助研、助管和兼职辅导员。"
+      },
+      {
+        "key": "grad_conduct_ok",
+        "label": "第十条第1项定性条件自核",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "options": [
+          {"value": "yes", "label": "均符合（良好思想品德及政治素质、身心健康、模范遵守法律法规和校纪校规、无违法违纪行为、能严守工作纪律）"},
+          {"value": "no", "label": "存在明确不符合上述任一条件的情形"},
+          {"value": "unclear", "label": "部分情形尚待设岗单位或党委研究生工作部核实"}
+        ],
+        "help_text": "第十条第1项：具备良好的思想品德及政治素质，身心健康，能模范遵守国家法律法规和校纪校规，无违法违纪行为，能严守工作纪律要求。"
+      },
+      {
+        "key": "grad_failed_course",
+        "label": "是否存在考试不及格等学业困难",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "help_text": "第十条第2项：固定岗位必须征得导师同意，并以不影响正常学业为前提，存在考试不及格等学业困难的不予聘任。"
+      },
+      {
+        "key": "grad_advisor_consent",
+        "label": "固定岗位导师同意与不影响学业确认",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "options": [
+          {"value": "obtained", "label": "已征得导师同意且不影响正常学业"},
+          {"value": "not_obtained", "label": "尚未征得导师同意或可能影响正常学业"},
+          {"value": "unclear", "label": "待与导师确认"}
+        ],
+        "help_text": "第十条第2项：固定岗位必须征得导师同意，并以不影响正常学业为前提。"
+      },
+      {
+        "key": "grad_single_post",
+        "label": "含本次拟聘的“三助一辅”岗位总数",
+        "type": "integer",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "min_value": 1,
+        "step": 1,
+        "help_text": "第九条：每人只能同时聘任一个岗位。"
+      },
+      {
+        "key": "grad_cpc_member",
+        "label": "是否为中共党员（含预备党员）",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_position", "op": "eq", "value": "part_time_counselor"}
+        ],
+        "help_text": "第十条第4项：兼职辅导员应为中共党员（含预备党员）。"
+      },
+      {
+        "key": "grad_major_match",
+        "label": "是否具备与拟聘助教岗位相应的学科、专业背景",
+        "type": "boolean",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"},
+          {"field": "grad_position", "op": "eq", "value": "assistant_teacher"}
+        ],
+        "help_text": "第十二条：除助教必须有相应的学科、专业背景外，其它岗位不受学科、专业限制。"
+      },
+      {
+        "key": "grad_previous_assessment",
+        "label": "此前“三助一辅”考核情况",
+        "type": "select",
+        "required": true,
+        "visible_when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "options": [
+          {"value": "none_or_pass", "label": "未曾聘任或历次考核均合格"},
+          {"value": "failed", "label": "上一聘期考核不合格"},
+          {"value": "unclear", "label": "考核情况待核实"}
+        ],
+        "help_text": "第十七条：考核不合格的研究生，取消新学期应聘上岗资格。"
       }
     ]
   },
@@ -328,6 +448,146 @@
         "title": "浙江财经大学招收和培养香港特别行政区、澳门特别行政区及台湾地区学生的规定",
         "clause_number": "第二十一条"
       }
+    },
+    {
+      "source_key": "doc_51_art3",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第三条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第三条",
+      "excerpt": "第三条 研究生“三助一辅”岗位按照“按需设岗、分类付酬、定期考核、重在培养”的原则，由设岗单位根据实际需要提出设置，报党委研究生工作部审批。助教、助研岗位由导师提出申请，报培养单位设置，助管岗位由设岗单位提出设置，兼职辅导员岗位由培养单位提出设置。 助管岗位分固定岗位和临时岗 位两类。固定岗位是指持续一个学期以上的长期性岗位；临时岗位是指因阶段性工作需要临时设置的岗位， 一般工作时间不超过2周，每周工作时长不超过10个小时，实行一事一审批，按小时计酬。党委研究生工作部根据当年学校财政预算情况总体掌握，结合设岗单位的实际工作需要进行调配。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第三条"
+      }
+    },
+    {
+      "source_key": "doc_51_art9",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第九条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第九条",
+      "excerpt": "第九条 本办法适用于纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生。所有符合条件的研究生均可通过申请、竞聘等方式获得“三助一辅”岗位。学校遵循“公平、公开、公正”原则，研究生自愿申请、竞争上岗、择优聘用，每人只能同时聘任一个岗位。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第九条"
+      }
+    },
+    {
+      "source_key": "doc_51_art10",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第十条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第十条",
+      "excerpt": "第十条 研究生“三助一辅”申请条件 1.具备良好的思想品德及政治素质，身心健康，能模范遵守 国家法律法规和校纪校规，无违法违纪行为，能严守工作纪律要求； 2.固定岗位必须征得导师同意， 并以不影响正常学业为前提， 存在考试不及格等学业困难的不予聘任； 3.在同等条件下，优先考虑家庭经济贫困的研究生； 4.兼职辅导员应为中共党员（含预备党员） ； 5.符合申报岗位的其他工作要求。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第十条"
+      }
+    },
+    {
+      "source_key": "doc_51_art11",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第十一条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第十一条",
+      "excerpt": "第十一条 研究生“三助一辅”岗位的申请与聘任程序： 1.设岗单位于每学期末，将下一学期的“三助一辅”岗位需 求报党委研究生工作部审批； 2.每学期开学初，由党委研究生工作部公布“三助一辅”岗 位的设置数量、岗位职责、工作时间、应聘条件、选聘标准、考 核方式、岗位助学金等信息； 3.具备条件的研究生认真填写应聘材料，向设岗单位提出申 请； 4.设岗单位对申请学生进行遴选，确定聘用人员后，将聘用 名单上报党委研究生工作部。 党委研究生工作部经审核、 汇总后，向全校公示。 5.聘用人员经公示无异议后，前往设岗单位接受岗前培训， 正式上岗。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第十一条"
+      }
+    },
+    {
+      "source_key": "doc_51_art12",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第十二条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第十二条",
+      "excerpt": "第十二条 研究生“三助一辅”岗位的聘任，除助教必须有相应的学科、专业背景外，其它岗位不受学科、专业限制，鼓励跨学科、跨学院公开招聘。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第十二条"
+      }
+    },
+    {
+      "source_key": "doc_51_art13",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第十三条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第十三条",
+      "excerpt": "第十三条 参加“三助一辅”工作的研究生经聘用后，在正式上岗前必须接受岗位培训，培训由设岗单位根据工作要求自行组织。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第十三条"
+      }
+    },
+    {
+      "source_key": "doc_51_art17",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第十七条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第十七条",
+      "excerpt": "第十七条 对岗位工作不认真负责的研究生，设岗单位有权中止其工作，并停发岗位助学金。考核不合格的研究生，取消新学期应聘上岗资格。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第十七条"
+      }
+    },
+    {
+      "source_key": "doc_51_art19",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第十九条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第十九条",
+      "excerpt": "第十九条 研究生“三助”岗位的设置、聘任与考核，以学期为单位，一学期一聘一考核。兼职辅导员的设置、聘任与考核，以年为单位，一年一聘，但于第一学期末进行中期考核，考核合格者方能继续下一学期工作。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第十九条"
+      }
+    },
+    {
+      "source_key": "doc_51_art20",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第二十条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第二十条",
+      "excerpt": "第二十条 研究生助教、 助研岗位助学金标准为硕士生500元/月，博士生800元/月，一学期最高4个月计发。助教岗位助学金由学校和导师按各50%比例承担，导师全额承担岗位助学金的，助教设岗不受人数限制。助研岗位助学金由导师全额承担，设岗 不受人数限制。学校承担的助学金于每学期末一次性发放，导师承担的助学金从导师科研经费中列支，具体发放方式、发放频次由导师自定。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第二十条"
+      }
+    },
+    {
+      "source_key": "doc_51_art21",
+      "kind": "policy",
+      "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+      "doc_number": "浙财大〔2025〕63号",
+      "clause_number": "第二十一条",
+      "source_label": "正式政策 · 浙财大〔2025〕63号 第二十一条",
+      "excerpt": "第二十一条 研究生助管、兼职辅导员助学金由学校全额承担。研究生助管岗位助学金按小时计酬，每小时酬金标准为当地最低工资标准的1.2倍（根据上级政策动态调整），固定岗位工作时长原则上每学期不超过120小时，于每学期末按实际工作时间一次性计发；兼职辅导员岗位助学金标准为1000元/月，一年按12个月计发。兼职辅导员每周工作时间不少于10小时，寒暑假须服从工作安排。设岗单位可根据助管、兼职辅导员工作时间、工作绩效等指标，弹性调整岗位助学金。",
+      "bind_hint": {
+        "doc_number": "浙财大〔2025〕63号",
+        "title": "浙江财经大学研究生“三助一辅”工作管理办法",
+        "clause_number": "第二十一条"
+      }
     }
   ],
   "expression": {
@@ -349,15 +609,15 @@
       {
         "op": "manual_review",
         "condition_key": "ws_non_ug_review",
-        "label": "非本科生勤工助学范围核实",
+        "label": "其他类别学生勤工助学范围核实",
         "field": "student_type",
         "when": [
-          {"field": "student_type", "op": "neq", "value": "undergraduate"}
+          {"field": "student_type", "op": "eq", "value": "other"}
         ],
         "source_keys": ["K5217"],
         "sort_order": 10,
         "explanations": {
-          "needs_review": "《浙江财经大学本科学生勤工助学管理办法》仅覆盖在校全日制普通本科生；研究生或港澳台学生请按所属培养层次与管理中心规定核实。"
+          "needs_review": "《浙江财经大学本科学生勤工助学管理办法》适用于在校全日制普通本科生；研究生适用“三助一辅”工作管理办法；其他类别学生请向学生资助管理中心核实适用范围。"
         }
       },
       {
@@ -662,6 +922,201 @@
         "explanations": {
           "needs_review": "第十一条家庭经济困难、品行与课余时间等定性条件存在待确认项，请联系所在学院资助经办老师核实。"
         }
+      },
+      {
+        "op": "all",
+        "when": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "children": [
+          {
+            "op": "in",
+            "condition_key": "ws_grad_scope_check",
+            "label": "研究生“三助一辅”适用范围确认",
+            "field": "grad_scope",
+            "value": ["full_time_grad", "pending"],
+            "source_keys": ["doc_51_art9"],
+            "sort_order": 210,
+            "explanations": {
+              "satisfied": "已确认符合或待核实“三助一辅”适用范围。",
+              "unsatisfied": "依据第九条，本办法适用于纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生。",
+              "missing": "请确认研究生适用范围与身份。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "ws_grad_scope_pending_review",
+            "label": "研究生身份范围待核实",
+            "field": "grad_scope",
+            "when": [
+              {"field": "grad_scope", "op": "eq", "value": "pending"}
+            ],
+            "source_keys": ["doc_51_art9"],
+            "sort_order": 212,
+            "explanations": {
+              "needs_review": "请向设岗单位及党委研究生工作部核实是否属于纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生（第九条）。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "ws_grad_position_check",
+            "label": "拟申请岗位类别确认",
+            "field": "grad_position",
+            "value": ["assistant_teacher", "assistant_research", "assistant_admin", "part_time_counselor"],
+            "source_keys": ["doc_51_art3"],
+            "sort_order": 215,
+            "explanations": {
+              "satisfied": "已选择拟申请的“三助一辅”岗位类别。",
+              "missing": "请选择拟申请的“三助一辅”岗位类别。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "ws_grad_conduct_check",
+            "label": "第十条第1项思想品德与遵纪守法条件",
+            "field": "grad_conduct_ok",
+            "value": ["yes", "unclear"],
+            "source_keys": ["doc_51_art10"],
+            "sort_order": 220,
+            "explanations": {
+              "satisfied": "自核符合或待核实第十条第1项条件。",
+              "unsatisfied": "依据第十条第1项，申请人须具备良好的思想品德及政治素质，身心健康，能模范遵守国家法律法规和校纪校规，无违法违纪行为，能严守工作纪律要求。",
+              "missing": "请确认是否符合第十条第1项定性条件。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "ws_grad_conduct_unclear_review",
+            "label": "思想品德与遵纪守法条件待核实",
+            "field": "grad_conduct_ok",
+            "when": [
+              {"field": "grad_conduct_ok", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_51_art10"],
+            "sort_order": 222,
+            "explanations": {
+              "needs_review": "请向导师、培养单位及党委研究生工作部核实思想品德、政治素质、身心健康及无违法违纪等条件（第十条第1项）。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "ws_grad_failed_course_check",
+            "label": "不存在考试不及格等学业困难",
+            "field": "grad_failed_course",
+            "value": false,
+            "source_keys": ["doc_51_art10"],
+            "sort_order": 225,
+            "explanations": {
+              "satisfied": "不存在考试不及格等学业困难。",
+              "unsatisfied": "依据第十条第2项，存在考试不及格等学业困难的不予聘任。",
+              "missing": "请确认是否存在考试不及格等学业困难。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "ws_grad_advisor_consent_check",
+            "label": "固定岗位导师同意且不影响正常学业",
+            "field": "grad_advisor_consent",
+            "value": ["obtained", "unclear"],
+            "source_keys": ["doc_51_art10"],
+            "sort_order": 230,
+            "explanations": {
+              "satisfied": "已征得导师同意且不影响正常学业（或标注待核实）。",
+              "unsatisfied": "依据第十条第2项，固定岗位必须征得导师同意并以不影响正常学业为前提；尚未征得导师同意不符合申请条件。",
+              "missing": "请确认是否已征得导师同意且不影响正常学业。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "ws_grad_advisor_unclear_review",
+            "label": "导师同意与学业影响待核实",
+            "field": "grad_advisor_consent",
+            "when": [
+              {"field": "grad_advisor_consent", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_51_art10"],
+            "sort_order": 232,
+            "explanations": {
+              "needs_review": "请与导师确认是否同意应聘且不影响正常学业（第十条第2项）。"
+            }
+          },
+          {
+            "op": "lte",
+            "condition_key": "ws_grad_single_post_limit",
+            "label": "同时聘任岗位数限制（限 1 个岗位）",
+            "field": "grad_single_post",
+            "value": 1,
+            "source_keys": ["doc_51_art9"],
+            "sort_order": 235,
+            "explanations": {
+              "satisfied": "同时聘任岗位数为 1 个，符合第九条规定。",
+              "unsatisfied": "依据第九条，每人只能同时聘任一个岗位；请先调整为 1 个岗位。",
+              "missing": "请填写含本次拟聘在内的“三助一辅”岗位总数。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "ws_grad_cpc_check",
+            "label": "兼职辅导员党员身份要求",
+            "field": "grad_cpc_member",
+            "value": true,
+            "when": [
+              {"field": "grad_position", "op": "eq", "value": "part_time_counselor"}
+            ],
+            "source_keys": ["doc_51_art10"],
+            "sort_order": 240,
+            "explanations": {
+              "satisfied": "已确认本人为中共党员（含预备党员）。",
+              "unsatisfied": "依据第十条第4项，兼职辅导员应为中共党员（含预备党员）。",
+              "missing": "请确认是否为中共党员（含预备党员）。"
+            }
+          },
+          {
+            "op": "eq",
+            "condition_key": "ws_grad_major_match_check",
+            "label": "助教岗位学科专业背景要求",
+            "field": "grad_major_match",
+            "value": true,
+            "when": [
+              {"field": "grad_position", "op": "eq", "value": "assistant_teacher"}
+            ],
+            "source_keys": ["doc_51_art12"],
+            "sort_order": 245,
+            "explanations": {
+              "satisfied": "已确认具备与拟聘助教岗位相应的学科、专业背景。",
+              "unsatisfied": "依据第十二条，助教必须有相应的学科、专业背景。",
+              "missing": "请确认是否具备与拟聘助教岗位相应的学科、专业背景。"
+            }
+          },
+          {
+            "op": "in",
+            "condition_key": "ws_grad_previous_assessment_check",
+            "label": "此前“三助一辅”考核情况核对",
+            "field": "grad_previous_assessment",
+            "value": ["none_or_pass", "unclear"],
+            "source_keys": ["doc_51_art17"],
+            "sort_order": 250,
+            "explanations": {
+              "satisfied": "未曾聘任、历次考核合格或考核情况待核实。",
+              "unsatisfied": "依据第十七条，考核不合格的研究生取消新学期应聘上岗资格。",
+              "missing": "请确认此前“三助一辅”考核情况。"
+            }
+          },
+          {
+            "op": "manual_review",
+            "condition_key": "ws_grad_previous_assessment_unclear_review",
+            "label": "此前考核情况待核实",
+            "field": "grad_previous_assessment",
+            "when": [
+              {"field": "grad_previous_assessment", "op": "eq", "value": "unclear"}
+            ],
+            "source_keys": ["doc_51_art17"],
+            "sort_order": 252,
+            "explanations": {
+              "needs_review": "请向原设岗单位及党委研究生工作部核实上一聘期考核结果（第十七条）。"
+            }
+          }
+        ]
       }
     ]
   },
@@ -669,25 +1124,12 @@
     "default_process_name": "勤工助学申请",
     "keywords": ["勤工助学", "岗位应聘", "勤工助学申请"],
     "summary_templates": {
-      "satisfied": "所填公开可核对条件符合本科校内勤工助学申请要求，请备齐书面申请与岗位应聘登记表向所在学院申请并参加双向选择招聘（最终录用以学院审核及部门招聘结果为准）。",
-      "unsatisfied": "存在未满足的勤工助学硬性门槛或一岗限制，请对照依据条款核对（暂不生成应聘递交步骤）。",
+      "satisfied": "所填公开可核对条件符合对应培养层次申请要求，请按本科勤工助学或研究生“三助一辅”相应程序提交申请（最终以审核与招聘结果为准）。",
+      "unsatisfied": "存在未满足的硬性门槛、学科身份或岗位限制，请对照依据条款核对（暂不生成应聘递交步骤）。",
       "incomplete": "请继续补全必填门数、资格状态或基本条件后再查看完整核对结果。",
-      "needs_review": "存在需经学院或学生资助管理中心核实或审批的情形，请先按核验清单确认。"
+      "needs_review": "存在需经学院、学生资助管理中心、设岗单位或党委研究生工作部核实或审批的情形，请先按核验清单确认。"
     },
-    "advisory_notes": [
-      {
-        "note_key": "ws_priority_and_no_guarantee",
-        "title": "受资助优先与不承诺录用提示",
-        "content": "第十条规定各部门应首选符合要求的重点资助对象上岗，保证申请的重点资助对象都有勤工助学岗位；招聘实行“部门与学生之间”双向选择，条件核对通过不代表必然录用。",
-        "source_keys": ["K5217", "K5219", "K5643"]
-      },
-      {
-        "note_key": "ws_qualitative_and_single_pay",
-        "title": "定性条件与一岗报酬口径",
-        "content": "家庭经济困难、遵纪守法、品行良好、学习努力及课余时间等定性条件须由学院与用工部门核定；同时在多个部门勤工助学者只核发一个岗位劳动报酬。",
-        "source_keys": ["K5218", "K5219"]
-      }
-    ],
+    "advisory_notes": [],
     "branches": [
       {
         "branch_key": "ws_satisfied_actions",
@@ -717,6 +1159,9 @@
             "source_keys": ["K5217", "K5218", "K5219"],
             "sort_order": 30
           }
+        ],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
         ]
       },
       {
@@ -731,6 +1176,9 @@
             "source_keys": ["K5218", "K5219"],
             "sort_order": 10
           }
+        ],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
         ]
       },
       {
@@ -743,6 +1191,231 @@
             "label": "联系所在学院及学生资助管理中心核实特殊选聘审批、资助资格限制、不及格统计口径或适用岗位范围",
             "required": true,
             "source_keys": ["K5211", "K5217", "K5640", "K5218"],
+            "sort_order": 10
+          }
+        ],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ]
+      },
+      {
+        "branch_key": "ws_ug_advisory_notes",
+        "when_overall": ["satisfied", "unsatisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "undergraduate"}
+        ],
+        "items": [],
+        "advisory_notes": [
+          {
+            "note_key": "ws_priority_and_no_guarantee",
+            "title": "受资助优先与不承诺录用提示",
+            "content": "第十条规定各部门应首选符合要求的重点资助对象上岗，保证申请的重点资助对象都有勤工助学岗位；招聘实行“部门与学生之间”双向选择，条件核对通过不代表必然录用。",
+            "source_keys": ["K5217", "K5219", "K5643"]
+          },
+          {
+            "note_key": "ws_qualitative_and_single_pay",
+            "title": "定性条件与一岗报酬口径",
+            "content": "家庭经济困难、遵纪守法、品行良好、学习努力及课余时间等定性条件须由学院与用工部门核定；同时在多个部门勤工助学者只核发一个岗位劳动报酬。",
+            "source_keys": ["K5218", "K5219"]
+          }
+        ]
+      },
+      {
+        "branch_key": "ws_grad_advisory_notes",
+        "when_overall": ["satisfied", "unsatisfied", "needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "items": [],
+        "advisory_notes": [
+          {
+            "note_key": "ws_grad_scope_and_priority",
+            "title": "三助一辅适用范围与优先原则",
+            "content": "第九条：本办法适用于纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生；所有符合条件研究生均可申请竞聘，每人只能同时聘任一个岗位。第十条第3项：同等条件下优先考虑家庭经济贫困的研究生。",
+            "source_keys": ["doc_51_art9", "doc_51_art10"]
+          },
+          {
+            "note_key": "ws_grad_posting_requirements",
+            "title": "岗位类别、专业背景与培训考核",
+            "content": "第十条至第十三条：助教须具备相应学科、专业背景，其它岗位不受学科专业限制；固定岗位须征得导师同意且不影响正常学业，存在考试不及格等学业困难的不予聘任；兼职辅导员须为中共党员（含预备党员）；聘用后正式上岗前须接受岗位培训，考核不合格者取消新学期应聘上岗资格（第十七条）。",
+            "source_keys": ["doc_51_art10", "doc_51_art12", "doc_51_art13", "doc_51_art17"]
+          },
+          {
+            "note_key": "ws_grad_payment_and_term",
+            "title": "聘期与岗位助学金标准",
+            "content": "第十九条：三助岗位一学期一聘一考核，兼职辅导员一年一聘并在第一学期末中期考核。第二十条：助教、助研岗位助学金标准为硕士生500元/月、博士生800元/月，一学期最高4个月计发。第二十一条：助管按小时计酬（当地最低工资标准1.2倍），固定岗位工作时长原则上每学期不超过120小时；兼职辅导员1000元/月，一年按12个月计发，每周工作时间不少于10小时。",
+            "source_keys": ["doc_51_art19", "doc_51_art20", "doc_51_art21"]
+          }
+        ]
+      },
+      {
+        "branch_key": "ws_grad_satisfied_actions",
+        "when_overall": ["satisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "summary": "所填公开可核对条件符合研究生“三助一辅”岗位申请要求，请按第十一条申请程序向设岗单位提交应聘材料并参加遴选（最终以设岗单位与党委研究生工作部公示结果为准）。",
+        "items": [
+          {
+            "item_key": "ws_grad_step_check_notice",
+            "item_type": "step",
+            "label": "每学期开学初关注党委研究生工作部公布的岗位设置数量、岗位职责、工作时间、应聘条件、选聘标准、考核方式及岗位助学金信息",
+            "required": true,
+            "source_keys": ["doc_51_art11"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "ws_grad_mat_apply",
+            "item_type": "material",
+            "label": "认真填写应聘材料，向设岗单位提出申请",
+            "required": true,
+            "source_keys": ["doc_51_art11"],
+            "sort_order": 20
+          },
+          {
+            "item_key": "ws_grad_step_recruit",
+            "item_type": "step",
+            "label": "经设岗单位遴选、党委研究生工作部审核汇总并公示无异议后，参加设岗单位组织的岗前培训并正式上岗",
+            "required": true,
+            "source_keys": ["doc_51_art11", "doc_51_art13"],
+            "sort_order": 30
+          },
+          {
+            "item_key": "ws_grad_verify_rules",
+            "item_type": "verify",
+            "label": "核对本人符合思想品德与无违法违纪要求、导师同意且无学业困难、仅同时聘任一个岗位，以及助教专业背景/兼职辅导员党员身份等岗位要求",
+            "required": true,
+            "source_keys": ["doc_51_art9", "doc_51_art10", "doc_51_art12"],
+            "sort_order": 40
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "ws_grad_scope_and_priority",
+            "title": "三助一辅适用范围与优先原则",
+            "content": "第九条：本办法适用于纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生；所有符合条件研究生均可申请竞聘，每人只能同时聘任一个岗位。第十条第3项：同等条件下优先考虑家庭经济贫困的研究生。",
+            "source_keys": ["doc_51_art9", "doc_51_art10"]
+          },
+          {
+            "note_key": "ws_grad_posting_requirements",
+            "title": "岗位类别、专业背景与培训考核",
+            "content": "第十条至第十三条：助教须具备相应学科、专业背景，其它岗位不受学科专业限制；固定岗位须征得导师同意且不影响正常学业，存在考试不及格等学业困难的不予聘任；兼职辅导员须为中共党员（含预备党员）；聘用后正式上岗前须接受岗位培训，考核不合格者取消新学期应聘上岗资格（第十七条）。",
+            "source_keys": ["doc_51_art10", "doc_51_art12", "doc_51_art13", "doc_51_art17"]
+          },
+          {
+            "note_key": "ws_grad_payment_and_term",
+            "title": "聘期与岗位助学金标准",
+            "content": "第十九条：三助岗位一学期一聘一考核，兼职辅导员一年一聘并在第一学期末中期考核。第二十条：助教、助研岗位助学金标准为硕士生500元/月、博士生800元/月，一学期最高4个月计发。第二十一条：助管按小时计酬（当地最低工资标准1.2倍），固定岗位工作时长原则上每学期不超过120小时；兼职辅导员1000元/月，一年按12个月计发，每周工作时间不少于10小时。",
+            "source_keys": ["doc_51_art19", "doc_51_art20", "doc_51_art21"]
+          }
+        ]
+      },
+      {
+        "branch_key": "ws_grad_unsatisfied_actions",
+        "when_overall": ["unsatisfied"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "summary": "存在未满足的研究生“三助一辅”申请条件，请按核查清单核对未达项后再关注后续岗位招聘。",
+        "items": [
+          {
+            "item_key": "ws_grad_verify_unmet",
+            "item_type": "verify",
+            "label": "逐项核对未满足条件：身份适用范围（第九条）、思想品德与无违法违纪（第十条1）、导师同意且无考试不及格等学业困难（第十条2）、一岗限制（第九条）、助教专业背景（第十二条）、兼职辅导员党员身份（第十条4）或上期考核不合格（第十七条）",
+            "required": true,
+            "source_keys": ["doc_51_art9", "doc_51_art10", "doc_51_art12", "doc_51_art17"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "ws_grad_verify_next",
+            "item_type": "verify",
+            "label": "若因学业困难、未获导师同意或考核不合格，请先联系导师与培养单位完成整改并关注下一学期岗位通知；对身份或岗位条件有疑义请联系设岗单位与党委研究生工作部",
+            "required": true,
+            "source_keys": ["doc_51_art10", "doc_51_art11", "doc_51_art17"],
+            "sort_order": 20
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "ws_grad_scope_and_priority",
+            "title": "三助一辅适用范围与优先原则",
+            "content": "第九条：本办法适用于纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生；所有符合条件研究生均可申请竞聘，每人只能同时聘任一个岗位。第十条第3项：同等条件下优先考虑家庭经济贫困的研究生。",
+            "source_keys": ["doc_51_art9", "doc_51_art10"]
+          },
+          {
+            "note_key": "ws_grad_posting_requirements",
+            "title": "岗位类别、专业背景与培训考核",
+            "content": "第十条至第十三条：助教须具备相应学科、专业背景，其它岗位不受学科专业限制；固定岗位须征得导师同意且不影响正常学业，存在考试不及格等学业困难的不予聘任；兼职辅导员须为中共党员（含预备党员）；聘用后正式上岗前须接受岗位培训，考核不合格者取消新学期应聘上岗资格（第十七条）。",
+            "source_keys": ["doc_51_art10", "doc_51_art12", "doc_51_art13", "doc_51_art17"]
+          },
+          {
+            "note_key": "ws_grad_payment_and_term",
+            "title": "聘期与岗位助学金标准",
+            "content": "第十九条：三助岗位一学期一聘一考核，兼职辅导员一年一聘并在第一学期末中期考核。第二十条：助教、助研岗位助学金标准为硕士生500元/月、博士生800元/月，一学期最高4个月计发。第二十一条：助管按小时计酬（当地最低工资标准1.2倍），固定岗位工作时长原则上每学期不超过120小时；兼职辅导员1000元/月，一年按12个月计发，每周工作时间不少于10小时。",
+            "source_keys": ["doc_51_art19", "doc_51_art20", "doc_51_art21"]
+          }
+        ]
+      },
+      {
+        "branch_key": "ws_grad_needs_review_actions",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "graduate"}
+        ],
+        "summary": "存在需设岗单位或党委研究生工作部核实的申请情形，请按核查清单确认后再提交应聘材料。",
+        "items": [
+          {
+            "item_key": "ws_grad_verify_center",
+            "item_type": "verify",
+            "label": "联系设岗单位与党委研究生工作部核实身份范围、思想品德/导师同意、党员身份、专业背景或考核情况等待确认事项",
+            "required": true,
+            "source_keys": ["doc_51_art9", "doc_51_art10", "doc_51_art11", "doc_51_art12", "doc_51_art17"],
+            "sort_order": 10
+          },
+          {
+            "item_key": "ws_grad_verify_materials",
+            "item_type": "verify",
+            "label": "按第十一条要求认真填写应聘材料，向设岗单位提出申请并关注审核汇总公示",
+            "required": true,
+            "source_keys": ["doc_51_art11"],
+            "sort_order": 20
+          }
+        ],
+        "advisory_notes": [
+          {
+            "note_key": "ws_grad_scope_and_priority",
+            "title": "三助一辅适用范围与优先原则",
+            "content": "第九条：本办法适用于纳入全国研究生招生计划、档案转入我校的全脱产学习全日制在读研究生；所有符合条件研究生均可申请竞聘，每人只能同时聘任一个岗位。第十条第3项：同等条件下优先考虑家庭经济贫困的研究生。",
+            "source_keys": ["doc_51_art9", "doc_51_art10"]
+          },
+          {
+            "note_key": "ws_grad_posting_requirements",
+            "title": "岗位类别、专业背景与培训考核",
+            "content": "第十条至第十三条：助教须具备相应学科、专业背景，其它岗位不受学科专业限制；固定岗位须征得导师同意且不影响正常学业，存在考试不及格等学业困难的不予聘任；兼职辅导员须为中共党员（含预备党员）；聘用后正式上岗前须接受岗位培训，考核不合格者取消新学期应聘上岗资格（第十七条）。",
+            "source_keys": ["doc_51_art10", "doc_51_art12", "doc_51_art13", "doc_51_art17"]
+          },
+          {
+            "note_key": "ws_grad_payment_and_term",
+            "title": "聘期与岗位助学金标准",
+            "content": "第十九条：三助岗位一学期一聘一考核，兼职辅导员一年一聘并在第一学期末中期考核。第二十条：助教、助研岗位助学金标准为硕士生500元/月、博士生800元/月，一学期最高4个月计发。第二十一条：助管按小时计酬（当地最低工资标准1.2倍），固定岗位工作时长原则上每学期不超过120小时；兼职辅导员1000元/月，一年按12个月计发，每周工作时间不少于10小时。",
+            "source_keys": ["doc_51_art19", "doc_51_art20", "doc_51_art21"]
+          }
+        ]
+      },
+      {
+        "branch_key": "ws_other_scope_actions",
+        "when_overall": ["needs_review"],
+        "when_inputs": [
+          {"field": "student_type", "op": "eq", "value": "other"}
+        ],
+        "summary": "其他类别学生暂不属于本规则覆盖范围，请向学生资助管理中心或党委研究生工作部确认适用办法。",
+        "items": [
+          {
+            "item_key": "ws_other_verify_policy",
+            "item_type": "verify",
+            "label": "向所在学院、学生资助管理中心或党委研究生工作部确认本人适用的勤工助学/“三助一辅”政策与岗位申请条件",
+            "required": true,
+            "source_keys": ["doc_51_art9"],
             "sort_order": 10
           }
         ]

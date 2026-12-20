@@ -6,7 +6,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { listAssistanceScenarios } from '@/api/assistance'
 import type { ScenarioCatalogItem } from '@/api/assistance'
 import { listProcesses } from '@/api/processes'
-import { createTask } from '@/api/tasks'
+import { createTask, listTasks } from '@/api/tasks'
 import type { ProcessChecklistItem } from '@/api/processes'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
@@ -14,7 +14,7 @@ import PillTabs from '@/components/common/PillTabs.vue'
 import { useAssistanceStore } from '@/stores/assistance'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
-import { errorMessage, formatDateTime, isMissingField } from '@/utils/display'
+import { errorMessage, isMissingField } from '@/utils/display'
 
 defineOptions({ name: 'ProcessView' })
 
@@ -26,6 +26,7 @@ const freshness = useFreshnessStore()
 // 记录最近一次同步办事清单的版本，激活时据此判断是否需要静默刷新。
 const seenProcessesVersion = ref(freshness.processesVersion)
 const seenAssistanceVersion = ref(freshness.assistanceRulesVersion)
+const seenTasksVersion = ref(freshness.tasksVersion)
 
 const processes = ref<ProcessChecklistItem[]>([])
 const scenarios = ref<ScenarioCatalogItem[]>([])
@@ -37,9 +38,20 @@ const loadError = ref('')
 const activeCategory = ref('全部')
 const activeId = ref<number | null>(null)
 const detailRef = ref<HTMLElement | null>(null)
+// 办事清单 id -> 直接导入生成的个人事项 id（不含核对报告生成的事项）。
+const importedTaskMap = ref<Record<number, number>>({})
 // 递增请求序号：静默刷新与用户切换并发时，只接受最后一次请求的响应。
 let loadRequestSeq = 0
+let tasksRequestSeq = 0
 let viewActive = true
+let tasksLoaded = false
+
+const STEP_PREFIX_RE = /^【([^】]+)】\s*([\s\S]*)$/
+
+interface ParsedProcessStep {
+  label: string | null
+  text: string
+}
 
 const categories = computed(() => {
   const values = Array.from(
@@ -69,6 +81,43 @@ const filteredProcesses = computed(() => {
 
 const activeProcess = computed(
   () => processes.value.find((item) => item.id === activeId.value) ?? null,
+)
+
+const activeProcessTaskId = computed<number | null>(() => {
+  const process = activeProcess.value
+  if (!process) {
+    return null
+  }
+  return importedTaskMap.value[process.id] ?? null
+})
+
+const parsedSteps = computed<ParsedProcessStep[]>(() => {
+  const steps = activeProcess.value?.steps.steps ?? []
+  return steps.map((step) => {
+    const trimmed = step.trim()
+    const matched = STEP_PREFIX_RE.exec(trimmed)
+    if (!matched) {
+      return { label: null, text: trimmed }
+    }
+    return {
+      label: matched[1].trim(),
+      text: matched[2].trim() || trimmed,
+    }
+  })
+})
+
+// 多数条目带【对象/类别】前缀时，按并行说明渲染而非先后步骤。
+const stepsUseCategories = computed(() => {
+  const steps = parsedSteps.value
+  if (steps.length < 2) {
+    return false
+  }
+  const prefixed = steps.filter((step) => step.label !== null).length
+  return prefixed >= 2 && prefixed / steps.length >= 0.5
+})
+
+const stepSectionTitle = computed(() =>
+  stepsUseCategories.value ? '办理说明（按类别）' : '办理步骤',
 )
 
 const factItems = computed(() => {
@@ -190,6 +239,9 @@ function applyRouteSelectionFromLoaded(): void {
 onMounted(() => {
   void loadProcesses()
   void loadScenarios()
+  if (auth.isAuthenticated) {
+    void loadImportedTasks()
+  }
 })
 
 onDeactivated(() => {
@@ -224,6 +276,13 @@ onActivated(() => {
     seenAssistanceVersion.value = freshness.assistanceRulesVersion
     void loadScenarios()
   }
+  if (
+    auth.isAuthenticated &&
+    (!tasksLoaded || seenTasksVersion.value !== freshness.tasksVersion)
+  ) {
+    seenTasksVersion.value = freshness.tasksVersion
+    void loadImportedTasks()
+  }
   viewActive = true
 })
 
@@ -247,6 +306,40 @@ async function loadScenarios(): Promise<void> {
     scenarios.value = await listAssistanceScenarios()
   } catch {
     // 场景目录辅助入口加载失败时静默降级，不干扰办事清单浏览。
+  }
+}
+
+async function loadImportedTasks(): Promise<void> {
+  if (!auth.isAuthenticated || auth.loggingOut) {
+    importedTaskMap.value = {}
+    tasksLoaded = false
+    return
+  }
+  // 先标记已加载，避免 onMounted 与首次 onActivated 连续触发两次静默请求。
+  tasksLoaded = true
+  const requestId = ++tasksRequestSeq
+  try {
+    const items = await listTasks()
+    if (requestId !== tasksRequestSeq) {
+      return
+    }
+    const mapping: Record<number, number> = {}
+    for (const task of items) {
+      // 仅直接导入任务参与映射；核对报告生成的事项即使带 source_process_id 也不复用。
+      if (task.source_evaluation_id !== null || task.source_process_id === null) {
+        continue
+      }
+      const processId = task.source_process_id
+      if (mapping[processId] === undefined || task.id < mapping[processId]) {
+        mapping[processId] = task.id
+      }
+    }
+    importedTaskMap.value = mapping
+  } catch {
+    if (requestId === tasksRequestSeq) {
+      // 失败时允许下次页面激活时重试。
+      tasksLoaded = false
+    }
   }
 }
 
@@ -328,7 +421,7 @@ function askAboutProcess(): void {
   void router.push({
     path: '/chat',
     query: {
-      draft: `关于「${process.process_name}」怎么办理、需要准备哪些材料、办理地点和时限是什么？`,
+      draft: `关于「${process.process_name}」，`,
     },
   })
 }
@@ -389,10 +482,19 @@ async function importProcessToTask(): Promise<void> {
     })
     return
   }
+  const existingTaskId = importedTaskMap.value[process.id]
+  if (existingTaskId !== undefined) {
+    void router.push({ path: '/tasks', query: { task: String(existingTaskId) } })
+    return
+  }
   importingTask.value = true
   try {
-    await createTask({ source_process_id: process.id })
+    const task = await createTask({ source_process_id: process.id })
+    if (typeof task.id === 'number') {
+      importedTaskMap.value = { ...importedTaskMap.value, [process.id]: task.id }
+    }
     freshness.bumpTasks()
+    seenTasksVersion.value = freshness.tasksVersion
     ElMessage.success(`「${process.process_name}」已导入我的事项`)
   } catch (error) {
     ElMessage.error(errorMessage(error, '导入个人办理事项失败'))
@@ -511,10 +613,17 @@ const missingNoticeSourceIds = computed(() => {
             <button
               type="button"
               class="ask-button"
+              :class="{ 'is-imported': activeProcessTaskId !== null }"
               :disabled="importingTask"
               @click="importProcessToTask"
             >
-              {{ importingTask ? '导入中…' : '导入我的事项' }}
+              {{
+                importingTask
+                  ? '导入中…'
+                  : activeProcessTaskId !== null
+                    ? '已导入 · 去查看'
+                    : '导入我的事项'
+              }}
             </button>
             <button type="button" class="ask-button" @click="askAboutProcess">
               在问答中咨询
@@ -530,9 +639,20 @@ const missingNoticeSourceIds = computed(() => {
 
         <div class="detail-body">
           <section class="step-section">
-            <h3>办理步骤</h3>
+            <h3>{{ stepSectionTitle }}</h3>
 
             <p v-if="stepsAllMissing" class="missing-line">未在公开材料中找到</p>
+
+            <div v-else-if="stepsUseCategories" class="category-list">
+              <article
+                v-for="(item, index) in parsedSteps"
+                :key="index"
+                class="category-item"
+              >
+                <span v-if="item.label" class="category-label">{{ item.label }}</span>
+                <p>{{ item.text }}</p>
+              </article>
+            </div>
 
             <ol v-else class="step-list">
               <li
@@ -608,7 +728,6 @@ const missingNoticeSourceIds = computed(() => {
           </div>
 
           <footer class="detail-foot">
-            <span>更新于 {{ formatDateTime(activeProcess.updated_at) }}</span>
             <div class="source-list">
               <RouterLink
                 v-for="doc in activeProcess.source_docs"
@@ -898,6 +1017,18 @@ const missingNoticeSourceIds = computed(() => {
   cursor: default;
 }
 
+.ask-button.is-imported {
+  color: var(--moss);
+  background: var(--success-faint);
+  border-color: rgba(47, 125, 91, 0.18);
+}
+
+.ask-button.is-imported:hover {
+  color: #fff;
+  background: var(--moss);
+  border-color: var(--moss);
+}
+
 .check-button {
   height: 31px;
   padding: 0 13px;
@@ -950,6 +1081,42 @@ const missingNoticeSourceIds = computed(() => {
   border-radius: 12px;
   font-size: 13px;
   line-height: 1.75;
+}
+
+.category-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.category-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: linear-gradient(180deg, #fff, #fdfcf9);
+  border: 1px solid rgba(16, 24, 40, 0.06);
+  border-radius: 12px;
+}
+
+.category-label {
+  align-self: flex-start;
+  padding: 2px 9px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.1);
+  border-radius: 999px;
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.category-item p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 15px;
+  line-height: 1.8;
 }
 
 .step-list {

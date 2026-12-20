@@ -97,6 +97,28 @@ const canGenerateTask = computed(
   () => canSubmitPreview.value && isPreviewComplete.value,
 )
 
+const isPreviewSatisfied = computed(
+  () => previewResult.value?.overall_status === 'satisfied',
+)
+
+const isPreviewUnsatisfied = computed(
+  () => previewResult.value?.overall_status === 'unsatisfied',
+)
+
+const generateButtonLabel = computed(() => {
+  if (isPreviewUnsatisfied.value) {
+    return '生成核查清单'
+  }
+  if (isPreviewSatisfied.value) {
+    return '生成办理清单'
+  }
+  return '生成个人办理事项'
+})
+
+const recommendedHeading = computed(() =>
+  isPreviewUnsatisfied.value ? '可生成的核查清单' : '可生成的个人办理事项',
+)
+
 const saveButtonLabel = computed(() => {
   if (savedEvaluation.value) {
     return isPreviewComplete.value ? '已保存报告' : '已暂存进度'
@@ -536,11 +558,15 @@ async function handleGenerateTask(): Promise<void> {
     const task = await createTask({ source_evaluation_id: evaluation.id })
     freshness.bumpTasks()
     emit('task-created', task)
+    const taskKind =
+      previewResult.value?.overall_status === 'unsatisfied'
+        ? '核查清单'
+        : '个人办理事项'
     const msgHandle = ElMessage.success({
       duration: 4500,
       showClose: true,
       message: h('span', { class: 'toast-with-link' }, [
-        '已生成个人办理事项',
+        `已生成${taskKind}`,
         h(
           'button',
           {
@@ -757,7 +783,7 @@ function goTasks(): void {
           v-if="previewResult && !previewError && previewResult.recommended_items.length"
           class="recommended-box"
         >
-          <h5>可生成的个人办理事项（共 {{ previewResult.recommended_items.length }} 项）</h5>
+          <h5>{{ recommendedHeading }}（共 {{ previewResult.recommended_items.length }} 项）</h5>
           <ul>
             <li v-for="item in previewResult.recommended_items" :key="item.item_key">
               <span class="item-type-tag">{{ TASK_ITEM_TYPE_LABELS[item.item_type] }}</span>
@@ -771,7 +797,19 @@ function goTasks(): void {
     <template v-if="schemaData && !schemaError" #footer>
       <div class="drawer-foot">
         <span
-          v-if="previewResult && !previewLoading && !previewError && !isPreviewComplete"
+          v-if="
+            previewResult &&
+            !previewLoading &&
+            !previewError &&
+            isPreviewUnsatisfied &&
+            isPreviewComplete
+          "
+          class="foot-hint is-unsatisfied"
+        >
+          当前存在未满足条件，生成清单将作为核查与后续确认清单
+        </span>
+        <span
+          v-else-if="previewResult && !previewLoading && !previewError && !isPreviewComplete"
           class="foot-hint"
         >
           补全必填条件后可生成办理事项
@@ -793,7 +831,11 @@ function goTasks(): void {
             {{ saveButtonLabel }}
           </el-button>
           <el-tooltip
-            content="补全必填条件后可生成办理事项"
+            :content="
+              isPreviewUnsatisfied
+                ? '补全必填条件后可生成核查清单'
+                : '补全必填条件后可生成办理事项'
+            "
             placement="top"
             :disabled="!previewResult || isPreviewComplete || previewLoading"
           >
@@ -804,7 +846,7 @@ function goTasks(): void {
                 :disabled="!canGenerateTask"
                 @click="handleGenerateTask"
               >
-                生成个人办理事项
+                {{ generateButtonLabel }}
               </el-button>
             </span>
           </el-tooltip>
@@ -1140,6 +1182,10 @@ function goTasks(): void {
 .foot-hint {
   color: var(--ink-faint);
   font-size: 12.5px;
+}
+
+.foot-hint.is-unsatisfied {
+  color: var(--amber);
 }
 
 .foot-btn-wrap {

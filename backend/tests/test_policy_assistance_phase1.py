@@ -120,7 +120,15 @@ async def _seed_fixtures(
             status="effective",
             content_hash="hash_311_effective",
         )
-        session.add(doc_311)
+        doc_223 = PolicyDocument(
+            title="浙江财经大学研究生课程教学管理办法",
+            doc_number="浙财大〔2026〕223号",
+            source_portal="open",
+            source_url="https://open.zufe.edu.cn/26233.pdf",
+            status="effective",
+            content_hash="hash_223_effective",
+        )
+        session.add_all([doc_311, doc_223])
         await session.flush()
 
         session.add_all(
@@ -135,6 +143,18 @@ async def _seed_fixtures(
                     document_id=doc_311.id,
                     clause_number="第三十条",
                     content="第三十条 除尔雅、标注不参与缓补考等特殊课程外，所有课程由学校统一组织缓补考。",
+                    chunk_index=1,
+                ),
+                PolicyChunk(
+                    document_id=doc_223.id,
+                    clause_number="第三十条",
+                    content="第三十条 研究生因特殊原因不能按时应考的，须事先办理缓考申请……",
+                    chunk_index=0,
+                ),
+                PolicyChunk(
+                    document_id=doc_223.id,
+                    clause_number="第三十八条",
+                    content="第三十八条 本办法适用于全日制研究生课程教学管理，非全日制研究生课程教学可参照执行。",
                     chunk_index=1,
                 ),
             ]
@@ -425,7 +445,7 @@ async def test_defer_exam_all_core_branches_and_auth_isolation(
     conflict_sources = {s["source_key"] for s in conflict_data["conflicts"][0]["sources"]}
     assert conflict_sources == {"doc_311_art28", "notice_7136"}
 
-    # 5. 已开考且未申请未到场：unsatisfied + 旷考风险提示，且不生成申请步骤
+    # 5. 已开考且未申请未到场：unsatisfied + 旷考风险提示，生成核查清单而非申请步骤
     truancy_resp = await assistance_client.post(
         "/api/v1/assistance/preview",
         headers=h1,
@@ -441,7 +461,11 @@ async def test_defer_exam_all_core_branches_and_auth_isolation(
     assert truancy_resp.status_code == 200
     truancy_data = truancy_resp.json()
     assert truancy_data["overall_status"] == "unsatisfied"
-    assert truancy_data["recommended_items"] == []
+    truancy_item_keys = {
+        item["item_key"] for item in truancy_data["recommended_items"]
+    }
+    assert "defer_ug_verify_truancy_risk" in truancy_item_keys
+    assert "defer_step_portal_apply" not in truancy_item_keys
     assert any(
         "旷考" in item["explanation"]
         for item in truancy_data["items"]

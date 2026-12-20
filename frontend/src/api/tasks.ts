@@ -31,6 +31,11 @@ export interface PersonalTaskItem {
   updated_at: string
 }
 
+export interface TaskSourceLink {
+  id: number
+  title: string
+}
+
 export interface TaskSnapshot {
   rule_key?: string
   revision?: number
@@ -39,8 +44,12 @@ export interface TaskSnapshot {
   result_summary?: string
   sources?: RuleSourceSpec[]
   advisory_notes?: AdvisoryNoteOut[]
+  process_id?: number
   process_name?: string
   category?: string | null
+  steps?: Record<string, unknown>
+  source_docs?: TaskSourceLink[]
+  source_notices?: TaskSourceLink[]
   custom?: boolean
   note?: string
 }

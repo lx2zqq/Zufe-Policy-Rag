@@ -10,17 +10,19 @@ import {
   ref,
   watch,
 } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import {
   deleteEvaluation,
   getEvaluation,
+  listAssistanceScenarios,
   listEvaluations,
 } from '@/api/assistance'
 import type {
   EvaluationDetailResponse,
   EvaluationSummaryItem,
   OverallStatus,
+  ScenarioCatalogItem,
 } from '@/api/assistance'
 import {
   createTask,
@@ -94,6 +96,7 @@ const evalDetail = ref<EvaluationDetailResponse | null>(null)
 const evalDetailLoading = ref(false)
 const evalDetailError = ref('')
 const creatingTaskFromEval = ref(false)
+const scenarios = ref<ScenarioCatalogItem[]>([])
 
 const recheckDrawerVisible = ref(false)
 const recheckRuleKey = ref<string | null>(null)
@@ -134,6 +137,18 @@ const isEvalSourceBlocked = computed(
   () => Boolean(evalDetail.value?.source_changed) && !linkedTaskForEval.value,
 )
 
+const isEvalUnsatisfied = computed(
+  () => evalDetail.value?.overall_status === 'unsatisfied',
+)
+
+const evalTaskButtonLabel = computed(() => {
+  const linked = Boolean(linkedTaskForEval.value)
+  if (isEvalUnsatisfied.value) {
+    return linked ? '查看核查清单' : '生成核查清单'
+  }
+  return linked ? '查看办理清单' : '生成办理清单'
+})
+
 const evalTaskActionDisabled = computed(
   () => isEvalIncomplete.value || isEvalSourceBlocked.value,
 )
@@ -146,6 +161,49 @@ const tabOptions = computed(() => [
 const activeTask = computed(
   () => tasks.value.find((item) => item.id === activeTaskId.value) ?? null,
 )
+
+function isProcessImportedTask(task: PersonalTask): boolean {
+  return (
+    task.source_evaluation_id === null &&
+    (task.source_process_id !== null || Boolean(task.snapshot.process_name))
+  )
+}
+
+function taskSourceLabel(task: PersonalTask): string {
+  if (task.source_evaluation_id !== null) {
+    if (task.snapshot.rule_title) {
+      return `核对报告 · ${task.snapshot.rule_title}`
+    }
+    const status = task.snapshot.overall_status as OverallStatus | undefined
+    if (status && status in OVERALL_BADGE_LABELS) {
+      return `核对报告 · ${OVERALL_BADGE_LABELS[status]}`
+    }
+    return '核对报告导入'
+  }
+  if (isProcessImportedTask(task)) {
+    return '办事清单导入'
+  }
+  if (task.snapshot.custom) {
+    return '手动新建'
+  }
+  return '个人事项'
+}
+
+const taskMatchedScenario = computed<ScenarioCatalogItem | null>(() => {
+  const task = activeTask.value
+  if (
+    !task ||
+    !isProcessImportedTask(task) ||
+    task.source_process_id === null ||
+    !scenarios.value.length
+  ) {
+    return null
+  }
+  return (
+    scenarios.value.find((item) => item.process_id === task.source_process_id) ??
+    null
+  )
+})
 
 const taskStatusOptions = (Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map(
   (value) => ({ value, label: TASK_STATUS_LABELS[value] }),
@@ -241,6 +299,7 @@ onMounted(() => {
   if (!auth.isAuthenticated || auth.loggingOut) {
     return
   }
+  void loadScenarios()
   void loadAllData()
 })
 
@@ -280,12 +339,14 @@ onActivated(() => {
       }
     }
   }
-  if (
-    seenTasksVersion.value !== freshness.tasksVersion ||
-    seenRulesVersion.value !== freshness.assistanceRulesVersion
-  ) {
-    seenTasksVersion.value = freshness.tasksVersion
+  const rulesChanged = seenRulesVersion.value !== freshness.assistanceRulesVersion
+  const tasksChanged = seenTasksVersion.value !== freshness.tasksVersion
+  if (rulesChanged) {
     seenRulesVersion.value = freshness.assistanceRulesVersion
+    void loadScenarios()
+  }
+  if (rulesChanged || tasksChanged) {
+    seenTasksVersion.value = freshness.tasksVersion
     void loadAllData(true)
   }
   viewActive = true
@@ -392,6 +453,14 @@ function isTaskOverdue(task: PersonalTask): boolean {
   }
   const dueMs = new Date(task.due_at).getTime()
   return !Number.isNaN(dueMs) && dueMs < Date.now()
+}
+
+async function loadScenarios(): Promise<void> {
+  try {
+    scenarios.value = await listAssistanceScenarios()
+  } catch {
+    // 场景目录加载失败时静默降级，不影响我的事项列表。
+  }
 }
 
 async function loadAllData(silent = false): Promise<void> {
@@ -575,6 +644,7 @@ async function handleDeleteTask(): Promise<void> {
     await deleteTask(task.id)
     tasks.value = tasks.value.filter((item) => item.id !== task.id)
     activeTaskId.value = tasks.value[0]?.id ?? null
+    freshness.bumpTasks()
     syncRouteQuery()
     ElMessage.success('已删除个人办理事项')
   } catch (error) {
@@ -586,14 +656,18 @@ async function handleCreateTaskFromEval(): Promise<void> {
   if (!evalDetail.value || creatingTaskFromEval.value) {
     return
   }
+  const isUnsatisfied = evalDetail.value.overall_status === 'unsatisfied'
   creatingTaskFromEval.value = true
   try {
     const task = await createTask({ source_evaluation_id: evalDetail.value.id })
+    freshness.bumpTasks()
     replaceTaskInList(task)
     activeTaskId.value = task.id
     activeSection.value = 'tasks'
     syncRouteQuery()
-    ElMessage.success('已定位到对应个人办理清单')
+    ElMessage.success(
+      isUnsatisfied ? '已生成核查清单并定位到我的事项' : '已生成办理清单并定位到我的事项',
+    )
   } catch (error) {
     ElMessage.error(errorMessage(error, '生成个人办理事项失败'))
   } finally {
@@ -635,6 +709,14 @@ function openRecheck(detail: EvaluationDetailResponse): void {
   recheckRuleKey.value = detail.rule_key
   recheckInitialInputs.value = { ...detail.input_json }
   recheckQaRecordId.value = detail.qa_record_id ?? null
+  recheckDrawerVisible.value = true
+}
+
+function openTaskAssistance(ruleKey: string): void {
+  assistance.clearPendingRestore()
+  recheckRuleKey.value = ruleKey
+  recheckInitialInputs.value = null
+  recheckQaRecordId.value = null
   recheckDrawerVisible.value = true
 }
 
@@ -784,6 +866,7 @@ async function submitCreateTask(): Promise<void> {
       due_at: toDueAtIso(createForm.dueDate),
       note: createForm.note.trim() || null,
     })
+    freshness.bumpTasks()
     tasks.value = [created, ...tasks.value.filter((item) => item.id !== created.id)]
     activeSection.value = 'tasks'
     activeTaskId.value = created.id
@@ -811,7 +894,6 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
     <header class="tasks-topbar">
       <div class="topbar-copy">
         <h2>我的事项</h2>
-        <span class="self-tag">学生自主管理</span>
       </div>
       <div class="topbar-actions">
         <PillTabs
@@ -861,6 +943,7 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                 <strong>{{ task.process_name }}</strong>
                 <span class="mini-status">{{ TASK_STATUS_LABELS[task.status] }}</span>
               </div>
+              <div class="item-source">{{ taskSourceLabel(task) }}</div>
               <div class="item-meta">
                 <span>
                   必办 {{ task.progress.required_done }}/{{ task.progress.required_total }}
@@ -889,12 +972,49 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                 >
                   ↑ 返回列表
                 </button>
-                <span class="self-badge">{{ activeTask.management_mode }}</span>
-                <span v-if="activeTask.snapshot.rule_title" class="source-note">
+                <span
+                  v-if="activeTask.source_evaluation_id && activeTask.snapshot.rule_title"
+                  class="source-note"
+                >
                   依据：{{ activeTask.snapshot.rule_title }}
+                </span>
+                <span
+                  v-else-if="isProcessImportedTask(activeTask)"
+                  class="source-note"
+                >
+                  依据：办事清单「{{
+                    activeTask.snapshot.process_name || activeTask.process_name
+                  }}」
                 </span>
               </div>
               <h3>{{ activeTask.process_name }}</h3>
+              <div
+                v-if="
+                  isProcessImportedTask(activeTask) &&
+                  ((activeTask.snapshot.source_docs?.length ?? 0) ||
+                    (activeTask.snapshot.source_notices?.length ?? 0))
+                "
+                class="task-source-list"
+              >
+                <RouterLink
+                  v-for="doc in activeTask.snapshot.source_docs || []"
+                  :key="`task-doc-${doc.id}`"
+                  class="task-source-chip"
+                  :to="{ path: '/versions', query: { doc: doc.id } }"
+                  :title="doc.title"
+                >
+                  政策 · {{ doc.title }}
+                </RouterLink>
+                <RouterLink
+                  v-for="notice in activeTask.snapshot.source_notices || []"
+                  :key="`task-notice-${notice.id}`"
+                  class="task-source-chip is-notice"
+                  :to="{ path: '/notices', query: { keyword: notice.title } }"
+                  :title="notice.title"
+                >
+                  通知 · {{ notice.title }}
+                </RouterLink>
+              </div>
             </div>
 
             <div class="detail-actions">
@@ -905,6 +1025,14 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                 @click="openLinkedEvaluation(activeTask.source_evaluation_id)"
               >
                 查看/重新核对
+              </el-button>
+              <el-button
+                v-if="taskMatchedScenario"
+                size="small"
+                plain
+                @click="openTaskAssistance(taskMatchedScenario.rule_key)"
+              >
+                按我的情况核对
               </el-button>
               <el-select
                 :model-value="activeTask.status"
@@ -1111,13 +1239,19 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
                       :disabled="evalTaskActionDisabled"
                       @click="handleCreateTaskFromEval"
                     >
-                      生成/查看办理清单
+                      {{ evalTaskButtonLabel }}
                     </el-button>
                   </span>
                 </el-tooltip>
                 <button type="button" class="danger-link" @click="handleDeleteEvaluation">
                   删除
                 </button>
+                <span
+                  v-if="isEvalUnsatisfied && !isEvalIncomplete"
+                  class="unsatisfied-action-hint"
+                >
+                  当前存在未满足条件，生成清单将作为核查与后续确认清单
+                </span>
               </div>
             </header>
 
@@ -1259,7 +1393,6 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   font-weight: 600;
 }
 
-.self-tag,
 .self-badge {
   padding: 2px 9px;
   color: var(--indigo);
@@ -1392,6 +1525,12 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   line-height: 1.45;
 }
 
+.item-source {
+  color: var(--ink-faint);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
 .mini-status {
   flex: 0 0 auto;
   padding: 1px 8px;
@@ -1463,6 +1602,45 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   font-weight: 600;
 }
 
+.task-source-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.task-source-chip {
+  max-width: 100%;
+  padding: 2px 7px;
+  color: var(--indigo);
+  line-height: 1.4;
+  white-space: normal;
+  word-break: break-word;
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.08);
+  border-radius: 5px;
+  font-size: 12px;
+  text-decoration: none;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.task-source-chip.is-notice {
+  color: var(--moss);
+  background: var(--success-faint);
+  border-color: rgba(47, 125, 91, 0.1);
+}
+
+.task-source-chip:hover {
+  color: #fff;
+  background: var(--indigo);
+}
+
+.task-source-chip.is-notice:hover {
+  background: var(--moss);
+}
+
 .detail-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1472,6 +1650,14 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
 
 .action-btn-wrap {
   display: inline-flex;
+}
+
+.unsatisfied-action-hint {
+  flex: 1 0 100%;
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: right;
 }
 
 .incomplete-banner {
@@ -1840,6 +2026,10 @@ function handleRecheckTaskCreated(task: PersonalTask): void {
   .detail-body {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  .unsatisfied-action-hint {
+    text-align: left;
   }
 }
 </style>

@@ -20,7 +20,7 @@ import type {
   AdminRuleValidateResponse,
 } from '@/api/assistance'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
-import { errorMessage, formatDateTime } from '@/utils/display'
+import { errorMessage } from '@/utils/display'
 
 const emit = defineEmits<{
   changed: []
@@ -454,8 +454,6 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
           <p v-else-if="!rule.source_check_ok && rule.source_check_reasons.length" class="review-note">
             来源检测：{{ rule.source_check_reasons.join('；') }}
           </p>
-
-          <span class="rule-time">更新于 {{ formatDateTime(rule.updated_at) }}</span>
         </div>
 
         <div class="rule-actions">
@@ -798,12 +796,6 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
   color: var(--cinnabar);
   font-size: 12.5px;
   line-height: 1.55;
-}
-
-.rule-time {
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
 }
 
 .rule-actions {
