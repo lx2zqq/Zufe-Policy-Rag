@@ -954,3 +954,86 @@ async def test_study_suspension_visible_fields_and_medical_proofs(
     }
     assert statuses_by_key["ss_ug_hospital_proof_branch"] == "satisfied"
     assert statuses_by_key["ss_ug_campus_opinion_branch"] == "satisfied"
+
+
+@pytest.mark.asyncio
+async def test_graduate_specific_student_type_defaults_for_cn_and_en_rules(
+    phase3_db: async_sessionmaker[AsyncSession],
+    phase3_client: AsyncClient,
+) -> None:
+    await _seed_all_eight_rules_corpus(phase3_db)
+
+    async with phase3_db() as session:
+        users = [
+            User(
+                username="master_p3",
+                password_hash=hash_password("StuPass123"),
+                role="student",
+                grade="2025",
+                student_type="硕士研究生",
+                is_active=True,
+            ),
+            User(
+                username="phd_p3",
+                password_hash=hash_password("StuPass123"),
+                role="student",
+                grade="2025",
+                student_type="博士研究生",
+                is_active=True,
+            ),
+            User(
+                username="ug_default_p3",
+                password_hash=hash_password("StuPass123"),
+                role="student",
+                grade="2025",
+                student_type="本科生",
+                is_active=True,
+            ),
+            User(
+                username="cont_p3",
+                password_hash=hash_password("StuPass123"),
+                role="student",
+                grade="2025",
+                student_type="继续教育本科生",
+                is_active=True,
+            ),
+        ]
+        session.add_all(users)
+        await session.commit()
+        headers_by_type = {
+            user.student_type: _auth(create_access_token(str(user.id), user.role)[0])
+            for user in users
+        }
+
+    cn_rules = ("defer_exam", "makeup_exam", "scholarship_excellent_student")
+    en_rules = ("work_study", "resume_study", "major_transfer")
+
+    expected_cn = {
+        "硕士研究生": "研究生",
+        "博士研究生": "研究生",
+        "本科生": "本科生",
+        "继续教育本科生": "其他",
+    }
+    expected_en = {
+        "硕士研究生": "graduate",
+        "博士研究生": "graduate",
+        "本科生": "undergraduate",
+        "继续教育本科生": "other",
+    }
+
+    for student_type, headers in headers_by_type.items():
+        for rule_key in cn_rules:
+            resp = await phase3_client.get(
+                f"/api/v1/assistance/scenarios/{rule_key}/schema",
+                headers=headers,
+            )
+            assert resp.status_code == 200
+            assert resp.json()["user_defaults"]["student_type"] == expected_cn[student_type]
+
+        for rule_key in en_rules:
+            resp = await phase3_client.get(
+                f"/api/v1/assistance/scenarios/{rule_key}/schema",
+                headers=headers,
+            )
+            assert resp.status_code == 200
+            assert resp.json()["user_defaults"]["student_type"] == expected_en[student_type]

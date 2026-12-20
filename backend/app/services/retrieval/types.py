@@ -2,8 +2,228 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+DEFAULT_EXCERPT_LENGTH = 800
+DEFAULT_TABLE_EXCERPT_LENGTH = 1600
+_HORIZONTAL_SPACE_RE = re.compile(r"[ \t\f\v]+")
+_TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$")
+_TABLE_SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
+
+
+def _is_escaped(text: str, index: int) -> bool:
+    backslashes = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 1
+
+
+def _split_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not _is_escaped(stripped, len(stripped) - 1):
+        stripped = stripped[:-1]
+    cells: list[str] = []
+    current: list[str] = []
+    index = 0
+    length = len(stripped)
+    while index < length:
+        char = stripped[index]
+        if char == "\\" and index + 1 < length and stripped[index + 1] == "|":
+            current.append("|")
+            index += 2
+            continue
+        if char == "|":
+            cells.append("".join(current).strip())
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
+def _is_table_line(line: str) -> bool:
+    return bool(_TABLE_LINE_RE.match(line))
+
+
+def _is_table_separator(line: str) -> bool:
+    if not _is_table_line(line):
+        return False
+    cells = _split_table_row(line)
+    return bool(cells) and all(_TABLE_SEPARATOR_CELL_RE.match(cell) for cell in cells)
+
+
+def _normalize_excerpt_text(content: str) -> str:
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned_lines: list[str] = []
+    for raw_line in normalized.split("\n"):
+        line = _HORIZONTAL_SPACE_RE.sub(" ", raw_line).strip()
+        if not line:
+            if cleaned_lines and cleaned_lines[-1] != "":
+                cleaned_lines.append("")
+            continue
+        cleaned_lines.append(line)
+    while cleaned_lines and cleaned_lines[0] == "":
+        cleaned_lines.pop(0)
+    while cleaned_lines and cleaned_lines[-1] == "":
+        cleaned_lines.pop()
+    return "\n".join(cleaned_lines)
+
+
+def _iter_excerpt_blocks(
+    lines: list[str],
+) -> list[tuple[Literal["prose", "table"], list[str]]]:
+    blocks: list[tuple[Literal["prose", "table"], list[str]]] = []
+    index = 0
+    length = len(lines)
+    while index < length:
+        if _is_table_line(lines[index]):
+            end = index + 1
+            while end < length and _is_table_line(lines[end]):
+                end += 1
+            block = lines[index:end]
+            if (
+                len(block) >= 2
+                and _is_table_separator(block[1])
+                and bool(_split_table_row(block[0]))
+            ):
+                blocks.append(("table", block))
+            else:
+                blocks.append(("prose", block))
+            index = end
+            continue
+        end = index + 1
+        while end < length and not _is_table_line(lines[end]):
+            end += 1
+        blocks.append(("prose", lines[index:end]))
+        index = end
+    return blocks
+
+
+def _group_table_body_entries(body_rows: list[str]) -> list[list[str]]:
+    entries: list[list[str]] = []
+    index = 0
+    length = len(body_rows)
+    while index < length:
+        if index + 1 < length and _is_table_separator(body_rows[index + 1]):
+            if index + 2 < length:
+                entries.append(
+                    [body_rows[index], body_rows[index + 1], body_rows[index + 2]]
+                )
+                index += 3
+            else:
+                # 丢弃末尾孤立的跨页重复表头与分隔行，避免截断后出现残缺表头。
+                index += 2
+            continue
+        if _is_table_separator(body_rows[index]):
+            index += 1
+            continue
+        entries.append([body_rows[index]])
+        index += 1
+    return entries
+
+
+def _lines_cost(out_lines: list[str], new_lines: list[str]) -> int:
+    total = 0
+    has_existing = bool(out_lines)
+    for line in new_lines:
+        total += len(line) + (1 if has_existing else 0)
+        has_existing = True
+    return total
+
+
+def _format_citation_excerpt(
+    content: str,
+    excerpt_length: int | None = None,
+) -> str:
+    normalized = _normalize_excerpt_text(content)
+    if not normalized:
+        return ""
+    blocks = _iter_excerpt_blocks(normalized.split("\n"))
+    has_table = any(kind == "table" for kind, _ in blocks)
+    if excerpt_length is None:
+        limit = DEFAULT_TABLE_EXCERPT_LENGTH if has_table else DEFAULT_EXCERPT_LENGTH
+    else:
+        limit = max(1, excerpt_length)
+    if len(normalized) <= limit:
+        return normalized
+
+    out_lines: list[str] = []
+    used = 0
+    truncated = False
+
+    for kind, block_lines in blocks:
+        if kind == "prose":
+            for line in block_lines:
+                if not line:
+                    if out_lines and out_lines[-1] != "" and used + 1 < limit:
+                        out_lines.append("")
+                        used += 1
+                    continue
+                cost = len(line) + (1 if out_lines else 0)
+                if used + cost <= limit:
+                    out_lines.append(line)
+                    used += cost
+                    continue
+                remaining = limit - used - (1 if out_lines else 0)
+                if not out_lines or remaining >= 16:
+                    prefix = line[: max(1, remaining)].rstrip()
+                    out_lines.append(f"{prefix}…")
+                truncated = True
+                break
+            if truncated:
+                break
+            continue
+
+        header = block_lines[0]
+        separator = block_lines[1]
+        entries = _group_table_body_entries(block_lines[2:])
+        if not entries:
+            min_lines = [header, separator]
+            min_cost = _lines_cost(out_lines, min_lines)
+            if out_lines and used + min_cost > limit:
+                truncated = True
+                break
+            out_lines.extend(min_lines)
+            used += min_cost
+            continue
+
+        min_lines = [header, separator, *entries[0]]
+        min_cost = _lines_cost(out_lines, min_lines)
+        if out_lines and used + min_cost > limit:
+            truncated = True
+            break
+        out_lines.extend(min_lines)
+        used += min_cost
+        for entry in entries[1:]:
+            entry_cost = _lines_cost(out_lines, entry)
+            if used + entry_cost > limit:
+                truncated = True
+                break
+            out_lines.extend(entry)
+            used += entry_cost
+        if truncated:
+            break
+
+    if truncated:
+        while out_lines and out_lines[-1] == "":
+            out_lines.pop()
+        if not out_lines:
+            return "…"
+        if not out_lines[-1].endswith("…"):
+            if _is_table_line(out_lines[-1]):
+                # 省略号必须单独成行，避免破坏 Markdown 表格末行正则匹配。
+                out_lines.append("…")
+            else:
+                out_lines[-1] = out_lines[-1].rstrip() + "…"
+    return "\n".join(out_lines)
 
 Intent = Literal[
     "policy_qa",
@@ -124,10 +344,8 @@ class Evidence:
     notice_chunk_id: int | None = None
     source_portal: str | None = None
 
-    def to_citation(self, excerpt_length: int = 800) -> dict[str, Any]:
-        excerpt = self.content.strip().replace("\n", " ")
-        if len(excerpt) > excerpt_length:
-            excerpt = excerpt[:excerpt_length] + "…"
+    def to_citation(self, excerpt_length: int | None = None) -> dict[str, Any]:
+        excerpt = _format_citation_excerpt(self.content, excerpt_length)
         return {
             "index": self.index,
             "source_type": self.source_type,

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { Citation } from '@/api/qa'
+import ClauseContent from '@/components/policy/ClauseContent.vue'
 import {
   citationSourceClass,
   safeExternalUrl,
@@ -20,13 +21,23 @@ const emit = defineEmits<{
   select: [index: number]
 }>()
 
+const COLLAPSED_EXCERPT_MAX_HEIGHT = 176
+const OVERFLOW_TOLERANCE_PX = 4
+
+const listRef = ref<HTMLElement | null>(null)
 const cardRefs = new Map<number, HTMLElement>()
+const excerptRefs = new Map<number, HTMLElement>()
 const pulseIndex = ref<number | null>(null)
 const expandedIndices = ref<number[]>([])
+const overflowingIndices = ref<number[]>([])
 let pulseTimer: number | undefined
 let pulseFrame: number | undefined
+let measureFrame: number | undefined
+let resizeObserver: ResizeObserver | null = null
 let pulseSeq = 0
 let disposed = false
+let pointerDownInTable = false
+let lastTableScrollAt = 0
 
 function accentClass(citation: Citation): string {
   if (citation.source_type === '时效通知' || citation.source_type === '校历') {
@@ -50,6 +61,83 @@ function setCardRef(
   } else {
     cardRefs.delete(index)
   }
+}
+
+function setExcerptRef(
+  index: number,
+  element: Element | ComponentPublicInstance | null,
+): void {
+  if (element instanceof HTMLElement) {
+    excerptRefs.set(index, element)
+  } else {
+    excerptRefs.delete(index)
+  }
+}
+
+function clearMeasureFrame(): void {
+  if (measureFrame !== undefined) {
+    window.cancelAnimationFrame(measureFrame)
+    measureFrame = undefined
+  }
+}
+
+function measureExcerpts(): void {
+  if (disposed) {
+    return
+  }
+  const next: number[] = []
+  for (const citation of props.citations) {
+    const element = excerptRefs.get(citation.index)
+    if (!element || element.clientWidth <= 0) {
+      continue
+    }
+    if (element.scrollHeight > COLLAPSED_EXCERPT_MAX_HEIGHT + OVERFLOW_TOLERANCE_PX) {
+      next.push(citation.index)
+    }
+  }
+  overflowingIndices.value = next
+}
+
+function scheduleMeasure(): void {
+  clearMeasureFrame()
+  void nextTick(() => {
+    if (disposed) {
+      return
+    }
+    measureFrame = window.requestAnimationFrame(() => {
+      measureFrame = undefined
+      measureExcerpts()
+    })
+  })
+}
+
+function isInsideTableWrap(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('.clause-table-wrap'))
+}
+
+function handleCardPointerDown(event: PointerEvent): void {
+  pointerDownInTable = isInsideTableWrap(event.target)
+}
+
+function handleExcerptScroll(event: Event): void {
+  if (isInsideTableWrap(event.target)) {
+    lastTableScrollAt = Date.now()
+  }
+}
+
+function handleCardClick(event: MouseEvent, index: number): void {
+  const startedInTable = pointerDownInTable
+  pointerDownInTable = false
+  if (startedInTable || isInsideTableWrap(event.target)) {
+    return
+  }
+  if (Date.now() - lastTableScrollAt < 250) {
+    return
+  }
+  if (window.getSelection()?.toString().trim()) {
+    return
+  }
+  emit('select', index)
 }
 
 function clearPulseFrame(): void {
@@ -91,12 +179,16 @@ function scrollCardIntoView(card: HTMLElement): void {
   })
 }
 
-function isLongExcerpt(citation: Citation): boolean {
-  return citation.excerpt.length > 140
+function isExcerptOverflowing(index: number): boolean {
+  return overflowingIndices.value.includes(index)
 }
 
 function isExcerptExpanded(index: number): boolean {
   return expandedIndices.value.includes(index)
+}
+
+function canToggleExcerpt(index: number): boolean {
+  return isExcerptOverflowing(index) || isExcerptExpanded(index)
 }
 
 function toggleExcerpt(index: number): void {
@@ -112,6 +204,14 @@ watch(
   () => {
     // 切换到另一轮回答时，清空上一轮卡片的“展开更多”状态。
     expandedIndices.value = []
+    scheduleMeasure()
+  },
+)
+
+watch(
+  () => props.citations.map((item) => `${item.index}:${item.excerpt.length}`).join('|'),
+  () => {
+    scheduleMeasure()
   },
 )
 
@@ -150,15 +250,30 @@ watch(
   { immediate: true },
 )
 
+onMounted(() => {
+  if (typeof ResizeObserver !== 'undefined' && listRef.value) {
+    resizeObserver = new ResizeObserver(() => {
+      scheduleMeasure()
+    })
+    resizeObserver.observe(listRef.value)
+  }
+  scheduleMeasure()
+})
+
 onBeforeUnmount(() => {
   disposed = true
   clearPulseFrame()
   clearPulseTimer()
+  clearMeasureFrame()
+  if (resizeObserver) {
+    resizeObserver.disconnect()
+    resizeObserver = null
+  }
 })
 </script>
 
 <template>
-  <div class="source-list">
+  <div ref="listRef" class="source-list">
     <div v-if="!citations.length" class="source-empty">
       <span aria-hidden="true">↗</span>
       <p>暂无原文依据</p>
@@ -178,7 +293,8 @@ onBeforeUnmount(() => {
       ]"
       role="button"
       tabindex="0"
-      @click="emit('select', citation.index)"
+      @pointerdown="handleCardPointerDown"
+      @click="handleCardClick($event, citation.index)"
       @keydown.enter="emit('select', citation.index)"
       @keydown.space.prevent="emit('select', citation.index)"
     >
@@ -209,16 +325,22 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <p
+      <div
+        :ref="(element) => setExcerptRef(citation.index, element)"
         class="source-excerpt"
-        :class="{ 'is-expanded': isExcerptExpanded(citation.index) }"
+        :class="{
+          'is-collapsed': !isExcerptExpanded(citation.index),
+          'is-overflowing': isExcerptOverflowing(citation.index),
+          'is-expanded': isExcerptExpanded(citation.index),
+        }"
+        @scroll.capture="handleExcerptScroll"
       >
-        {{ citation.excerpt }}
-      </p>
+        <ClauseContent :content="citation.excerpt" compact />
+      </div>
 
       <div class="source-card-actions">
         <button
-          v-if="isLongExcerpt(citation)"
+          v-if="canToggleExcerpt(citation.index)"
           type="button"
           class="excerpt-toggle"
           :aria-expanded="isExcerptExpanded(citation.index)"
@@ -283,6 +405,7 @@ onBeforeUnmount(() => {
 }
 
 .source-card {
+  --card-bg-rgb: 255, 255, 255;
   position: relative;
   padding: 14px 14px 13px;
   overflow: hidden;
@@ -333,6 +456,7 @@ onBeforeUnmount(() => {
 }
 
 .source-card.is-target {
+  --card-bg-rgb: 253, 252, 249;
   background: #fdfcf9;
   border-color: rgba(30, 58, 95, 0.2);
   box-shadow:
@@ -433,20 +557,49 @@ onBeforeUnmount(() => {
 }
 
 .source-excerpt {
-  display: -webkit-box;
+  position: relative;
+  min-width: 0;
   margin: 10px 0 0;
-  overflow: hidden;
   color: var(--ink-soft);
-  font-size: 15px;
-  line-height: 1.8;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 7;
+}
+
+.source-excerpt.is-collapsed {
+  max-height: 176px;
+  overflow: hidden;
 }
 
 .source-excerpt.is-expanded {
-  display: block;
+  max-height: none;
   overflow: visible;
-  -webkit-line-clamp: unset;
+}
+
+.source-excerpt::after {
+  position: absolute;
+  inset: auto 0 0;
+  height: 44px;
+  pointer-events: none;
+  content: '';
+  background: linear-gradient(
+    180deg,
+    rgba(var(--card-bg-rgb), 0) 0%,
+    rgba(var(--card-bg-rgb), 0.86) 62%,
+    rgb(var(--card-bg-rgb)) 100%
+  );
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.source-excerpt.is-collapsed.is-overflowing::after {
+  opacity: 1;
+}
+
+.source-excerpt :deep(.clause-table-wrap) {
+  cursor: default;
+}
+
+.source-excerpt :deep(.clause-table th),
+.source-excerpt :deep(.clause-table td) {
+  cursor: text;
 }
 
 .source-card-actions {

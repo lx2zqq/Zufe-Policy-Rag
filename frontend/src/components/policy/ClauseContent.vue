@@ -22,9 +22,15 @@ interface TableBlock {
 
 type ContentBlock = ParagraphBlock | TableBlock
 
-const props = defineProps<{
-  content: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    content: string
+    compact?: boolean
+  }>(),
+  {
+    compact: false,
+  },
+)
 
 const TABLE_LINE_RE = /^\s*\|.*\|\s*$/
 const TABLE_SEPARATOR_CELL_RE = /^:?-{3,}:?$/
@@ -80,8 +86,23 @@ function parseContent(content: string): ContentBlock[] {
       const tableLines = lines.slice(index, end)
       if (isTableBlock(tableLines)) {
         flushParagraph()
-        result.push(parseTableBlock(tableLines, `t-${key}`))
-        key += 1
+        const parsedTables = parseTableBlocks(tableLines, () => {
+          const id = `t-${key}`
+          key += 1
+          return id
+        })
+        for (const tableBlock of parsedTables) {
+          const prev = result[result.length - 1]
+          if (
+            prev &&
+            prev.type === 'table' &&
+            isSameHeaderRow(tableBlock.header, prev.header)
+          ) {
+            mergeTableBlocks(prev, tableBlock)
+          } else {
+            result.push(tableBlock)
+          }
+        }
       } else {
         // 不是标准 Markdown 表格时仍按普通正文保留，避免吞掉旧数据。
         paragraph.push(...tableLines)
@@ -146,23 +167,98 @@ function isTableBlock(lines: string[]): boolean {
   return parseTableRow(lines[0] ?? '').length > 0
 }
 
-function parseTableBlock(lines: string[], key: string): TableBlock {
-  const rows = lines.map((line) => parseTableRow(line))
-  const header = rows[0] ?? []
-  const separator = rows[1] ?? []
-  const width = Math.max(header.length, ...rows.slice(2).map((row) => row.length))
-  const pad = (row: string[]): string[] => [
+function isSeparatorRow(cells: string[]): boolean {
+  return cells.length > 0 && cells.every((cell) => TABLE_SEPARATOR_CELL_RE.test(cell))
+}
+
+function normalizeHeaderCells(cells: string[]): string[] {
+  const normalized = cells.map((cell) => cell.replace(/\s+/g, ''))
+  while (normalized.length > 0 && !normalized[normalized.length - 1]) {
+    normalized.pop()
+  }
+  return normalized
+}
+
+function isSameHeaderRow(candidate: string[], header: string[]): boolean {
+  const a = normalizeHeaderCells(candidate)
+  const b = normalizeHeaderCells(header)
+  if (!a.length || a.length !== b.length || !a.some(Boolean)) {
+    return false
+  }
+  return a.every((cell, idx) => cell === b[idx])
+}
+
+function padRow(row: string[], width: number): string[] {
+  return [
     ...row,
     ...Array.from({ length: Math.max(0, width - row.length) }, () => ''),
   ]
+}
 
+function buildTableBlock(
+  header: string[],
+  separator: string[],
+  body: string[][],
+  key: string,
+): TableBlock {
+  const width = Math.max(header.length, ...body.map((row) => row.length))
   return {
     type: 'table',
     key,
-    header: pad(header),
-    rows: rows.slice(2).map((row) => pad(row)),
-    aligns: pad(separator).map((cell) => cellAlign(cell)),
+    header: padRow(header, width),
+    rows: body.map((row) => padRow(row, width)),
+    aligns: padRow(separator, width).map((cell) => cellAlign(cell)),
   }
+}
+
+function mergeTableBlocks(target: TableBlock, incoming: TableBlock): void {
+  const width = Math.max(target.header.length, incoming.header.length)
+  if (width > target.header.length) {
+    target.header = padRow(target.header, width)
+    target.rows = target.rows.map((row) => padRow(row, width))
+    target.aligns = [
+      ...target.aligns,
+      ...Array.from(
+        { length: width - target.aligns.length },
+        (_, idx) => incoming.aligns[target.aligns.length + idx] ?? 'left',
+      ),
+    ]
+  }
+  target.rows.push(...incoming.rows.map((row) => padRow(row, width)))
+}
+
+function parseTableBlocks(lines: string[], nextKey: () => string): TableBlock[] {
+  const rows = lines.map((line) => parseTableRow(line))
+  const tables: TableBlock[] = []
+  let currentHeader = rows[0] ?? []
+  let currentSeparator = rows[1] ?? []
+  let currentBody: string[][] = []
+
+  let index = 2
+  while (index < rows.length) {
+    const row = rows[index] ?? []
+    const nextRow = rows[index + 1]
+    if (nextRow && isSeparatorRow(nextRow)) {
+      if (isSameHeaderRow(row, currentHeader)) {
+        // 跨页续表重复出现的表头行与分隔行直接跳过，合并为连续表体。
+        index += 2
+        continue
+      }
+      if (row.length > 0 && row.length === nextRow.length) {
+        tables.push(buildTableBlock(currentHeader, currentSeparator, currentBody, nextKey()))
+        currentHeader = row
+        currentSeparator = nextRow
+        currentBody = []
+        index += 2
+        continue
+      }
+    }
+    currentBody.push(row)
+    index += 1
+  }
+
+  tables.push(buildTableBlock(currentHeader, currentSeparator, currentBody, nextKey()))
+  return tables
 }
 
 function parseTableRow(line: string): string[] {
@@ -205,7 +301,7 @@ function cellAlign(cell: string): TextAlign {
 </script>
 
 <template>
-  <div class="clause-content">
+  <div class="clause-content" :class="{ 'is-compact': props.compact }">
     <template v-for="block in blocks" :key="block.key">
       <p
         v-if="block.type === 'paragraph'"
@@ -332,6 +428,50 @@ function cellAlign(cell: string): TextAlign {
 .clause-table th:last-child,
 .clause-table td:last-child {
   border-right: 0;
+}
+
+.clause-content.is-compact {
+  gap: 6px;
+}
+
+.clause-content.is-compact .clause-paragraph {
+  font-size: 13.5px;
+  line-height: 1.72;
+}
+
+.clause-content.is-compact .clause-paragraph.is-sub-item {
+  padding-left: 1.25em;
+  text-indent: -1.25em;
+}
+
+.clause-content.is-compact .clause-paragraph.is-numbered-item {
+  padding-left: 1.8em;
+  text-indent: -1em;
+}
+
+.clause-content.is-compact .clause-table-wrap {
+  border-radius: 7px;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.clause-content.is-compact .clause-table-wrap::-webkit-scrollbar {
+  height: 5px;
+}
+
+.clause-content.is-compact .clause-table {
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.clause-content.is-compact .clause-table th,
+.clause-content.is-compact .clause-table td {
+  min-width: 48px;
+  padding: 5px 7px;
+}
+
+.clause-content.is-compact .clause-table td {
+  max-width: 200px;
 }
 
 @media (max-width: 760px) {

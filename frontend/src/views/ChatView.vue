@@ -69,7 +69,17 @@ const gradeOptions = computed(() => {
   return Array.from(values).sort()
 })
 
-const studentTypes = ['本科生', '研究生', '硕士研究生', '博士研究生']
+const BASE_STUDENT_TYPES = ['本科生', '硕士研究生', '博士研究生']
+
+const studentTypes = computed(() => {
+  const current = chat.studentType.trim()
+  // 兼容历史账号资料或追问补充中残留的非预设类别（如“研究生”），避免下拉框空白或失配；
+  // 用户改选预设类别后，历史值会自动从候选中移除。
+  if (current && !BASE_STUDENT_TYPES.includes(current)) {
+    return [current, ...BASE_STUDENT_TYPES]
+  }
+  return BASE_STUDENT_TYPES
+})
 
 const clarificationSlotLabels: Record<string, string> = {
   grade: '年级',

@@ -131,22 +131,29 @@ async def get_scenario_schema(
         dict(rule.actions_json or {}),
     )
     defaults: dict[str, Any] = {}
-    student_type_map = {
-        "本科生": "undergraduate",
-        "研究生": "graduate",
-        "硕士研究生": "graduate",
-        "博士研究生": "graduate",
-        "其他": "other",
+    student_type_fallbacks: dict[str, tuple[str, ...]] = {
+        "本科生": ("undergraduate",),
+        "研究生": ("graduate",),
+        "硕士研究生": ("研究生", "graduate"),
+        "博士研究生": ("研究生", "graduate"),
+        "继续教育本科生": ("其他", "other"),
+        "专科生": ("其他", "other"),
+        "留学生": ("其他", "other"),
+        "其他": ("other",),
     }
     for field in input_schema.fields:
         if field.default_from_user == "student_type" and user.student_type:
+            raw_student_type = user.student_type.strip()
+            if not raw_student_type:
+                continue
             option_values = {opt.value for opt in field.options}
-            if not option_values or user.student_type in option_values:
-                defaults[field.key] = user.student_type
+            if not option_values or raw_student_type in option_values:
+                defaults[field.key] = raw_student_type
             else:
-                mapped = student_type_map.get(user.student_type)
-                if mapped and mapped in option_values:
-                    defaults[field.key] = mapped
+                for candidate in student_type_fallbacks.get(raw_student_type, ()):
+                    if candidate in option_values:
+                        defaults[field.key] = candidate
+                        break
         elif field.default_from_user == "grade" and user.grade:
             defaults[field.key] = user.grade
 

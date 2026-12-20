@@ -1035,3 +1035,98 @@ async def test_policy_rerank_returns_empty_when_all_candidates_below_min_score()
     assert kept == []
     assert trace["low_score_rescued"] == 0
     assert trace["low_score_filtered"] == 3
+
+
+def test_evidence_to_citation_preserves_markdown_table_newlines() -> None:
+    padding_rows = "\n".join(
+        f"| 硕士研究生 | {idx}等奖学金 | {8000 - idx * 500} | {10 + idx}% | 含较长说明文字用于验证默认表格长度放宽不会被腰斩 |"
+        for idx in range(1, 20)
+    )
+    content = (
+        "第五条  奖学金标准如下：  \r\n"
+        "\r\n"
+        "\r\n"
+        "| 类别 | 等级 | 标准（元/年） | 比例（%） | 备注 |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| 硕士研究生 | 特等奖 | 12000 | 5% | 示例   说明 |\n"
+        "| 类别 | 等级 | 标准（元/年） | 比例（%） | 备注 |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        f"{padding_rows}\n"
+    )
+    evidence = Evidence(
+        index=1,
+        source_type="正式政策",
+        content=content,
+        doc_title="研究生学业奖学金管理办法",
+        clause_number="第五条",
+    )
+
+    citation = evidence.to_citation()
+    excerpt = citation["excerpt"]
+
+    assert "\r" not in excerpt
+    assert "\n\n\n" not in excerpt
+    assert "第五条 奖学金标准如下：" in excerpt
+    assert "| 类别 | 等级 | 标准（元/年） | 比例（%） | 备注 |" in excerpt
+    assert "| --- | --- | --- | --- | --- |" in excerpt
+    assert "| 硕士研究生 | 特等奖 | 12000 | 5% | 示例 说明 |" in excerpt
+    assert len(excerpt) > 800
+    assert not excerpt.endswith("…")
+
+
+def test_evidence_to_citation_truncates_table_on_complete_rows() -> None:
+    table_content = (
+        "第六条 资助标准如下：\n"
+        "| 类别 | 等级 | 标准（元/年） | 比例（%） |\n"
+        "| --- | --- | --- | --- |\n"
+        "| 硕士 | 一等 | 10000 | 10% |\n"
+        "| 类别 | 等级 | 标准（元/年） | 比例（%） |\n"
+        "| --- | --- | --- | --- |\n"
+        "| 硕士 | 二等 | 8000 | 20% |\n"
+        "| 博士 | 一等 | 15000 | 15% |"
+    )
+    table_evidence = Evidence(
+        index=1,
+        source_type="正式政策",
+        content=table_content,
+        doc_title="研究生学业奖学金管理办法",
+        clause_number="第六条",
+    )
+
+    # 限制长度落在“重复表头 + 分隔行”附近：应整组跳过，不残留残缺表头，且省略号另起一行。
+    truncated_table = table_evidence.to_citation(excerpt_length=150)["excerpt"]
+    lines = truncated_table.splitlines()
+    assert lines[-1] == "…"
+    assert lines[-2].startswith("|") and lines[-2].endswith("|")
+    assert "---" not in lines[-2]
+    assert "| 硕士 | 一等 | 10000 | 10% |" in lines
+    assert "| 博士 | 一等 | 15000 | 15% |" not in lines
+    assert lines.count("| 类别 | 等级 | 标准（元/年） | 比例（%） |") == 1
+
+    # 长正文后紧跟表格且剩余预算不足最小完整表格：应停在正文末尾并加省略号。
+    prose_prefix = "前情说明：" + ("规定内容" * 40)
+    mixed_evidence = Evidence(
+        index=2,
+        source_type="正式政策",
+        content=(
+            f"{prose_prefix}\n"
+            "| 类别 | 等级 | 标准（元/年） | 比例（%） |\n"
+            "| --- | --- | --- | --- |\n"
+            "| 硕士 | 一等 | 10000 | 10% |"
+        ),
+        doc_title="研究生学业奖学金管理办法",
+    )
+    mixed_excerpt = mixed_evidence.to_citation(excerpt_length=len(prose_prefix) + 10)["excerpt"]
+    assert mixed_excerpt == f"{prose_prefix}…"
+    assert "| 类别 |" not in mixed_excerpt
+
+    # 普通多行纯文本超长截断时保留段落换行。
+    prose_evidence = Evidence(
+        index=3,
+        source_type="正式政策",
+        content="第一段短文。\n\n第二段很长的内容" + ("用于测试截断。" * 20),
+        doc_title="测试办法",
+    )
+    prose_excerpt = prose_evidence.to_citation(excerpt_length=40)["excerpt"]
+    assert prose_excerpt.startswith("第一段短文。\n\n第二段很长")
+    assert prose_excerpt.endswith("…")

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import type { ConflictDetail, RuleSourceSpec } from '@/api/assistance'
+import ClauseContent from '@/components/policy/ClauseContent.vue'
 import { safeExternalUrl } from '@/utils/display'
 
 const props = withDefaults(
@@ -92,7 +93,7 @@ function chipTitle(src: RuleSourceSpec): string {
           </div>
           <h4>{{ src.doc_number ? `${src.doc_number} · ${src.title}` : src.title }}</h4>
           <span v-if="src.clause_number" class="clause-tag">{{ src.clause_number }}</span>
-          <p class="excerpt">{{ src.excerpt }}</p>
+          <ClauseContent class="excerpt" :content="src.excerpt" compact />
         </article>
       </div>
     </section>
@@ -241,8 +242,10 @@ function chipTitle(src: RuleSourceSpec): string {
 }
 
 .excerpt {
-  margin: 0;
   color: var(--ink-soft);
+}
+
+.excerpt :deep(.clause-paragraph) {
   font-size: 12.5px;
   line-height: 1.6;
 }
