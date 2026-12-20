@@ -740,7 +740,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="feature-copy">
               <h3>教务通知与校历同步</h3>
-              <p>通知、指南与校历持续同步，考试周和关键节点不再错过。</p>
+              <p>通知与校历持续同步，考试周和关键节点不再错过。</p>
             </div>
           </article>
         </div>

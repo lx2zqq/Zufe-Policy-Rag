@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
@@ -13,6 +14,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
+from docx import Document as DocxDocument
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -226,6 +228,15 @@ def test_notice_expiry_rules_cover_notice_calendar_and_guide() -> None:
     assert is_notice_expired("calendar", title="2024-2025学年校历", today=today) is True
     assert is_notice_expired("calendar", title="2026-2027学年校历", today=today) is False
     assert is_notice_expired("guide", publish_date="2010-01-01", today=today) is False
+    assert (
+        is_notice_expired(
+            "notice",
+            publish_date="2020-01-01",
+            today=today,
+            is_pinned=True,
+        )
+        is False
+    )
 
 
 async def test_stale_notice_is_auto_expired_on_reingest(
@@ -289,6 +300,77 @@ async def test_stale_notice_is_auto_expired_on_reingest(
         assert existing.is_expired is True
         assert guide is not None
         assert guide.is_expired is False
+
+
+async def test_pinned_notice_and_manifest_expiry_override_survive_replay(
+    ingestion_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    manifest = tmp_path / "notices_manifest.json"
+    pinned_url = "https://jwc.zufe.edu.cn/info/1051/pinned-guide.htm"
+    stale_url = "https://jwc.zufe.edu.cn/info/1057/stale-guide.htm"
+    pinned_item = {
+        "title": "长期办事说明",
+        "source_portal": "jwc",
+        "notice_type": "notice",
+        "source_url": pinned_url,
+        "publish_date": "2023-08-07",
+        "fetched_at": "2026-12-02T12:16:09+00:00",
+        "content": "长期办事说明正文。",
+        "attachment_links": [],
+        "is_expired": False,
+        "is_pinned": True,
+    }
+    stale_item = {
+        "title": "陈旧模板",
+        "source_portal": "jwc",
+        "notice_type": "guide",
+        "source_url": stale_url,
+        "publish_date": "2012-11-23",
+        "fetched_at": "2026-12-02T12:16:09+00:00",
+        "content": "陈旧模板正文。",
+        "attachment_links": [],
+        "is_expired": True,
+        "is_expired_override": True,
+    }
+    write_manifest_json(manifest, [pinned_item, stale_item])
+
+    async with ingestion_db() as session:
+        await ingest_corpus(session, notices_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+        pinned = await session.scalar(
+            select(NoticeSnapshot).where(NoticeSnapshot.source_url == pinned_url)
+        )
+        stale = await session.scalar(
+            select(NoticeSnapshot).where(NoticeSnapshot.source_url == stale_url)
+        )
+        assert pinned is not None
+        assert pinned.notice_type == "notice"
+        assert pinned.is_pinned is True
+        assert pinned.is_expired is False
+        assert stale is not None
+        assert stale.is_expired is True
+        assert stale.is_expired_override is True
+
+        # 模拟采集重抓把清单 is_expired 写回 False：override 与 pinned 仍应生效。
+        write_manifest_json(
+            manifest,
+            [
+                {**pinned_item, "fetched_at": "2026-12-03T12:16:09+00:00"},
+                {
+                    **stale_item,
+                    "fetched_at": "2026-12-03T12:16:09+00:00",
+                    "is_expired": False,
+                },
+            ],
+        )
+        await ingest_corpus(session, notices_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+        await session.refresh(pinned)
+        await session.refresh(stale)
+        assert pinned.is_expired is False
+        assert stale.is_expired is True
+        assert stale.is_expired_override is True
 
 
 async def test_effective_status_survives_old_manifest_and_explicit_correction(
@@ -403,8 +485,9 @@ def test_html_table_and_maintenance_text_are_preserved() -> None:
     assert "主办单位" not in parsed.text
     assert "网站维护" not in parsed.text
     assert "本站维护" not in parsed.text
-    assert "项目 | 标准" in parsed.text
-    assert "国家奖学金 | 8000元" in parsed.text
+    assert "| 项目 | 标准 |" in parsed.text
+    assert "| --- | --- |" in parsed.text
+    assert "| 国家奖学金 | 8000元 |" in parsed.text
 
     # 缺少 meta charset 时仍应通过 GB18030/GBK 回退正确解码。
     no_meta = html.replace('<meta charset="gb18030">', "")
@@ -415,6 +498,48 @@ def test_html_table_and_maintenance_text_are_preserved() -> None:
     )
     assert decoded.ok
     assert "维护教学秩序" in decoded.text
+
+
+def test_html_and_docx_tables_serialize_as_markdown_tables() -> None:
+    html = """<html><head><title>表格测试</title></head><body>
+    <div class="article">
+      <p>以下为标准表格。</p>
+      <table>
+        <tr><td>学院</td><td>班级</td><td>备注</td></tr>
+        <tr><td>会计学院</td><td>1 | 2</td></tr>
+        <tr><td>金融学院</td><td>3</td><td>补充说明</td></tr>
+      </table>
+    </div></body></html>"""
+
+    parsed = parse_document(html.encode("utf-8"), filename="table.html")
+    assert parsed.ok
+    lines = parsed.text.splitlines()
+    header_index = lines.index("| 学院 | 班级 | 备注 |")
+    assert lines[header_index + 1] == "| --- | --- | --- |"
+    assert lines[header_index + 2] == "| 会计学院 | 1 \\| 2 | |"
+    assert lines[header_index + 3] == "| 金融学院 | 3 | 补充说明 |"
+
+    document = DocxDocument()
+    document.add_paragraph("以下为 Word 表格。")
+    table = document.add_table(rows=3, cols=3)
+    for row_index, values in enumerate(
+        [
+            ["时间", "事项", "备注"],
+            ["9月13日", "报到", "A | B"],
+            ["9月29日", "正式上课", ""],
+        ]
+    ):
+        for cell_index, value in enumerate(values):
+            table.cell(row_index, cell_index).text = value
+    buffer = io.BytesIO()
+    document.save(buffer)
+    parsed_docx = parse_document(buffer.getvalue(), filename="table.docx")
+    assert parsed_docx.ok
+    docx_lines = parsed_docx.text.splitlines()
+    assert "| 时间 | 事项 | 备注 |" in docx_lines
+    assert "| --- | --- | --- |" in docx_lines
+    assert "| 9月13日 | 报到 | A \\| B |" in docx_lines
+    assert "| 9月29日 | 正式上课 | |" in docx_lines
 
 
 def test_preamble_is_preserved_before_first_clause() -> None:

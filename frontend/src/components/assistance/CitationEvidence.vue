@@ -194,7 +194,7 @@ function chipAriaLabel(src: RuleSourceSpec): string {
               class="kind-pill"
               :class="src.kind === 'policy' ? 'is-policy' : 'is-notice'"
             >
-              {{ src.kind === 'policy' ? '正式政策' : '办事指南/通知' }}
+              {{ src.kind === 'policy' ? '正式政策' : '通知' }}
             </span>
             <RouterLink
               v-if="sourceRoute(src)"
@@ -226,7 +226,7 @@ function chipAriaLabel(src: RuleSourceSpec): string {
         <div class="evidence-doc">
           <span class="doc-title">{{ group.displayTitle }}</span>
           <span v-if="group.docNumber" class="doc-number">{{ group.docNumber }}</span>
-          <span v-if="group.kind === 'notice'" class="doc-kind">通知/指南</span>
+          <span v-if="group.kind === 'notice'" class="doc-kind">通知</span>
         </div>
 
         <div class="clause-list">
@@ -281,7 +281,7 @@ function chipAriaLabel(src: RuleSourceSpec): string {
             >
               <div class="evidence-card-top">
                 <span class="evidence-card-kind">
-                  {{ src.kind === 'policy' ? '正式政策' : '办事指南 / 通知' }}
+                  {{ src.kind === 'policy' ? '正式政策' : '通知' }}
                 </span>
                 <span class="evidence-card-clause">{{ clauseLabel(src) }}</span>
               </div>

@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
 import BrandMark from '@/components/BrandMark.vue'
+import CalendarDialog from '@/components/CalendarDialog.vue'
 import ProfileDialog from '@/components/ProfileDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
@@ -17,6 +18,7 @@ const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 const profileVisible = ref(false)
+const calendarVisible = ref(false)
 
 const navItems: NavItem[] = [
   { path: '/chat', title: '问答' },
@@ -55,6 +57,10 @@ const userMeta = computed(() => {
 
 function openProfile(): void {
   profileVisible.value = true
+}
+
+function openCalendar(): void {
+  calendarVisible.value = true
 }
 
 async function handleLogout(): Promise<void> {
@@ -110,12 +116,46 @@ function goLogin(): void {
         >
           登录
         </button>
-        <el-dropdown
-          v-else
-          trigger="click"
-          placement="bottom-end"
-          popper-class="user-dropdown"
-        >
+        <template v-else>
+          <button
+            type="button"
+            class="calendar-entry"
+            aria-label="打开校历"
+            @click="openCalendar"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <rect
+                x="3.4"
+                y="4.6"
+                width="13.2"
+                height="11.6"
+                rx="2.2"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+              />
+              <path
+                d="M3.4 8.2h13.2M6.9 3.1v3M13.1 3.1v3"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-width="1.25"
+              />
+              <path
+                d="M6.6 11h1.6M11.8 11h1.6M6.6 13.6h1.6M11.8 13.6h1.6"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-width="1.2"
+              />
+            </svg>
+            <span>校历</span>
+          </button>
+          <el-dropdown
+            trigger="click"
+            placement="bottom-end"
+            popper-class="user-dropdown"
+          >
           <button class="user-avatar" type="button" aria-label="账户菜单">
             {{ userInitial }}
           </button>
@@ -136,7 +176,8 @@ function goLogin(): void {
               </el-dropdown-item>
             </el-dropdown-menu>
           </template>
-        </el-dropdown>
+          </el-dropdown>
+        </template>
       </div>
     </header>
 
@@ -149,6 +190,7 @@ function goLogin(): void {
     </main>
 
     <ProfileDialog v-model="profileVisible" />
+    <CalendarDialog v-model="calendarVisible" />
   </div>
 </template>
 
@@ -276,6 +318,40 @@ function goLogin(): void {
   transform: translateY(-1px);
 }
 
+.calendar-entry {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 32px;
+  padding: 0 11px;
+  color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.46);
+  border: 1px solid rgba(16, 24, 40, 0.07);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.calendar-entry svg {
+  width: 14px;
+  height: 14px;
+  color: var(--indigo);
+}
+
+.calendar-entry:hover {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.14);
+  transform: translateY(-1px);
+}
+
 .user-avatar {
   display: grid;
   width: 31px;
@@ -353,6 +429,14 @@ function goLogin(): void {
 
   .nav-right {
     gap: 4px;
+  }
+
+  .calendar-entry {
+    padding: 0 8px;
+  }
+
+  .calendar-entry span {
+    display: none;
   }
 }
 

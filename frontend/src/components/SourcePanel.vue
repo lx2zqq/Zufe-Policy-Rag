@@ -313,7 +313,7 @@ onBeforeUnmount(() => {
       <div class="source-meta">
         <span v-if="citation.doc_number">{{ citation.doc_number }}</span>
         <span v-if="citation.clause_number">{{ citation.clause_number }}</span>
-        <!-- 校历/通知/指南本无文号，只有正式政策缺失时才需要兜底提示。 -->
+        <!-- 校历/通知本无文号，只有正式政策缺失时才需要兜底提示。 -->
         <span
           v-if="
             citation.source_type === '正式政策' &&

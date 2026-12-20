@@ -36,8 +36,10 @@ const props = withDefaults(
   },
 )
 
-const TABLE_LINE_RE = /^\s*\|.*\|\s*$/
 const TABLE_SEPARATOR_CELL_RE = /^:?-{3,}:?$/
+// 存量 HTML/DOCX 表格缺少表头分隔行，按常见表头词判断首行是否为表头。
+const TABLE_HEADER_HINT_RE =
+  /学院|专业|项目|时间|比例|条件|对象|依据|名额|说明|序号|类别|分值|标准|备注|内容|名称|等级|金额|人数|方向|方式|方法|要求|结果|级别|代码|地点|课程|班级|安排/
 function detectParagraphLevel(text: string): ParagraphLevel {
   if (/^(?:第\s*[一二三四五六七八九十百零〇\d]+\s*[章节条]|附件\s*\d*)/.test(text)) {
     return 'clause'
@@ -115,19 +117,24 @@ function parseContent(
   let index = 0
   while (index < lines.length) {
     const line = lines[index] ?? ''
-    if (TABLE_LINE_RE.test(line)) {
+    if (isPipeRow(line)) {
       let end = index + 1
-      while (end < lines.length && TABLE_LINE_RE.test(lines[end] ?? '')) {
+      while (end < lines.length && isPipeRow(lines[end] ?? '')) {
         end += 1
       }
-      const tableLines = lines.slice(index, end)
-      if (isTableBlock(tableLines)) {
+      if (end - index >= 2) {
         flushParagraph()
-        const parsedTables = parseTableBlocks(tableLines, () => {
+        const pipeLines = lines.slice(index, end)
+        const nextTableKey = (): string => {
           const id = `t-${key}`
           key += 1
           return id
-        })
+        }
+        // 标准 Markdown 表格保持原解析逻辑；存量松散竖线块按表格渲染，
+        // 避免被 joinParagraphLines 吞掉换行后粘连成一整段正文。
+        const parsedTables = isTableBlock(pipeLines)
+          ? parseTableBlocks(pipeLines, nextTableKey)
+          : [buildLooseTableBlock(pipeLines, nextTableKey())]
         for (const tableBlock of parsedTables) {
           const prev = result[result.length - 1]
           if (
@@ -140,12 +147,9 @@ function parseContent(
             result.push(tableBlock)
           }
         }
-      } else {
-        // 不是标准 Markdown 表格时仍按普通正文保留，避免吞掉旧数据。
-        paragraph.push(...tableLines)
+        index = end
+        continue
       }
-      index = end
-      continue
     }
 
     const trimmed = line.trim()
@@ -201,6 +205,43 @@ function joinParagraphLines(lines: string[]): string {
     }
   }
   return merged
+}
+
+function isPipeRow(line: string): boolean {
+  const trimmed = line.trim()
+  if (!trimmed || !trimmed.includes('|')) {
+    return false
+  }
+  const wrapped = trimmed.startsWith('|') && trimmed.endsWith('|')
+  if (!wrapped && !trimmed.includes(' | ')) {
+    return false
+  }
+  const cells = parseTableRow(trimmed)
+  return cells.length >= 2 && cells.some((cell) => cell.length > 0)
+}
+
+function isLikelyHeaderRow(cells: string[]): boolean {
+  const nonEmpty = cells.filter(Boolean)
+  if (nonEmpty.length < 2) {
+    return false
+  }
+  const hinted = nonEmpty.filter((cell) => TABLE_HEADER_HINT_RE.test(cell))
+  return hinted.length >= 2
+}
+
+function buildLooseTableBlock(lines: string[], key: string): TableBlock {
+  const rows = lines.map((line) => parseTableRow(line))
+  const width = Math.max(1, ...rows.map((row) => row.length))
+  const paddedRows = rows.map((row) => padRow(row, width))
+  const firstRow = paddedRows[0] ?? []
+  const hasHeader = isLikelyHeaderRow(firstRow)
+  return {
+    type: 'table',
+    key,
+    header: hasHeader ? firstRow : [],
+    rows: hasHeader ? paddedRows.slice(1) : paddedRows,
+    aligns: Array.from({ length: width }, () => 'left'),
+  }
 }
 
 function isTableBlock(lines: string[]): boolean {
@@ -359,7 +400,7 @@ function cellAlign(cell: string): TextAlign {
       </p>
       <div v-else-if="block.type === 'table'" class="clause-table-wrap">
         <table class="clause-table">
-          <thead>
+          <thead v-if="block.header.length">
             <tr>
               <th
                 v-for="(cell, cellIndex) in block.header"

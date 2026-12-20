@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import Any
 
 LIST_FIELDS = {"applicable_grades", "applicable_student_types", "attachment_links", "review_reasons"}
-BOOL_FIELDS = {"is_expired", "review_required"}
+BOOL_FIELDS = {
+    "is_expired",
+    "is_expired_override",
+    "is_pinned",
+    "review_required",
+}
 
 
 class ManifestError(ValueError):

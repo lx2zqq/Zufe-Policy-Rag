@@ -96,14 +96,18 @@ def is_notice_expired(
     content: str | None = None,
     publish_date: date | datetime | str | None = None,
     today: date | None = None,
+    is_pinned: bool = False,
 ) -> bool:
     """按通知类型自动判定时效，供采集脚本与入库流程共用。
 
     - notice：发布日期超过 365 天，或年份早于当前年份 - 1；
     - calendar：标题/正文中的学年结束年份早于当前年份；
-    - guide：长期办事指南默认不过期，人工显式标记仍由调用方保留。
+    - guide：长期办事指南默认不过期，人工显式标记仍由调用方保留；
+    - 置顶长期材料不参与自动过期判定。
     """
 
+    if is_pinned:
+        return False
     normalized = (notice_type or "notice").strip().lower()
     if normalized == "guide":
         return False
@@ -694,17 +698,30 @@ async def _upsert_notice_item(
         stats.failures.append(f"通知缺少 fetched_at，已使用入库时间：{title}")
     content_hash = compute_notice_content_hash(title, content, attachment_links)
     publish_date = parse_date_value(item.get("publish_date"))
+    pinned_value = item.get("is_pinned")
+    is_pinned = (
+        bool(pinned_value)
+        if pinned_value is not None
+        else bool(existing.is_pinned) if existing is not None else False
+    )
+    manifest_override_raw = item.get("is_expired_override")
+    manifest_override = (
+        bool(manifest_override_raw) if manifest_override_raw is not None else None
+    )
     rule_expired = bool(item.get("is_expired", False)) or is_notice_expired(
         notice_type,
         title=title,
         content=content,
         publish_date=publish_date,
+        is_pinned=is_pinned,
     )
     # 人工标记/归档的覆盖值优先；override 为 None 时按规则正常自动过期。
+    existing_override = existing.is_expired_override if existing is not None else None
+    expired_override = (
+        existing_override if existing_override is not None else manifest_override
+    )
     is_expired = (
-        bool(existing.is_expired_override)
-        if existing is not None and existing.is_expired_override is not None
-        else rule_expired
+        bool(expired_override) if expired_override is not None else rule_expired
     )
 
     if existing is None:
@@ -719,7 +736,8 @@ async def _upsert_notice_item(
             content_hash=content_hash,
             attachment_links=attachment_links,
             is_expired=is_expired,
-            is_expired_override=None,
+            is_expired_override=expired_override,
+            is_pinned=is_pinned,
             embedding=None,
         )
         session.add(snapshot)
@@ -745,6 +763,8 @@ async def _upsert_notice_item(
             content_hash_changed,
             attachment_changed,
             bool(existing.is_expired) != is_expired,
+            existing.is_expired_override != expired_override,
+            bool(existing.is_pinned) != is_pinned,
         ]
     )
     if not changed:
@@ -760,6 +780,8 @@ async def _upsert_notice_item(
     existing.content_hash = content_hash
     existing.attachment_links = attachment_links
     existing.is_expired = is_expired
+    existing.is_expired_override = expired_override
+    existing.is_pinned = is_pinned
     if title_changed or content_changed or attachment_changed:
         # 标题、正文或附件变化后旧切片与向量必然失配，等待索引重建重新生成。
         existing.embedding = None

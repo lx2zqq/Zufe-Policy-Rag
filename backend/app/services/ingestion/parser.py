@@ -371,22 +371,56 @@ def _remove_html_noise(container: Tag) -> None:
             tag.decompose()
 
 
+def _markdown_table_lines(raw_rows: list[list[str]]) -> list[str]:
+    """把原始表格行序列化为标准 Markdown 表格，兼容无表头与不规则列数。"""
+
+    rows: list[list[str]] = []
+    width = 0
+    for raw_row in raw_rows:
+        values = [
+            _clean_table_cell(normalize_text(raw_cell) if raw_cell else "")
+            for raw_cell in raw_row
+        ]
+        while values and not values[-1]:
+            values.pop()
+        if not any(values):
+            continue
+        rows.append(values)
+        width = max(width, len(values))
+    if not rows:
+        return []
+    width = max(width, 1)
+    for row in rows:
+        row.extend([""] * (width - len(row)))
+    header = rows[0]
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "| " + " | ".join(["---"] * width) + " |",
+    ]
+    lines.extend("| " + " | ".join(row) + " |" for row in rows[1:])
+    return lines
+
+
 def _serialize_html_tables(container: Tag) -> None:
-    """按行把表格序列化为“单元格 | 单元格”，避免行列错位或单元格粘连。"""
+    """按行把 HTML 表格序列化为标准 Markdown 表格，避免行列错位或单元格粘连。"""
 
     for table in list(container.find_all("table")):
         # 嵌套表随父单元格文本一起保留，避免重复序列化。
         if table.find_parent("table") is not None:
             continue
-        lines: list[str] = []
+        raw_rows: list[list[str]] = []
         for row in table.find_all("tr"):
             if row.find_parent("table") is not table:
                 continue
             cells = row.find_all(["td", "th"], recursive=False)
-            values = [normalize_text(cell.get_text(" ", strip=True)) for cell in cells]
-            if any(values):
-                lines.append(" | ".join(values))
-        table.replace_with("\n" + "\n".join(lines) + "\n")
+            values = [cell.get_text(" ", strip=True) for cell in cells]
+            if any(value.strip() for value in values):
+                raw_rows.append(values)
+        lines = _markdown_table_lines(raw_rows)
+        if lines:
+            table.replace_with("\n" + "\n".join(lines) + "\n")
+        else:
+            table.replace_with("\n")
 
 
 def _select_content_container(soup: BeautifulSoup) -> Tag:
@@ -973,10 +1007,10 @@ def _parse_docx(data: bytes) -> tuple[str, str | None]:
             if isinstance(block, Paragraph):
                 blocks.append(block.text)
             elif isinstance(block, Table):
-                for row in block.rows:
-                    cells = [normalize_text(cell.text) for cell in row.cells]
-                    if any(cells):
-                        blocks.append(" | ".join(cells))
+                raw_rows = [
+                    [cell.text for cell in row.cells] for row in block.rows
+                ]
+                blocks.extend(_markdown_table_lines(raw_rows))
     except Exception as exc:
         raise DocumentParseError("DOCX 解析失败，文件可能已损坏") from exc
 

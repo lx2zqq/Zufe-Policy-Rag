@@ -173,7 +173,7 @@ async function submitRegister(): Promise<void> {
         <ul class="aside-points">
           <li>版本沿革与效力状态</li>
           <li>原文条款逐条溯源</li>
-          <li>通知、指南与校历同步</li>
+          <li>通知与校历同步</li>
         </ul>
       </aside>
 

@@ -7,6 +7,7 @@ import {
   ElDropdown,
   ElDropdownItem,
   ElDropdownMenu,
+  ElImage,
   ElInput,
   ElMessage,
   ElOption,
@@ -38,6 +39,7 @@ app.use(ElDrawer)
 app.use(ElDropdown)
 app.use(ElDropdownItem)
 app.use(ElDropdownMenu)
+app.use(ElImage)
 app.use(ElInput)
 app.use(ElOption)
 app.use(ElPopover)

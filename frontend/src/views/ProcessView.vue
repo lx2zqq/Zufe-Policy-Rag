@@ -646,7 +646,7 @@ const missingNoticeSourceIds = computed(() => {
     <div v-else-if="!processes.length" class="empty surface">
       <div>
         <strong>暂无办事清单</strong>
-        <p>完成办事指南解析后会显示在这里</p>
+        <p>完成办事流程解析后会显示在这里</p>
       </div>
     </div>
 

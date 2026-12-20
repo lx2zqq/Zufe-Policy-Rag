@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import type { ComponentPublicInstance } from 'vue'
 import {
-  computed,
+  nextTick,
   onActivated,
   onBeforeUnmount,
   onDeactivated,
@@ -20,16 +21,13 @@ import type {
   NoticeAttachmentLink,
   NoticeListItem,
   NoticeSourcePortal,
-  NoticeType,
 } from '@/api/notices'
 import { useFreshnessStore } from '@/stores/freshness'
 import {
   NOTICE_SOURCE_PORTAL_LABELS,
-  NOTICE_TYPE_LABELS,
   errorMessage,
   formatDate,
   safeExternalUrl,
-  truncate,
 } from '@/utils/display'
 
 defineOptions({ name: 'NoticeView' })
@@ -40,7 +38,6 @@ interface ResolvedAttachment {
 }
 
 const DYNAMIC_ATTACHMENT_RE = /download\.jsp|downloadattachurl|wbfileid/i
-const IMAGE_EXTENSION_RE = /\.(?:jpe?g|png|gif|webp|bmp)$/i
 
 const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = [
   { value: '', label: '全部来源' },
@@ -75,22 +72,15 @@ const result = ref({
 const loading = ref(false)
 const loadError = ref('')
 const expandedIds = ref<number[]>([])
-const calendarExpandedIds = ref<number[]>([])
+const overflowingIds = ref<number[]>([])
+const pageRef = ref<HTMLElement | null>(null)
+const previewRefs = new Map<number, HTMLElement>()
 let searchTimer: number | undefined
 let loadRequestSeq = 0
 let viewActive = true
-
-const calendarNotices = ref<NoticeListItem[]>([])
-const calendarLoading = ref(false)
-const calendarYear = computed(() => {
-  for (const notice of calendarNotices.value) {
-    const match = notice.title.match(/(20\d{2})\s*[-–—~至]\s*(20\d{2})/)
-    if (match) {
-      return `${match[1]}–${match[2]}`
-    }
-  }
-  return ''
-})
+let disposed = false
+let measureFrame: number | undefined
+let resizeObserver: ResizeObserver | null = null
 
 const VALID_SOURCES = new Set<NoticeSourcePortal>(['open', 'zufe', 'xsgl', 'jwc'])
 
@@ -202,12 +192,31 @@ function syncRouteQuery(): void {
 onMounted(() => {
   hydrateFromRoute()
   void loadNotices()
-  void loadCalendar()
+  if (typeof ResizeObserver !== 'undefined' && pageRef.value) {
+    resizeObserver = new ResizeObserver(() => {
+      scheduleOverflowMeasure()
+    })
+    resizeObserver.observe(pageRef.value)
+  }
+  window.addEventListener('resize', handleWindowResize)
+  void document.fonts?.ready.then(() => {
+    if (!disposed) {
+      scheduleOverflowMeasure()
+    }
+  })
+  scheduleOverflowMeasure()
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   if (searchTimer !== undefined) {
     window.clearTimeout(searchTimer)
+  }
+  clearMeasureFrame()
+  window.removeEventListener('resize', handleWindowResize)
+  if (resizeObserver) {
+    resizeObserver.disconnect()
+    resizeObserver = null
   }
 })
 
@@ -231,13 +240,13 @@ onActivated(() => {
   }
   if (seenNoticesVersion.value !== freshness.noticesVersion) {
     seenNoticesVersion.value = freshness.noticesVersion
-    // route query 触发的加载已拿到最新数据，此时只需刷新校历。
+    // route query 触发的加载已拿到最新数据时无需重复拉取。
     if (!routeApplied) {
       void loadNotices({ silent: true, preserveExpanded: true })
     }
-    void loadCalendar()
   }
   viewActive = true
+  scheduleOverflowMeasure()
 })
 
 watch(
@@ -343,6 +352,7 @@ async function loadNotices(
     } else {
       expandedIds.value = []
     }
+    scheduleOverflowMeasure()
   } catch (error) {
     if (requestId !== loadRequestSeq) {
       return
@@ -354,27 +364,6 @@ async function loadNotices(
     if (requestId === loadRequestSeq) {
       loading.value = false
     }
-  }
-}
-
-async function loadCalendar(): Promise<void> {
-  calendarLoading.value = true
-  try {
-    const response = await listNotices({
-      notice_type: 'calendar',
-      only_active: false,
-      semester_only: false,
-      page: 1,
-      page_size: 5,
-    })
-    calendarNotices.value = response.items
-    // 刷新后仅保留仍存在的校历的展开状态。
-    const validIds = new Set(response.items.map((item) => item.id))
-    calendarExpandedIds.value = calendarExpandedIds.value.filter((id) => validIds.has(id))
-  } catch {
-    calendarNotices.value = []
-  } finally {
-    calendarLoading.value = false
   }
 }
 
@@ -420,10 +409,93 @@ function toggleExpanded(id: number): void {
   } else {
     expandedIds.value = [...expandedIds.value, id]
   }
+  scheduleOverflowMeasure()
 }
 
-function isLongContent(notice: NoticeListItem): boolean {
-  return Boolean(notice.content && notice.content.length > 240)
+function canToggle(notice: NoticeListItem): boolean {
+  return isExpanded(notice.id) || overflowingIds.value.includes(notice.id)
+}
+
+function setPreviewRef(
+  id: number,
+  element: Element | ComponentPublicInstance | null,
+): void {
+  if (element instanceof HTMLElement) {
+    previewRefs.set(id, element)
+    return
+  }
+  const current = previewRefs.get(id)
+  if (current && !current.isConnected) {
+    previewRefs.delete(id)
+  }
+}
+
+function sameIdList(left: number[], right: number[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index])
+}
+
+function clearMeasureFrame(): void {
+  if (measureFrame !== undefined) {
+    window.cancelAnimationFrame(measureFrame)
+    measureFrame = undefined
+  }
+}
+
+function measurePreviewOverflow(): void {
+  if (disposed) {
+    return
+  }
+  const next: number[] = []
+  for (const notice of result.value.items) {
+    if (isExpanded(notice.id)) {
+      continue
+    }
+    const element = previewRefs.get(notice.id)
+    if (!element || element.clientWidth <= 0) {
+      continue
+    }
+    if (element.scrollHeight > element.clientHeight + 1) {
+      next.push(notice.id)
+    }
+  }
+  if (!sameIdList(overflowingIds.value, next)) {
+    overflowingIds.value = next
+  }
+}
+
+function scheduleOverflowMeasure(): void {
+  if (disposed) {
+    return
+  }
+  clearMeasureFrame()
+  void nextTick(() => {
+    if (disposed) {
+      return
+    }
+    measureFrame = window.requestAnimationFrame(() => {
+      measureFrame = undefined
+      measurePreviewOverflow()
+    })
+  })
+}
+
+function handleWindowResize(): void {
+  scheduleOverflowMeasure()
+}
+
+function readablePreview(content: string): string {
+  return content
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) =>
+      line
+        .replace(/^\s*\|\s*/, '')
+        .replace(/\s*\|\s*$/, '')
+        .replace(/\s*\|\s*/g, ' · '),
+    )
+    .join('\n')
 }
 
 function contentText(notice: NoticeListItem): string {
@@ -431,31 +503,7 @@ function contentText(notice: NoticeListItem): string {
   if (!content) {
     return '正文暂未采集'
   }
-  return isExpanded(notice.id) ? content : truncate(content, 240)
-}
-
-function isCalendarLong(notice: NoticeListItem): boolean {
-  return Boolean(notice.content && notice.content.trim().length > 120)
-}
-
-function isCalendarExpanded(id: number): boolean {
-  return calendarExpandedIds.value.includes(id)
-}
-
-function toggleCalendarExpanded(id: number): void {
-  if (isCalendarExpanded(id)) {
-    calendarExpandedIds.value = calendarExpandedIds.value.filter((item) => item !== id)
-  } else {
-    calendarExpandedIds.value = [...calendarExpandedIds.value, id]
-  }
-}
-
-function calendarContentText(notice: NoticeListItem): string {
-  const content = notice.content?.trim() ?? ''
-  if (!content) {
-    return ''
-  }
-  return isCalendarExpanded(notice.id) ? content : truncate(content, 120)
+  return readablePreview(content)
 }
 
 function rawAttachment(link: NoticeAttachmentLink): ResolvedAttachment {
@@ -465,20 +513,7 @@ function rawAttachment(link: NoticeAttachmentLink): ResolvedAttachment {
   return { name: link.name?.trim() ?? '', url: link.url }
 }
 
-function isImageAttachment(url: string): boolean {
-  try {
-    const parsed = new URL(url)
-    return IMAGE_EXTENSION_RE.test(decodeURIComponent(parsed.pathname))
-  } catch {
-    return IMAGE_EXTENSION_RE.test(url.split('?')[0] ?? url)
-  }
-}
-
-function attachmentName(
-  notice: NoticeListItem,
-  link: ResolvedAttachment,
-  index: number,
-): string {
+function attachmentName(link: ResolvedAttachment, index: number): string {
   if (link.name) {
     return link.name
   }
@@ -491,9 +526,6 @@ function attachmentName(
     const basename = path.split('/').filter(Boolean).pop() ?? ''
     if (!basename || basename.toLowerCase().endsWith('.jsp')) {
       return fallback
-    }
-    if (isImageAttachment(link.url) && notice.notice_type === 'calendar') {
-      return '校历原图'
     }
     return basename
   } catch {
@@ -515,19 +547,15 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   }
   return items
 }
-
-function typeClass(type: NoticeType): string {
-  return `is-${type}`
-}
 </script>
 
 <template>
-  <section class="page-shell notice-page">
+  <section ref="pageRef" class="page-shell notice-page">
     <div class="filter-bar">
       <SearchInput
         v-model="filters.keyword"
         width="290px"
-        placeholder="搜索通知与指南"
+        placeholder="搜索通知"
         @input="scheduleSearch"
         @search="applyFilters"
         @clear="clearSearch"
@@ -558,12 +586,11 @@ function typeClass(type: NoticeType): string {
       <span class="filter-count">{{ result.total }} 条</span>
     </div>
 
-    <div class="notice-layout">
-      <section class="notice-panel surface">
-        <div class="list-head">
-          <span>通知与指南</span>
-          <span>{{ result.page }} / {{ result.pages || 1 }}</span>
-        </div>
+    <section class="notice-panel surface">
+      <div class="list-head">
+        <span>通知公告</span>
+        <span>{{ result.page }} / {{ result.pages || 1 }}</span>
+      </div>
 
         <div v-if="loading" class="list-loading">
           <div v-for="index in 4" :key="index" class="loading-card">
@@ -591,69 +618,19 @@ function typeClass(type: NoticeType): string {
           >
             <div class="notice-main">
               <div class="notice-meta">
-                <span class="type-badge" :class="typeClass(notice.notice_type)">
-                  <svg v-if="notice.notice_type === 'notice'" viewBox="0 0 20 20" aria-hidden="true">
-                    <path
-                      d="M5 3.8h7.2l2.8 2.8v9.6H5V3.8Z"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linejoin="round"
-                      stroke-width="1.3"
-                    />
-                    <path
-                      d="M12 4v2.8h2.8M7.5 10h4.6M7.5 12.5h4.6"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linecap="round"
-                      stroke-width="1.2"
-                    />
-                  </svg>
-                  <svg v-else-if="notice.notice_type === 'guide'" viewBox="0 0 20 20" aria-hidden="true">
-                    <circle cx="5" cy="5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.2" />
-                    <circle cx="15" cy="15" r="1.6" fill="none" stroke="currentColor" stroke-width="1.2" />
-                    <path
-                      d="M5 6.8v2.5a3 3 0 0 0 3 3h4a3 3 0 0 1 3 3"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linecap="round"
-                      stroke-width="1.2"
-                    />
-                  </svg>
-                  <svg v-else viewBox="0 0 20 20" aria-hidden="true">
-                    <rect
-                      x="3.8"
-                      y="5"
-                      width="12.4"
-                      height="10.5"
-                      rx="2"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.3"
-                    />
-                    <path
-                      d="M3.8 8.3h12.4M6.9 3.5v3M13.1 3.5v3"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linecap="round"
-                      stroke-width="1.2"
-                    />
-                  </svg>
-                  {{ NOTICE_TYPE_LABELS[notice.notice_type] ?? notice.notice_type }}
+                <span class="notice-source">
+                  {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal }}
                 </span>
-                <span
-                  v-if="notice.is_expired"
-                  class="status-tag is-expired"
-                >
-                  已过期
-                </span>
+                <span v-if="notice.is_expired" class="status-tag is-expired">已过期</span>
                 <span class="notice-date">{{ formatDate(notice.publish_date) }}</span>
               </div>
 
               <h3>{{ notice.title }}</h3>
-              <p class="notice-sub">
-                {{ NOTICE_SOURCE_PORTAL_LABELS[notice.source_portal] ?? notice.source_portal }}
-              </p>
-              <p v-if="!isExpanded(notice.id)" class="notice-content">
+              <p
+                v-if="!isExpanded(notice.id)"
+                :ref="(element) => setPreviewRef(notice.id, element)"
+                class="notice-content"
+              >
                 {{ contentText(notice) }}
               </p>
               <ClauseContent
@@ -663,9 +640,10 @@ function typeClass(type: NoticeType): string {
               />
 
               <button
-                v-if="isLongContent(notice)"
+                v-if="canToggle(notice)"
                 type="button"
                 class="expand-button"
+                :aria-expanded="isExpanded(notice.id)"
                 @click="toggleExpanded(notice.id)"
               >
                 {{ isExpanded(notice.id) ? '收起' : '展开' }}
@@ -677,8 +655,8 @@ function typeClass(type: NoticeType): string {
                   :key="link.url"
                   class="attachment-chip"
                   :href="link.url"
-                  :title="attachmentName(notice, link, index)"
-                  :aria-label="`附件：${attachmentName(notice, link, index)}`"
+                  :title="attachmentName(link, index)"
+                  :aria-label="`附件：${attachmentName(link, index)}`"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -691,7 +669,7 @@ function typeClass(type: NoticeType): string {
                       stroke-width="1.2"
                     />
                   </svg>
-                  <span class="attachment-name">{{ attachmentName(notice, link, index) }}</span>
+                  <span class="attachment-name">{{ attachmentName(link, index) }}</span>
                 </a>
               </div>
             </div>
@@ -728,108 +706,13 @@ function typeClass(type: NoticeType): string {
           :pages="result.pages"
           @change="goToPage"
         />
-      </section>
-
-      <aside class="calendar-panel surface">
-        <div class="calendar-head">
-          <span>校历</span>
-          <strong v-if="calendarYear">{{ calendarYear }}</strong>
-        </div>
-
-        <div class="calendar-body">
-          <div v-if="calendarLoading" class="calendar-loading">
-            <span class="skeleton-line"></span>
-            <span class="skeleton-line medium"></span>
-          </div>
-
-          <p v-else-if="!calendarNotices.length" class="calendar-empty">暂无校历</p>
-
-          <article v-for="notice in calendarNotices" :key="notice.id" class="calendar-item">
-            <a
-              v-if="safeExternalUrl(notice.source_url)"
-              :href="safeExternalUrl(notice.source_url) ?? undefined"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="calendar-title"
-            >
-              {{ notice.title }}
-            </a>
-            <span v-else class="calendar-title">{{ notice.title }}</span>
-            <p class="calendar-sub">{{ formatDate(notice.publish_date) }}</p>
-            <template v-if="notice.content">
-              <p v-if="!isCalendarExpanded(notice.id)" class="calendar-excerpt">
-                {{ calendarContentText(notice) }}
-              </p>
-              <ClauseContent
-                v-else
-                class="calendar-content-rich"
-                :content="notice.content"
-              />
-            </template>
-            <button
-              v-if="isCalendarLong(notice)"
-              type="button"
-              class="expand-button calendar-expand"
-              :aria-expanded="isCalendarExpanded(notice.id)"
-              @click="toggleCalendarExpanded(notice.id)"
-            >
-              {{ isCalendarExpanded(notice.id) ? '收起' : '展开' }}
-            </button>
-            <button
-              type="button"
-              class="calendar-ask"
-              @click="askAboutNotice(notice)"
-            >
-              针对此校历提问
-            </button>
-            <div v-if="safeAttachments(notice).length" class="calendar-attachments">
-              <template v-for="(link, index) in safeAttachments(notice)" :key="link.url">
-                <a
-                  v-if="isImageAttachment(link.url)"
-                  class="calendar-thumb"
-                  :href="link.url"
-                  :title="attachmentName(notice, link, index)"
-                  :aria-label="`查看大图：${attachmentName(notice, link, index)}`"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <img
-                    :src="link.url"
-                    :alt="attachmentName(notice, link, index)"
-                    loading="lazy"
-                  />
-                </a>
-                <a
-                  v-else
-                  class="attachment-chip is-mini"
-                  :href="link.url"
-                  :title="attachmentName(notice, link, index)"
-                  :aria-label="`附件：${attachmentName(notice, link, index)}`"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <svg viewBox="0 0 20 20" aria-hidden="true">
-                    <path
-                      d="M14.3 8.6 8.8 14.1a3.1 3.1 0 0 1-4.4-4.4l6-6a2.2 2.2 0 0 1 3.1 3.1L7.6 12.7a1.2 1.2 0 0 1-1.7-1.7l5.4-5.4"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-linecap="round"
-                      stroke-width="1.2"
-                    />
-                  </svg>
-                  <span class="attachment-name">{{ attachmentName(notice, link, index) }}</span>
-                </a>
-              </template>
-            </div>
-          </article>
-        </div>
-      </aside>
-    </div>
+    </section>
   </section>
 </template>
 
 <style scoped>
 .notice-page {
+  max-width: 1040px;
   padding-top: 18px;
 }
 
@@ -931,15 +814,7 @@ function typeClass(type: NoticeType): string {
   font-variant-numeric: tabular-nums;
 }
 
-.notice-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 0.42fr);
-  gap: 14px;
-  align-items: start;
-}
-
-.notice-panel,
-.calendar-panel {
+.notice-panel {
   overflow: hidden;
 }
 
@@ -1048,44 +923,14 @@ function typeClass(type: NoticeType): string {
   align-items: center;
 }
 
-.type-badge {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  padding: 3px 8px;
-  color: var(--ink-faint);
-  background: var(--surface-muted);
-  border: 1px solid rgba(16, 24, 40, 0.04);
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.type-badge svg {
-  width: 11px;
-  height: 11px;
-}
-
-.type-badge.is-notice {
-  color: var(--indigo);
-  background: var(--indigo-soft);
-  border-color: rgba(30, 58, 95, 0.08);
-}
-
-.type-badge.is-guide {
-  color: var(--moss);
-  background: var(--success-faint);
-  border-color: rgba(47, 125, 91, 0.1);
-}
-
-.type-badge.is-calendar {
-  color: var(--amber);
-  background: var(--amber-faint);
-  border-color: rgba(180, 83, 9, 0.1);
-}
-
 .notice-meta .status-tag {
   font-size: 12px;
+}
+
+.notice-source {
+  color: var(--ink-faint);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .notice-date {
@@ -1106,14 +951,6 @@ function typeClass(type: NoticeType): string {
   letter-spacing: 0.005em;
 }
 
-.notice-sub {
-  margin: 4px 0 0;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
 .notice-content {
   display: -webkit-box;
   margin: 10px 0 0;
@@ -1122,31 +959,13 @@ function typeClass(type: NoticeType): string {
   font-size: 15px;
   line-height: 1.8;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
 }
 
-.notice-content.expanded {
-  display: block;
-  overflow: visible;
-  -webkit-line-clamp: unset;
-}
-
 .notice-content-rich {
   margin-top: 10px;
-}
-
-.calendar-content-rich {
-  margin-top: 5px;
-}
-
-.calendar-content-rich :deep(.clause-paragraph) {
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.calendar-content-rich :deep(.clause-table) {
-  font-size: 12px;
 }
 
 .expand-button {
@@ -1263,188 +1082,6 @@ function typeClass(type: NoticeType): string {
 .notice-link:hover {
   background: var(--indigo-soft);
   border-color: rgba(30, 58, 95, 0.12);
-}
-
-.calendar-panel {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: linear-gradient(180deg, #fff, #fdfaf4);
-  border-color: rgba(180, 83, 9, 0.14);
-}
-
-.calendar-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 20px 18px 16px;
-  background: linear-gradient(180deg, #fff, #fbf8f1);
-  border-bottom: 1px solid var(--line);
-}
-
-.calendar-head span {
-  color: var(--ink-faint);
-  font-family: var(--font-serif);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-}
-
-.calendar-head strong {
-  color: var(--ink);
-  font-family: var(--font-serif);
-  font-size: 25px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.calendar-body {
-  padding: 4px 18px 14px;
-}
-
-.calendar-loading {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 16px 0;
-}
-
-.calendar-loading .medium {
-  width: 68%;
-}
-
-.calendar-empty {
-  padding: 18px 0;
-  margin: 0;
-  color: var(--ink-muted);
-  font-size: 12px;
-}
-
-.calendar-item {
-  position: relative;
-  padding: 14px 0 14px 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.calendar-item::before {
-  position: absolute;
-  top: 20px;
-  left: 0;
-  width: 6px;
-  height: 6px;
-  content: '';
-  background: var(--amber);
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.07);
-}
-
-.calendar-item::after {
-  position: absolute;
-  top: 29px;
-  bottom: 4px;
-  left: 2.5px;
-  width: 1px;
-  content: '';
-  background: linear-gradient(180deg, rgba(180, 83, 9, 0.16), transparent);
-}
-
-.calendar-item:last-child {
-  border-bottom: 0;
-}
-
-.calendar-item:last-child::after {
-  display: none;
-}
-
-.calendar-title {
-  color: var(--ink-soft);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.65;
-  transition: color var(--dur-fast) var(--ease);
-}
-
-.calendar-title:hover {
-  color: var(--indigo);
-}
-
-.calendar-sub {
-  margin: 4px 0 0;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.calendar-excerpt {
-  margin: 6px 0 0;
-  color: var(--ink-faint);
-  font-size: 13px;
-  line-height: 1.75;
-}
-
-.calendar-ask {
-  padding: 4px 8px;
-  margin-top: 8px;
-  color: var(--amber);
-  background: var(--amber-faint);
-  border: 1px solid rgba(180, 83, 9, 0.1);
-  border-radius: 7px;
-  font-size: 13px;
-  cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
-}
-
-.calendar-ask:hover {
-  color: #fff;
-  background: var(--amber);
-}
-
-.calendar-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.calendar-thumb {
-  display: block;
-  width: 100%;
-  overflow: hidden;
-  background: #f4f2ec;
-  border: 1px solid rgba(180, 83, 9, 0.14);
-  border-radius: 10px;
-  transition:
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur) var(--ease);
-}
-
-.calendar-thumb:hover {
-  border-color: rgba(180, 83, 9, 0.34);
-  box-shadow: 0 8px 22px -16px rgba(180, 83, 9, 0.55);
-}
-
-.calendar-thumb img {
-  display: block;
-  width: 100%;
-  max-height: 260px;
-  object-fit: cover;
-  object-position: top center;
-}
-
-.attachment-chip.is-mini {
-  padding: 3px 7px;
-  font-size: 12px;
-}
-
-@media (max-width: 960px) {
-  .notice-layout {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 700px) {
