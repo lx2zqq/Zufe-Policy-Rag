@@ -306,6 +306,70 @@ async def test_search_official_web_serper_uses_site_query_and_filters(
 
 
 @pytest.mark.asyncio
+async def test_search_official_web_deepseek_reuses_key_and_filters(
+    monkeypatch: pytest.MonkeyPatch,
+    web_search_settings: None,
+) -> None:
+    monkeypatch.setattr(settings, "official_web_search_provider", "deepseek")
+    monkeypatch.setattr(settings, "official_web_search_api_key", "")
+    monkeypatch.setattr(settings, "deepseek_api_key", "sk-deepseek-test")
+    monkeypatch.setattr(settings, "deepseek_base_url", "https://api.deepseek.com")
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["authorization"] = request.headers.get("authorization")
+        captured["payload"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "教务处转专业通知",
+                        "url": "https://jwc.zufe.edu.cn/info/2.htm",
+                        "snippet": "摘要",
+                        "content": "正文内容",
+                        "rerank_score": 2.4,
+                        "date": "2026-12-01T00:00:00+00:00",
+                    },
+                    {
+                        "title": "伪造站点",
+                        "url": "https://jwc.zufe.edu.cn.evil.com/a",
+                        "content": "bad",
+                    },
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        outcome = await search_official_web("转专业", client=client)
+
+    assert outcome.status == "ok"
+    assert outcome.provider == "deepseek"
+    assert [item.url for item in outcome.results] == [
+        "https://jwc.zufe.edu.cn/info/2.htm"
+    ]
+    assert outcome.results[0].content == "正文内容"
+    assert outcome.results[0].score == 2.4
+    assert outcome.results[0].publish_date == "2026-12-01T00:00:00+00:00"
+    assert captured["url"] == "https://api.deepseek.com/v1/tools/search"
+    assert captured["authorization"] == "Bearer sk-deepseek-test"
+    payload = captured["payload"]
+    assert payload["need_content"] is True
+    assert payload["count"] == 5
+    for domain in ALLOWED_OFFICIAL_DOMAINS:
+        assert f"site:{domain}" in payload["query"]
+
+    registry = build_default_registry()
+    enabled_ctx = ToolContext(
+        db=None,  # type: ignore[arg-type]
+        retriever=None,
+        version_resolver=None,  # type: ignore[arg-type]
+    )
+    assert registry.is_available("search_official_web", enabled_ctx) is True
+
+
+@pytest.mark.asyncio
 async def test_search_official_web_degrades_on_timeout_and_missing_key(
     monkeypatch: pytest.MonkeyPatch,
     web_search_settings: None,

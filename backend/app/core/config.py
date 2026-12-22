@@ -95,6 +95,7 @@ class Settings(BaseSettings):
 
     # 官网实时检索兜底：仅在本地政策与通知（含往期）均无依据时按需开启。
     official_web_search_enabled: bool = False
+    # 支持 tavily / bocha / serper / deepseek；deepseek 可复用 DEEPSEEK_API_KEY。
     official_web_search_provider: str = "tavily"
     official_web_search_api_key: str = ""
     official_web_search_base_url: str = ""
