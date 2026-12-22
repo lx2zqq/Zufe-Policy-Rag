@@ -799,6 +799,7 @@ class QAService:
         hooks: PipelineHooks | None,
         stream_tokens: bool,
         verify_citations_enabled: bool = True,
+        evidence_warnings: dict[int, list[str]] | None = None,
     ) -> tuple[str, list[dict[str, Any]], list[str], dict[str, Any], bool]:
         return await finalize_generated_answer(
             raw_answer,
@@ -807,6 +808,7 @@ class QAService:
             hooks=hooks,
             stream_tokens=stream_tokens,
             verify_citations_enabled=verify_citations_enabled,
+            evidence_warnings=evidence_warnings,
         )
 
     async def _generate_text(

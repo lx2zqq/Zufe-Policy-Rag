@@ -57,7 +57,13 @@ G2_SYSTEM_PROMPT = """你是浙江财经大学学生政策问答助手，严格�
 11. 若证据来源类型为“官网实时检索”，必须明确说明该信息来自学校官网公开页面实时检索、
     尚未收录至本地核验库，请以学校最新正式通知为准；引用仍按证据编号标注；
 12. 若上下文提供校内机构简称对照，回答中提及该机构时必须使用对应官方全称，
-    不得自行猜测、简写或编造其他学院/部门名称。"""
+    不得自行猜测、简写或编造其他学院/部门名称；
+13. 严禁在回答中向用户暴露系统内部实现或机制术语（如“编号证据”“证据池”“容量限制”
+    “截断”“按规则不得引用”等），说明依据不足时改用面向用户的自然表达，例如
+    “当前收录的学校政策与通知中未找到相关记录”；
+14. 当检索到的材料均与用户问题无关、无法作答时，直接简洁说明未查到相关公开记录并给出
+    合理的查阅建议（如联系学校相关部门或查阅学校官网），不得逐条盘点或罗列无关文件，
+    也不得为了解释“为什么无关”而给无关文档标注 [1][2] 等引用编号。"""
 
 
 def build_g0_messages(question: str) -> list[dict[str, str]]:
@@ -88,8 +94,10 @@ def build_g1_messages(question: str, evidence: list[Evidence]) -> list[dict[str,
 G3_SYSTEM_PROMPT = (
     G2_SYSTEM_PROMPT
     + """
-13. 本轮回答由 Planner–Executor 收集证据，只能使用 Agent 证据池中的编号证据；
-14. 如 Agent 调用了版本对比或流程清单工具，可在遵循证据约束的前提下说明差异与办理步骤。"""
+15. 本轮回答由 Planner–Executor 收集证据，只能依据下方提供的编号证据与流程清单作答；
+    工具执行摘要仅用于了解检索与工具执行情况，不得把摘要中的标题、数量或未被编号的条目
+    当作事实依据，也不得向用户复述摘要字段；
+16. 如检索工具调用了版本对比或流程清单，可在遵循证据约束的前提下说明差异与办理步骤。"""
 )
 
 
@@ -137,6 +145,65 @@ def build_g2_messages(
     ]
 
 
+_G3_OBSERVATION_DATA_FIELDS: dict[str, tuple[str, ...]] = {
+    "search_policy": ("query", "version_conflict"),
+    "get_policy_clauses": ("document", "requested_clause_numbers"),
+    "compare_policy_versions": (
+        "topic_or_doc_number",
+        "old_document",
+        "new_document",
+        "relations",
+        "diff",
+    ),
+    "search_notices_and_calendar": ("query", "notice_type", "only_active"),
+    "search_official_web": ("query", "provider"),
+    "get_process_checklist": (
+        "process_name",
+        "category",
+        "student_type",
+        "steps",
+        "materials",
+        "location",
+        "deadline",
+        "basis_clauses",
+        "updated_at",
+    ),
+    "ask_clarification": ("missing_slot", "question_to_user", "options"),
+}
+
+
+def _sanitize_agent_observations(
+    observations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """只向最终生成模型暴露高层工具执行事实，剔除未入池内容与证据池内部状态。"""
+
+    sanitized: list[dict[str, Any]] = []
+    for item in observations:
+        if not isinstance(item, dict):
+            continue
+        tool_name = item.get("tool_name")
+        entry: dict[str, Any] = {
+            "tool_name": tool_name,
+            "ok": item.get("ok"),
+            "status": item.get("status"),
+            "summary": item.get("summary"),
+        }
+        if item.get("error"):
+            entry["error"] = item["error"]
+        data = item.get("data")
+        if isinstance(data, dict):
+            allowed_fields = _G3_OBSERVATION_DATA_FIELDS.get(str(tool_name), ())
+            filtered = {
+                key: data[key]
+                for key in allowed_fields
+                if key in data and data[key] is not None
+            }
+            if filtered:
+                entry["data"] = filtered
+        sanitized.append(entry)
+    return sanitized
+
+
 def build_g3_messages(
     question: str,
     slots: QuerySlots,
@@ -162,10 +229,12 @@ def build_g3_messages(
             + json.dumps(prior_context[-2:], ensure_ascii=False, indent=2)
         )
     if agent_observations:
-        sections.append(
-            "Agent 工具执行摘要：\n"
-            + json.dumps(agent_observations[-8:], ensure_ascii=False, indent=2)
-        )
+        summarized_observations = _sanitize_agent_observations(agent_observations[-8:])
+        if summarized_observations:
+            sections.append(
+                "Agent 工具执行摘要：\n"
+                + json.dumps(summarized_observations, ensure_ascii=False, indent=2)
+            )
     if process_context:
         sections.append(
             "流程清单（仅作办理参考，不可替代政策依据）：\n"

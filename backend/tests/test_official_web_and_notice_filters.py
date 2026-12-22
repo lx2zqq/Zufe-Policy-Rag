@@ -28,6 +28,7 @@ from app.services.agent.tools import ToolContext, build_default_registry
 from app.services.llm.client import CallMetadata
 from app.services.llm.deepseek import ChatResult
 from app.services.qa.pipelines import EXTERNAL_WEB_WARNING
+from app.services.qa.prompts import G2_SYSTEM_PROMPT, G3_SYSTEM_PROMPT, build_g3_messages
 from app.services.qa.service import QAService
 from app.services.retrieval.hybrid_retriever import HybridRetriever
 from app.services.retrieval.official_web_search import (
@@ -837,3 +838,417 @@ async def test_notices_three_state_filters_and_locate(
         assert located_body["page"] == 2
         assert located_body["total"] == 2
         assert located_body["items"][0]["id"] == ids["expired_old"]
+
+
+@pytest.mark.asyncio
+async def test_official_web_evidence_evicts_full_local_pool_and_gets_cited(
+    monkeypatch: pytest.MonkeyPatch,
+    web_search_settings: None,
+) -> None:
+    from app.services.agent.state import (
+        EVIDENCE_PRIORITY_BROAD,
+        EVIDENCE_PRIORITY_SUPPLEMENT,
+        MAX_EVIDENCE_ITEMS,
+    )
+    from app.services.grounding.citation_verifier import verify_citations
+    from app.services.retrieval.types import summarize_evidence_counts
+
+    async def fake_web_search(query: str) -> OfficialWebSearchOutcome:
+        return OfficialWebSearchOutcome(
+            status="ok",
+            provider="tavily",
+            results=[
+                OfficialWebResult(
+                    title="浙江财经大学2025年度十大新闻",
+                    url="https://www.zufe.edu.cn/2025/top10.htm",
+                    content="2025年学校召开重要会议并完成多项重点建设。",
+                    score=0.95,
+                ),
+                OfficialWebResult(
+                    title="浙江财经大学2025年大事记",
+                    url="https://www.zufe.edu.cn/2025/events.htm",
+                    content="2025年学校新增两个省级重点实验室。",
+                    score=0.9,
+                ),
+            ],
+        )
+
+    monkeypatch.setattr(tools_module, "search_official_web", fake_web_search)
+    state = AgentState(question="浙财去年（2025年）的重大事件", slots=QuerySlots())
+    policy_items = [
+        Evidence(
+            index=idx + 1,
+            source_type="正式政策",
+            content=f"政策条款 {idx}。",
+            doc_title="浙江财经大学某管理办法",
+            clause_number=f"第{idx + 1}条",
+            doc_id=1,
+            chunk_id=100 + idx,
+            score=round(0.9 - idx * 0.01, 2),
+        )
+        for idx in range(8)
+    ]
+    notice_items = [
+        Evidence(
+            index=idx + 1,
+            source_type="时效通知",
+            content=f"通知切片 {idx}。",
+            doc_title=f"通知 {idx}",
+            notice_id=200 + idx,
+            notice_chunk_id=300 + idx,
+            score=round(0.5 - idx * 0.01, 2),
+        )
+        for idx in range(8)
+    ]
+    state.add_evidence(
+        policy_items,
+        priority=EVIDENCE_PRIORITY_BROAD,
+        source_tool="search_policy",
+    )
+    state.add_evidence(
+        notice_items,
+        priority=EVIDENCE_PRIORITY_SUPPLEMENT,
+        source_tool="search_notices_and_calendar",
+    )
+    assert len(state.evidence_pool) == MAX_EVIDENCE_ITEMS
+
+    context = ToolContext(
+        db=None,  # type: ignore[arg-type]
+        retriever=None,
+        version_resolver=None,  # type: ignore[arg-type]
+    )
+    result = await build_default_registry().execute(
+        "search_official_web",
+        {"query": "浙财 2025 重大事件"},
+        state=state,
+        context=context,
+    )
+
+    assert result.ok is True
+    assert result.status == "ok"
+    obs = state.observations[-1]
+    assert obs["added_evidence_count"] == 2
+    assert obs["replaced_evidence_count"] == 2
+    assert obs["dropped_evidence_count"] == 0
+    assert len(state.evidence_pool) == MAX_EVIDENCE_ITEMS
+    web_items = [
+        item for item in state.evidence_pool if item.source_type == "官网实时检索"
+    ]
+    assert len(web_items) == 2
+    # 广域政策优先级最低，先被官网兜底证据替换；补充通知保留。
+    assert sum(
+        1 for item in state.evidence_pool if item.source_type == "正式政策"
+    ) == 6
+    assert sum(
+        1 for item in state.evidence_pool if item.source_type == "时效通知"
+    ) == 8
+    assert [item.index for item in state.evidence_pool] == list(
+        range(1, MAX_EVIDENCE_ITEMS + 1)
+    )
+    counts = summarize_evidence_counts(state.evidence_pool)
+    assert counts["web"] == 2
+    assert counts["total"] == MAX_EVIDENCE_ITEMS
+    assert state.to_trace()["evidence_counts"]["web"] == 2
+
+    web_index = web_items[0].index
+    verification = verify_citations(
+        f"2025年学校完成多项重点建设[{web_index}]。",
+        state.evidence_pool,
+    )
+    assert verification.citations
+    assert verification.citations[0]["source_type"] == "官网实时检索"
+    assert verification.citations[0]["original_index"] == web_index
+
+
+@pytest.mark.asyncio
+async def test_official_web_evidence_evicts_when_token_budget_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+    web_search_settings: None,
+) -> None:
+    from app.services.agent.state import (
+        DEFAULT_TOKEN_BUDGET,
+        EVIDENCE_PRIORITY_BROAD,
+    )
+    from app.services.ingestion.chunker import estimate_token_count
+
+    async def fake_web_search(query: str) -> OfficialWebSearchOutcome:
+        return OfficialWebSearchOutcome(
+            status="ok",
+            provider="tavily",
+            results=[
+                OfficialWebResult(
+                    title="浙江财经大学2025年大事记",
+                    url="https://www.zufe.edu.cn/2025/events.htm",
+                    content="官" * 200,
+                    score=0.9,
+                )
+            ],
+        )
+
+    monkeypatch.setattr(tools_module, "search_official_web", fake_web_search)
+    state = AgentState(question="浙财去年重大事件", slots=QuerySlots())
+    heavy_items = [
+        Evidence(
+            index=idx + 1,
+            source_type="正式政策",
+            content="政" * 1500,
+            doc_title="浙江财经大学超长条款测试办法",
+            doc_id=1,
+            chunk_id=500 + idx,
+            score=round(0.9 - idx * 0.1, 2),
+        )
+        for idx in range(4)
+    ]
+    state.add_evidence(
+        heavy_items,
+        priority=EVIDENCE_PRIORITY_BROAD,
+        source_tool="search_policy",
+    )
+    assert state.token_budget_remaining == 0
+
+    context = ToolContext(
+        db=None,  # type: ignore[arg-type]
+        retriever=None,
+        version_resolver=None,  # type: ignore[arg-type]
+    )
+    await build_default_registry().execute(
+        "search_official_web",
+        {"query": "浙财 2025 重大事件"},
+        state=state,
+        context=context,
+    )
+
+    obs = state.observations[-1]
+    assert obs["added_evidence_count"] == 1
+    assert obs["replaced_evidence_count"] == 1
+    assert obs["dropped_evidence_count"] == 0
+    assert any(item.source_type == "官网实时检索" for item in state.evidence_pool)
+    assert state.token_budget_remaining == max(
+        0,
+        DEFAULT_TOKEN_BUDGET
+        - sum(estimate_token_count(item.content) for item in state.evidence_pool),
+    )
+    assert state.token_budget_remaining >= 0
+
+
+def test_build_g3_messages_hides_unpooled_items_and_pool_state() -> None:
+    evidence = [
+        Evidence(
+            index=1,
+            source_type="正式政策",
+            content="第一条 奖学金评审条件。",
+            doc_title="浙江财经大学奖学金评定办法",
+            clause_number="第一条",
+            doc_id=1,
+        )
+    ]
+    observations = [
+        {
+            "tool_name": "search_official_web",
+            "ok": True,
+            "status": "ok",
+            "summary": "官网检索命中 1 条公开页面",
+            "evidence_count": 1,
+            "added_evidence_count": 0,
+            "already_in_pool_count": 0,
+            "replaced_evidence_count": 0,
+            "dropped_evidence_count": 1,
+            "evidence_truncated": True,
+            "truncation_reason": "pool_capacity",
+            "evidence_pool_count": 16,
+            "evidence_pool_full": True,
+            "data": {
+                "query": "2025 重大事件",
+                "provider": "tavily",
+                "items": [
+                    {
+                        "doc_title": "未入池的官网隐藏标题",
+                        "excerpt": "未入池的官网隐藏正文",
+                        "source_url": "https://www.zufe.edu.cn/hidden.htm",
+                    }
+                ],
+            },
+        },
+        {
+            "tool_name": "compare_policy_versions",
+            "ok": True,
+            "status": "ok",
+            "summary": "对比《旧版办法》与《新版办法》，发现 2 处条款差异",
+            "data": {
+                "old_document": {"id": 1, "title": "旧版办法"},
+                "new_document": {"id": 2, "title": "新版办法"},
+                "diff": {"changed_count": 2},
+            },
+        },
+        {
+            "tool_name": "search_notices_and_calendar",
+            "ok": True,
+            "status": "empty",
+            "summary": "未找到相关通知",
+            "data": {
+                "query": "2025 重大事件",
+                "items": [{"title": "未入池通知标题"}],
+            },
+        },
+    ]
+
+    messages = build_g3_messages(
+        "浙财去年（2025年）的重大事件",
+        QuerySlots(),
+        evidence,
+        VersionContext(),
+        [],
+        agent_observations=observations,
+    )
+    prompt = messages[1]["content"]
+
+    assert "未入池的官网隐藏标题" not in prompt
+    assert "未入池的官网隐藏正文" not in prompt
+    assert "未入池通知标题" not in prompt
+    for forbidden in (
+        "dropped_evidence_count",
+        "truncation_reason",
+        "pool_capacity",
+        "evidence_pool_full",
+        "evidence_truncated",
+        "evidence_pool_count",
+        "added_evidence_count",
+        "replaced_evidence_count",
+        "already_in_pool_count",
+    ):
+        assert forbidden not in prompt
+    # 版本对比与工具空命中状态等高层工具执行事实仍保留。
+    assert "旧版办法" in prompt
+    assert "新版办法" in prompt
+    assert "未找到相关通知" in prompt
+
+
+def test_g2_and_g3_prompts_forbid_internal_terms_and_irrelevant_citations() -> None:
+    for prompt in (G2_SYSTEM_PROMPT, G3_SYSTEM_PROMPT):
+        assert "当前收录的学校政策与通知中未找到相关记录" in prompt
+        assert "编号证据" in prompt
+        assert "证据池" in prompt
+        assert "容量限制" in prompt
+        assert "截断" in prompt
+        assert "按规则不得引用" in prompt
+        assert "不得逐条盘点或罗列无关文件" in prompt
+        assert "无关文档" in prompt
+
+
+@pytest.mark.asyncio
+async def test_finalize_warns_only_for_cited_expired_and_web_evidence() -> None:
+    from app.services.qa.pipelines import (
+        _evidence_warning_map,
+        finalize_generated_answer,
+    )
+
+    expired = Evidence(
+        index=1,
+        source_type="时效通知",
+        content="往期转专业通知内容。",
+        doc_title="往期转专业通知",
+        is_expired=True,
+    )
+    active = Evidence(
+        index=2,
+        source_type="正式政策",
+        content="第一条 现行奖学金评审条件。",
+        doc_title="浙江财经大学奖学金评定办法",
+        clause_number="第一条",
+    )
+    web = Evidence(
+        index=3,
+        source_type="官网实时检索",
+        content="官网公开页面内容。",
+        doc_title="官网通知",
+        status="external_web",
+        source_url="https://jwc.zufe.edu.cn/info/1.htm",
+    )
+    evidence = [expired, active, web]
+    evidence_warnings = _evidence_warning_map(evidence)
+
+    _, _, warnings, _, abstained = await finalize_generated_answer(
+        "奖学金评审条件以现行办法为准[2]。",
+        evidence,
+        [],
+        hooks=None,
+        stream_tokens=False,
+        evidence_warnings=evidence_warnings,
+    )
+    assert abstained is False
+    assert not any("已过期" in warning for warning in warnings)
+    assert EXTERNAL_WEB_WARNING not in warnings
+
+    _, _, warnings, _, _ = await finalize_generated_answer(
+        "往期转专业通知曾安排申请[1]。",
+        evidence,
+        [],
+        hooks=None,
+        stream_tokens=False,
+        evidence_warnings=evidence_warnings,
+    )
+    assert any("通知「往期转专业通知」已过期" in warning for warning in warnings)
+
+    _, _, warnings, _, _ = await finalize_generated_answer(
+        "官网页面显示补办地点在事务大厅[3]。",
+        evidence,
+        [],
+        hooks=None,
+        stream_tokens=False,
+        evidence_warnings=evidence_warnings,
+    )
+    assert EXTERNAL_WEB_WARNING in warnings
+
+    _, _, warnings, _, abstained = await finalize_generated_answer(
+        "当前收录的学校政策与通知中未找到相关记录，建议联系学校相关部门或查阅学校官网。",
+        evidence,
+        [],
+        hooks=None,
+        stream_tokens=False,
+        evidence_warnings=evidence_warnings,
+    )
+    assert abstained is True
+    assert warnings == []
+
+
+@pytest.mark.asyncio
+async def test_degraded_retrieval_only_keeps_full_expired_warning() -> None:
+    from types import SimpleNamespace
+
+    from app.services.qa.pipelines import (
+        _evidence_warning_map,
+        generate_and_finalize,
+    )
+
+    class _BrokenDeepSeek:
+        is_configured = True
+
+        async def chat(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("boom")
+
+    expired = Evidence(
+        index=1,
+        source_type="时效通知",
+        content="往期转专业通知内容。",
+        doc_title="往期转专业通知",
+        is_expired=True,
+    )
+    generated = await generate_and_finalize(
+        SimpleNamespace(deepseek=_BrokenDeepSeek()),
+        [{"role": "user", "content": "往期转专业通知"}],
+        [expired],
+        [],
+        hooks=None,
+        stream_tokens=False,
+        verify_citations_enabled=True,
+        degraded_warning="生成服务不可用，已改为返回检索到的原文条款。",
+        log_label="G2",
+        fallback_label="返回原文",
+        version_context=None,
+        process_context=[],
+        evidence_warnings=_evidence_warning_map([expired]),
+    )
+
+    assert generated.degraded_mode == "retrieval_only"
+    assert any("已过期" in warning for warning in generated.warnings)
+    assert any("生成服务不可用" in warning for warning in generated.warnings)

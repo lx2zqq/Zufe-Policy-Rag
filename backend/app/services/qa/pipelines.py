@@ -102,10 +102,74 @@ _TOOL_TITLES: dict[str, str] = {
 }
 
 
-def _external_web_warnings(evidence: list[Evidence]) -> list[str]:
-    if any(item.source_type == "官网实时检索" for item in evidence):
-        return [EXTERNAL_WEB_WARNING]
-    return []
+def _evidence_warning_map(evidence: list[Evidence]) -> dict[int, list[str]]:
+    """按证据编号记录仅在回答实际引用该证据时才触发的时效/来源提示。"""
+
+    warnings_by_index: dict[int, list[str]] = {}
+    for item in evidence:
+        item_warnings: list[str] = []
+        if item.is_expired:
+            item_warnings.append(
+                f"通知「{item.doc_title}」已过期，仅可作为历史参考。"
+            )
+        if item.source_type == "官网实时检索" or item.status == "external_web":
+            item_warnings.append(EXTERNAL_WEB_WARNING)
+        if item_warnings:
+            warnings_by_index[item.index] = item_warnings
+    return warnings_by_index
+
+
+def _cited_evidence_warnings(
+    citations: list[dict[str, Any]],
+    evidence_warnings: dict[int, list[str]] | None,
+) -> list[str]:
+    """通过 citation.original_index 映射回证据，只保留回答实际引用的提示。"""
+
+    if not evidence_warnings:
+        return []
+    warnings: list[str] = []
+    for citation in citations:
+        if not isinstance(citation, dict):
+            continue
+        raw_index = citation.get("original_index", citation.get("index"))
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            continue
+        for warning in evidence_warnings.get(index, []):
+            if warning not in warnings:
+                warnings.append(warning)
+    return warnings
+
+
+_ABSTENTION_CITATION_WARNINGS = frozenset(
+    {
+        "回答未引用任何有效证据。",
+        "部分结论缺少原文引用，请以引用原文为准。",
+    }
+)
+
+
+def _compose_warnings(
+    base_warnings: list[str],
+    verification_warnings: list[str],
+    citations: list[dict[str, Any]],
+    evidence_warnings: dict[int, list[str]] | None,
+    *,
+    abstained: bool,
+) -> list[str]:
+    """合并提示；明确拒答时不附带引用缺失或未采纳证据的时效/来源提醒。"""
+
+    raw_warnings = [*verification_warnings, *base_warnings]
+    if abstained:
+        raw_warnings = [
+            warning
+            for warning in raw_warnings
+            if warning not in _ABSTENTION_CITATION_WARNINGS
+        ]
+    else:
+        raw_warnings.extend(_cited_evidence_warnings(citations, evidence_warnings))
+    return list(dict.fromkeys(warning for warning in raw_warnings if warning))
 
 
 def _resolve_step_title(
@@ -481,6 +545,7 @@ async def finalize_generated_answer(
     stream_tokens: bool,
     verify_citations_enabled: bool = True,
     trace_steps: list[dict[str, Any]] | None = None,
+    evidence_warnings: dict[int, list[str]] | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[str], dict[str, Any], bool]:
     step_started = time.perf_counter()
     if not verify_citations_enabled:
@@ -495,19 +560,27 @@ async def finalize_generated_answer(
         )
         if stream_tokens:
             await emit_citations_list(hooks, citations)
+        abstained = _looks_like_abstention(
+            raw_answer,
+            has_valid_citations=bool(citations),
+        )
+        warnings = _compose_warnings(
+            base_warnings,
+            [],
+            citations,
+            evidence_warnings,
+            abstained=abstained,
+        )
         return (
             raw_answer.strip(),
             citations,
-            list(base_warnings),
+            warnings,
             {
                 "mode": "disabled_by_ablation",
                 "has_valid_citation": bool(citations),
                 "referenced_indices": [item["index"] for item in citations],
             },
-            _looks_like_abstention(
-                raw_answer,
-                has_valid_citations=bool(citations),
-            ),
+            abstained,
         )
 
     verification = verify_citations(raw_answer, evidence)
@@ -530,23 +603,24 @@ async def finalize_generated_answer(
         elapsed_ms=elapsed_ms,
         trace_steps=trace_steps,
     )
-    warnings = list(
-        dict.fromkeys(
-            warning
-            for warning in [*verification.warnings, *base_warnings]
-            if warning
-        )
-    )
     # 重编号后的权威引用随 done 事件同步下发；流式阶段保留原始编号证据，避免正文与面板错位。
+    abstained = _looks_like_abstention(
+        verification.answer,
+        has_valid_citations=bool(verification.citations),
+    )
+    warnings = _compose_warnings(
+        base_warnings,
+        verification.warnings,
+        verification.citations,
+        evidence_warnings,
+        abstained=abstained,
+    )
     return (
         verification.answer,
         verification.citations,
         warnings,
         verification.to_trace(),
-        _looks_like_abstention(
-            verification.answer,
-            has_valid_citations=bool(verification.citations),
-        ),
+        abstained,
     )
 
 
@@ -565,6 +639,7 @@ async def generate_and_finalize(
     version_context: VersionContext | None,
     process_context: list[dict[str, Any]],
     trace_steps: list[dict[str, Any]] | None = None,
+    evidence_warnings: dict[int, list[str]] | None = None,
 ) -> AnswerGeneration:
     """G1/G2/G3 共用执行器：生成成功后校验引用，生成失败时回退原文条款。"""
 
@@ -594,6 +669,7 @@ async def generate_and_finalize(
                 stream_tokens=stream_tokens,
                 verify_citations_enabled=verify_citations_enabled,
                 trace_steps=trace_steps,
+                evidence_warnings=evidence_warnings,
             )
         )
         if generation.interrupted:
@@ -628,10 +704,20 @@ async def generate_and_finalize(
         )
         if stream_tokens:
             await emit_text_chunks(hooks, answer)
+        # 降级原文模式会展示全量证据，因此保留全量时效/来源提示。
+        all_evidence_warnings = [
+            warning
+            for item_warnings in (evidence_warnings or {}).values()
+            for warning in item_warnings
+        ]
         return AnswerGeneration(
             answer=answer,
             citations=build_all_citations(evidence),
-            warnings=list(dict.fromkeys([*base_warnings, degraded_warning])),
+            warnings=list(
+                dict.fromkeys(
+                    [*base_warnings, *all_evidence_warnings, degraded_warning]
+                )
+            ),
             citation_trace={
                 "mode": "retrieval_only",
                 "has_valid_citation": bool(evidence),
@@ -948,6 +1034,7 @@ async def _complete_g2_generation(
         version_context=version_context,
         process_context=process_context,
         trace_steps=trace_steps,
+        evidence_warnings=_evidence_warning_map(evidence),
     )
     outcome.trace["citation_check"] = generated.citation_trace
     if generated.truncated_by_max_tokens:
@@ -1041,12 +1128,6 @@ async def execute_g2(
         trace_steps=collector,
     )
     warnings = list(version_context.warnings)
-    warnings.extend(
-        f"通知「{item.doc_title}」已过期，仅可作为历史参考。"
-        for item in bundle.notice_evidence
-        if item.is_expired
-    )
-    warnings.extend(_external_web_warnings(evidence))
     if not evidence:
         await emit_citations(hooks, evidence)
         answer = build_no_evidence_answer(
@@ -1312,12 +1393,6 @@ async def execute_g3(
     process_context = agent_result.process_context
     evidence = agent_result.evidence
     warnings = list(version_context.warnings) if version_context else []
-    warnings.extend(
-        f"通知「{item.doc_title}」已过期，仅可作为历史参考。"
-        for item in evidence
-        if item.is_expired
-    )
-    warnings.extend(_external_web_warnings(evidence))
     trace["version"] = version_context.to_trace() if version_context else {"enabled": False}
     if process_context:
         trace["process_checklists"] = process_context
@@ -1377,6 +1452,7 @@ async def execute_g3(
         version_context=version_context,
         process_context=process_context,
         trace_steps=collector,
+        evidence_warnings=_evidence_warning_map(evidence),
     )
     if generated.metadata is not None:
         calls.append(generated.metadata)
@@ -1941,6 +2017,8 @@ _ABSTENTION_LEAD_RE = re.compile(
     r"^(?:"
     r"根据现有证据.{0,20}(?:无法|不能|不足)|"
     r"(?:无法|不能)(?:回答|提供|给出|确定|确认)|"
+    r"(?:当前|目前|本地)?收录的?(?:学校)?(?:政策|通知|制度|规定|公开材料)"
+    r"(?:与通知)?中?(?:没有|未(?:找到|检索到|收录|查到))|"
     r"(?:根据)?现有(?:编号)?(?:政策)?证据(?:中)?"
     r"(?:没有|并未|未(?:找到|检索到|提及|包含|规定|载明|明确))"
     r")"
@@ -1948,7 +2026,8 @@ _ABSTENTION_LEAD_RE = re.compile(
 _ABSTENTION_LOCAL_RE = re.compile(
     r"根据现有证据.{0,20}(无法|不能|不足)|"
     r"^(无法|不能)(回答|提供|给出|确定|确认)|"
-    r"证据不足|未检索到|没有足够证据"
+    r"证据不足|未检索到|没有足够证据|"
+    r"未(?:找到|查到|查询到)(?:相关|对应|适用)|未收录(?:相关|该)"
 )
 # 仅在明确声明“部分可确认”或正文给出可核实数据时，才把局部缺失说明视为有效作答。
 _PARTIAL_ANSWER_RE = re.compile(

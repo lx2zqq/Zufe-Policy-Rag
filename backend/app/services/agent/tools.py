@@ -29,6 +29,7 @@ from app.services.agent.state import (
     EVIDENCE_PRIORITY_BROAD,
     EVIDENCE_PRIORITY_EXACT,
     EVIDENCE_PRIORITY_SUPPLEMENT,
+    EVIDENCE_PRIORITY_WEB,
     SEARCH_POLICY_MAX_ITEMS_PER_CALL,
     SEARCH_POLICY_MAX_TOKENS_PER_CALL,
     AgentState,
@@ -260,6 +261,15 @@ class ToolRegistry:
                 result.evidence,
                 priority=EVIDENCE_PRIORITY_SUPPLEMENT,
                 source_tool="search_notices_and_calendar",
+                exact_read=False,
+                allow_eviction=True,
+            )
+        if result.tool_name == "search_official_web":
+            # 官网兜底通道命中时必须允许置换低优先级本地证据，确保命中页面能入池获得编号。
+            return state.add_evidence_with_report(
+                result.evidence,
+                priority=EVIDENCE_PRIORITY_WEB,
+                source_tool="search_official_web",
                 exact_read=False,
                 allow_eviction=True,
             )
