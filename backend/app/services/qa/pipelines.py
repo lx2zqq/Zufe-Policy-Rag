@@ -46,6 +46,7 @@ from app.services.retrieval.hybrid_retriever import (
     SPECIFIC_CLAUSE_RE,
     RetrievalError,
 )
+from app.services.retrieval.official_web_search import official_web_search_available
 from app.services.retrieval.types import (
     Evidence,
     QuerySlots,
@@ -1425,6 +1426,7 @@ async def execute_auto(
         slots,
         prior_context=prior_context,
         clarification_asked=clarification_asked,
+        web_search_available=official_web_search_available(host),
     )
     await emit_mode(hooks, decision.target_mode)
     await emit_trace(

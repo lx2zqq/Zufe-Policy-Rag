@@ -141,6 +141,114 @@ def test_clarification_asked_suppresses_identity_escalation() -> None:
     assert decision.target_mode == "G2"
 
 
+@pytest.mark.parametrize("keyword", ["近年来", "近几年", "近三年", "往届"])
+def test_historical_time_keywords_mark_historical_notice_slot(keyword: str) -> None:
+    slots = _slots(f"{keyword}转专业有什么要求？")
+    assert slots.include_historical_notices is True
+
+
+def test_admission_stats_query_routes_to_g3_only_with_web_search() -> None:
+    question = "近年来信智学院的招生情况"
+    slots = _slots(question)
+    assert slots.include_historical_notices is True
+
+    enabled = route_query(question, slots, web_search_available=True)
+    disabled = route_query(question, slots, web_search_available=False)
+    assert enabled.target_mode == "G3"
+    assert disabled.target_mode == "G2"
+
+    summary = format_route_display_summary(enabled)
+    assert summary
+    for term in (
+        "G0",
+        "G1",
+        "G2",
+        "G3",
+        "Agent",
+        "Planner",
+        "槽位",
+        "compare_policy_versions",
+    ):
+        assert term not in summary
+    assert "历史信息" in summary or "招生录取" in summary
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "去年信智学院的招生情况",
+        "往年转专业通知在哪里看",
+        "近三年录取分数线是多少？",
+        "2026年浙江省投档线是多少？",
+        "学校今年招生人数是多少？",
+    ],
+)
+def test_web_search_enabled_escalates_historical_and_admission_queries(
+    question: str,
+) -> None:
+    slots = _slots(question)
+    enabled = route_query(question, slots, web_search_available=True)
+    disabled = route_query(question, slots, web_search_available=False)
+    assert enabled.target_mode == "G3"
+    assert disabled.target_mode == "G2"
+
+
+@pytest.mark.parametrize(
+    ("question", "student_type"),
+    [
+        ("本科生奖学金申请条件是什么？", "本科生"),
+        ("2026-2027学年第一学期校历怎么安排？", None),
+    ],
+)
+def test_web_search_enabled_keeps_unrelated_queries_on_g2(
+    question: str,
+    student_type: str | None,
+) -> None:
+    decision = route_query(
+        question,
+        _slots(question, student_type),
+        web_search_available=True,
+    )
+    assert decision.target_mode == "G2"
+
+
+@pytest.mark.asyncio
+async def test_auto_route_receives_official_web_availability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import settings
+
+    g3_calls: list[str] = []
+
+    async def fake_g3(*_: Any, **__: Any) -> PipelineOutcome:
+        g3_calls.append("G3")
+        return PipelineOutcome(
+            answer="回答[1]。",
+            evidence=[_evidence()],
+            trace={"mode": "G3"},
+        )
+
+    monkeypatch.setattr(pipelines, "execute_g3", fake_g3)
+    monkeypatch.setattr(settings, "official_web_search_enabled", True)
+    monkeypatch.setattr(settings, "official_web_search_api_key", "test-key")
+    monkeypatch.setattr(settings, "official_web_search_provider", "tavily")
+    question = "近年来信智学院的招生情况"
+
+    outcome = await execute_auto(
+        SimpleNamespace(disable_web_search=False),  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        question=question,
+        slots=_slots(question),
+        clarification_asked=False,
+        prior_context=[],
+        hooks=None,
+        stream_tokens=False,
+    )
+
+    assert g3_calls == ["G3"]
+    assert outcome.trace["routing"]["target_mode"] == "G3"
+
+
 def test_resolve_mode_accepts_auto() -> None:
     resolved = resolve_mode("AUTO")
     assert resolved.execution_mode == "AUTO"

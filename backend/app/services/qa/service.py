@@ -59,6 +59,7 @@ from app.services.qa.stream_bridge import (
 )
 from app.services.retrieval.bm25_index import bm25_index
 from app.services.retrieval.hybrid_retriever import HybridRetriever
+from app.services.retrieval.official_web_search import official_web_search_available
 from app.services.retrieval.slot_extractor import extract_slots
 from app.services.retrieval.types import QuerySlots
 from app.services.retrieval.version_resolver import VersionResolver
@@ -646,6 +647,7 @@ class QAService:
                 slots,
                 prior_context=prior_context,
                 clarification_asked=clarification_asked,
+                web_search_available=official_web_search_available(self),
             )
             outcome = await execute_auto(
                 self,

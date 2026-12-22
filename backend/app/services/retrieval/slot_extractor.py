@@ -35,8 +35,12 @@ HISTORICAL_NOTICE_KEYWORDS = (
     "前年",
     "往年",
     "往期",
+    "往届",
     "历年",
     "上一学年",
+    "近年来",
+    "近几年",
+    "近三年",
 )
 # “攻读/报考研究生”等表达描述目标，不代表提问者当前身份。
 GRADUATE_TARGET_RE = re.compile(

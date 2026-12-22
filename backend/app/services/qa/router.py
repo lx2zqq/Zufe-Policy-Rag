@@ -69,6 +69,16 @@ _NARROW_FACT_RE = re.compile(
     r"电话|地点|在哪里|占比|比例是多少|不超过多少|多少分|几分|几天|几日|几次|"
     r"多少份|费用是多少|收费标准"
 )
+# 校情招生录取统计通常不在本地政策库覆盖范围，开启官网检索时交由 Agent 综合判断。
+_ADMISSION_STATS_KEYWORDS = (
+    "招生情况",
+    "招生人数",
+    "录取人数",
+    "录取分数",
+    "分数线",
+    "投档线",
+    "招生数据",
+)
 
 DEFAULT_G2_REASON = "未命中复杂定位信号，默认走 G2 快路径"
 ROUTE_STANDARD_SUMMARY = "常规政策与通知查询，使用标准检索"
@@ -122,6 +132,10 @@ def format_route_display_summary(decision: RouteDecision) -> str:
         parts.append("涉及多条款汇总与全面核对")
     if "身份槽位" in joined or "本科/研究生分版" in joined:
         parts.append("需要确认学生身份")
+    if "往期通知与官网" in joined:
+        parts.append("涉及往年或近期历史信息查询")
+    if "招生录取统计" in joined:
+        parts.append("涉及招生录取统计数据查询")
 
     if not parts:
         return "涉及复杂政策定位，启用深度检索"
@@ -136,8 +150,13 @@ def route_query(
     *,
     prior_context: list[dict[str, str]] | None = None,
     clarification_asked: bool = False,
+    web_search_available: bool = False,
 ) -> RouteDecision:
-    """根据意图、文本特征、多轮上下文与身份槽位做确定性路由。"""
+    """根据意图、文本特征、多轮上下文与身份槽位做确定性路由。
+
+    web_search_available 仅在官网实时检索可用时生效；离线评测或禁用场景保持原有策略，
+    避免历史通知与校情统计类问题被本地弱相关命中截断。
+    """
 
     text = (question or "").strip()
     reasons: list[str] = []
@@ -169,6 +188,13 @@ def route_query(
         and _has_identity_sensitive_topic(text, slots.policy_topic)
     ):
         reasons.append("身份槽位缺失且主题存在本科/研究生分版，需 G3 决策追问或目录锁定")
+
+    if web_search_available and slots.include_historical_notices:
+        reasons.append("明确询问往年或近年情况，需结合往期通知与官网信息核对")
+    if web_search_available and any(
+        keyword in text for keyword in _ADMISSION_STATS_KEYWORDS
+    ):
+        reasons.append("包含招生录取统计数据查询特征，需结合官网信息核对")
 
     if reasons:
         return RouteDecision(target_mode="G3", reasons=reasons)
