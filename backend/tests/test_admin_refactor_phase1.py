@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import pytest_asyncio
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -111,6 +114,19 @@ def _user(user_id: int, username: str, role: str = "student") -> User:
         student_type="本科生",
         is_active=True,
     )
+
+
+def test_alembic_revision_ids_fit_version_num_column() -> None:
+    """alembic_version.version_num 默认为 varchar(32)，修订号不得超长。"""
+
+    config = Config()
+    config.set_main_option(
+        "script_location",
+        str(Path(__file__).resolve().parents[1] / "alembic"),
+    )
+    revisions = [revision.revision for revision in ScriptDirectory.from_config(config).walk_revisions()]
+    assert revisions
+    assert all(len(revision) <= 32 for revision in revisions)
 
 
 def _rule(rule_key: str = "defer_exam") -> PolicyRule:

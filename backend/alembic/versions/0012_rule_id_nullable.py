@@ -1,6 +1,6 @@
 """核对报告允许在规则物理删除后保留：rule_id 改可空并设置 SET NULL。
 
-Revision ID: 0012_policy_evaluation_rule_nullable
+Revision ID: 0012_rule_id_nullable
 Revises: 0011_qa_record_status
 Create Date: 2026-12-22
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "0012_policy_evaluation_rule_nullable"
+revision: str = "0012_rule_id_nullable"
 down_revision: str | None = "0011_qa_record_status"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
