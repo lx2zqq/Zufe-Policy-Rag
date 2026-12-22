@@ -219,7 +219,7 @@ async def test_notice_tool_summary_uses_converged_wording() -> None:
         context=context,
     )
     assert hit_res.status == "ok"
-    assert hit_res.summary == "命中 1 条通知"
+    assert hit_res.summary == "检索到 1 条候选通知"
 
     empty_context = ToolContext(
         db=_EmptyDb(),  # type: ignore[arg-type]

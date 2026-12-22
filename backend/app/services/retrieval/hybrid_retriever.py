@@ -50,6 +50,8 @@ NOTICE_BM25_TOP_K = 20
 NOTICE_RERANK_MIN_SCORE = 0.1
 NOTICE_POLICY_QUERY_MIN_SCORE = 0.5
 POLICY_RERANK_MIN_SCORE = 0.1
+# 整库最高分都只是擦边弱相关时不触发低分保底捞回，避免把噪声扩进候选池。
+POLICY_RERANK_RESCUE_MIN_TOP_SCORE = 0.25
 POLICY_RERANK_SAME_DOC_MIN_SCORE = 0.005
 POLICY_RERANK_SOFT_MIN_SCORE = 0.03
 POLICY_RERANK_SOFT_MAX_SCORE = 0.06
@@ -1208,7 +1210,7 @@ def _filter_policy_reranked(
     *,
     allow_rescue: bool = True,
 ) -> tuple[list[RetrievalCandidate], int, int]:
-    """先按硬阈值筛出高置信命中，仅在已有命中但候选过少时保底补回长条款。"""
+    """先按硬阈值筛出高置信命中，仅在最高分达到置信门槛且候选过少时保底补回长条款。"""
 
     passed = [
         candidate
@@ -1219,13 +1221,17 @@ def _filter_policy_reranked(
     # 无任何候选跨过硬阈值时严禁放水，守住库外不可回答题拒答准确率。
     if not passed:
         return [], len(reranked), 0
-    if not allow_rescue or len(passed) >= POLICY_RERANK_RESCUE_TARGET:
+    top_score = passed[0].rerank_score or 0.0
+    if (
+        not allow_rescue
+        or len(passed) >= POLICY_RERANK_RESCUE_TARGET
+        or top_score < POLICY_RERANK_RESCUE_MIN_TOP_SCORE
+    ):
         return passed, len(reranked) - len(passed), 0
 
     matched_doc_ids = {
         candidate.doc_id for candidate in passed if candidate.doc_id is not None
     }
-    top_score = passed[0].rerank_score or POLICY_RERANK_MIN_SCORE
     cross_soft_threshold = max(
         POLICY_RERANK_SOFT_MIN_SCORE,
         min(

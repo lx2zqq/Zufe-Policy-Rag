@@ -1037,6 +1037,52 @@ async def test_policy_rerank_returns_empty_when_all_candidates_below_min_score()
     assert trace["low_score_filtered"] == 3
 
 
+def _rerank_candidate(chunk_id: int, doc_id: int, score: float) -> RetrievalCandidate:
+    return RetrievalCandidate(
+        key=f"policy:{chunk_id}",
+        source_type="正式政策",
+        content=f"第{chunk_id}条 条款内容",
+        doc_title="测试政策",
+        doc_id=doc_id,
+        chunk_id=chunk_id,
+        rerank_score=score,
+    )
+
+
+def test_policy_rerank_rescue_skipped_when_top_score_is_marginal() -> None:
+    from app.services.retrieval.hybrid_retriever import _filter_policy_reranked
+
+    candidates = [
+        _rerank_candidate(1, doc_id=1, score=0.15),
+        _rerank_candidate(2, doc_id=1, score=0.05),
+        _rerank_candidate(3, doc_id=2, score=0.04),
+        _rerank_candidate(4, doc_id=2, score=0.005),
+    ]
+
+    selected, filtered_count, rescued_count = _filter_policy_reranked(candidates)
+
+    assert [item.chunk_id for item in selected] == [1]
+    assert filtered_count == 3
+    assert rescued_count == 0
+
+
+def test_policy_rerank_rescue_runs_when_top_score_is_confident() -> None:
+    from app.services.retrieval.hybrid_retriever import _filter_policy_reranked
+
+    candidates = [
+        _rerank_candidate(1, doc_id=1, score=0.35),
+        _rerank_candidate(2, doc_id=1, score=0.05),
+        _rerank_candidate(3, doc_id=2, score=0.06),
+        _rerank_candidate(4, doc_id=2, score=0.01),
+    ]
+
+    selected, filtered_count, rescued_count = _filter_policy_reranked(candidates)
+
+    assert [item.chunk_id for item in selected] == [1, 2, 3]
+    assert filtered_count == 1
+    assert rescued_count == 2
+
+
 def test_evidence_to_citation_preserves_markdown_table_newlines() -> None:
     padding_rows = "\n".join(
         f"| 硕士研究生 | {idx}等奖学金 | {8000 - idx * 500} | {10 + idx}% | 含较长说明文字用于验证默认表格长度放宽不会被腰斩 |"

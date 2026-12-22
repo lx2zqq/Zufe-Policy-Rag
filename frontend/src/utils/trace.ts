@@ -348,11 +348,11 @@ function synthesizeStageSteps(trace: Record<string, unknown>): TraceStepView[] {
     if (error) {
       retrievalSummary = `检索异常：${error}`
     } else if (policyCount > 0 && noticeCount > 0) {
-      retrievalSummary = `命中政策依据 ${policyCount} 条，通知依据 ${noticeCount} 条`
+      retrievalSummary = `检索到候选政策 ${policyCount} 条，候选通知 ${noticeCount} 条`
     } else if (policyCount > 0) {
-      retrievalSummary = `命中政策依据 ${policyCount} 条`
+      retrievalSummary = `检索到候选政策 ${policyCount} 条`
     } else if (noticeCount > 0) {
-      retrievalSummary = `命中通知依据 ${noticeCount} 条`
+      retrievalSummary = `检索到候选通知 ${noticeCount} 条`
     }
     steps.push({
       key: 'history-retrieval',

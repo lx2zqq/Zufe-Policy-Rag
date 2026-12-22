@@ -435,7 +435,7 @@ async def _search_policy(
         )
     evidence = bundle.policy_evidence
     if evidence:
-        summary = f"命中 {len(evidence)} 条政策条款"
+        summary = f"检索到 {len(evidence)} 条候选政策条款"
         if version_context.version_conflict:
             summary += "，检测到多版本冲突"
         status: ToolStatus = "ok"
@@ -673,7 +673,7 @@ async def _search_notices_and_calendar(
         ok=True,
         status="ok" if evidence else "empty",
         summary=(
-            f"命中 {len(evidence)} 条通知"
+            f"检索到 {len(evidence)} 条候选通知"
             if evidence
             else "未找到相关通知"
         ),
@@ -760,7 +760,7 @@ async def _search_official_web(
         tool_name="search_official_web",
         ok=True,
         status="ok",
-        summary=f"官网检索命中 {len(evidence)} 条公开页面",
+        summary=f"官网检索到 {len(evidence)} 条候选页面",
         data={
             "query": args.query,
             "provider": outcome.provider,

@@ -112,9 +112,12 @@ const summary = computed(() => {
     }
 
     if (step.stage === 'retrieval') {
-      const policyCount = extractNumber(step.summary, /政策依据\s*(\d+)\s*条/)
-      const noticeCount = extractNumber(step.summary, /通知(?:\/校历)?依据\s*(\d+)\s*条/)
-      const vectorCount = extractNumber(step.summary, /向量检索命中\s*(\d+)\s*条/)
+      const policyCount = extractNumber(step.summary, /(?:政策依据|候选政策)\s*(\d+)\s*条/)
+      const noticeCount = extractNumber(
+        step.summary,
+        /(?:通知(?:\/校历)?依据|候选通知(?:\/校历)?)\s*(\d+)\s*条/,
+      )
+      const vectorCount = extractNumber(step.summary, /向量检索(?:命中|到)\s*(\d+)\s*条/)
       stepClauses = Math.max(stepClauses, policyCount + vectorCount)
       stepNotices = Math.max(stepNotices, noticeCount)
       if (policyCount + noticeCount + vectorCount > 0) {

@@ -1054,7 +1054,7 @@ def test_build_g3_messages_hides_unpooled_items_and_pool_state() -> None:
             "tool_name": "search_official_web",
             "ok": True,
             "status": "ok",
-            "summary": "官网检索命中 1 条公开页面",
+            "summary": "官网检索到 1 条候选页面",
             "evidence_count": 1,
             "added_evidence_count": 0,
             "already_in_pool_count": 0,

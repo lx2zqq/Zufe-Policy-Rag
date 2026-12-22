@@ -742,7 +742,7 @@ async def test_stream_and_session_history_share_unified_trace_steps(
 
         retrieval_events = [ev for ev in trace_events if ev.get("stage") == "retrieval"]
         assert retrieval_events
-        assert retrieval_events[0]["summary"] == "命中通知依据 1 条"
+        assert retrieval_events[0]["summary"] == "检索到候选通知 1 条"
 
         citation_events = [ev for ev in trace_events if ev.get("stage") == "citation_check"]
         assert citation_events

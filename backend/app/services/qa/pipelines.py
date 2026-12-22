@@ -327,11 +327,11 @@ def _format_retrieval_display_summary(bundle: RetrievalBundle) -> str:
     policy_count = len(bundle.policy_evidence)
     notice_count = len(bundle.notice_evidence)
     if policy_count > 0 and notice_count > 0:
-        return f"命中政策依据 {policy_count} 条，通知依据 {notice_count} 条"
+        return f"检索到候选政策 {policy_count} 条，候选通知 {notice_count} 条"
     if policy_count > 0:
-        return f"命中政策依据 {policy_count} 条"
+        return f"检索到候选政策 {policy_count} 条"
     if notice_count > 0:
-        return f"命中通知依据 {notice_count} 条"
+        return f"检索到候选通知 {notice_count} 条"
     return "未命中相关政策或通知依据"
 
 
@@ -877,7 +877,7 @@ async def execute_g1(
         retrieval_summary = f"向量检索失败：{retrieval_error}"
     elif evidence:
         retrieval_status = "completed"
-        retrieval_summary = f"向量检索命中 {len(evidence)} 条依据"
+        retrieval_summary = f"向量检索到 {len(evidence)} 条候选依据"
     else:
         retrieval_status = "empty"
         retrieval_summary = "未找到相关政策依据"
