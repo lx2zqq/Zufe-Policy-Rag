@@ -663,9 +663,9 @@ async def _search_notices_and_calendar(
         ok=True,
         status="ok" if evidence else "empty",
         summary=(
-            f"命中 {len(evidence)} 条通知/指南/校历"
+            f"命中 {len(evidence)} 条通知"
             if evidence
-            else "未找到相关通知或校历"
+            else "未找到相关通知"
         ),
         data={
             "query": args.query,

@@ -164,7 +164,11 @@ class PlannerExecutor:
                         phase="planner",
                         status="ok",
                         elapsed_ms=elapsed_ms,
-                        summary="已收集足够依据，准备生成回答",
+                        summary=(
+                            "已收集足够依据，准备生成回答"
+                            if decision.evidence_sufficient
+                            else "已完成检索，现有依据不足以直接回答"
+                        ),
                         thought=decision.thought,
                     )
                     await _emit_agent_trace(state, state.trace_steps[-1], trace_emitter)

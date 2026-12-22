@@ -97,6 +97,7 @@ class PlannerDecision(BaseModel):
     action: Literal["tool", "final"]
     tool_name: str | None = Field(default=None, max_length=80)
     tool_args: dict[str, Any] = Field(default_factory=dict)
+    evidence_sufficient: bool = True
 
     @model_validator(mode="after")
     def validate_action(self) -> PlannerDecision:

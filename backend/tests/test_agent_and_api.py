@@ -3080,7 +3080,7 @@ async def test_tools_return_empty_status_on_zero_hits_and_skipped_when_disabled(
         )
         assert notice_res.ok is True
         assert notice_res.status == "empty"
-        assert notice_res.summary == "未找到相关通知或校历"
+        assert notice_res.summary == "未找到相关通知"
         assert state.observations[-1]["status"] == "empty"
 
         disabled_ctx = ToolContext(

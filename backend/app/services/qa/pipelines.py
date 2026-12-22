@@ -227,11 +227,11 @@ def _format_retrieval_display_summary(bundle: RetrievalBundle) -> str:
     policy_count = len(bundle.policy_evidence)
     notice_count = len(bundle.notice_evidence)
     if policy_count > 0 and notice_count > 0:
-        return f"命中政策依据 {policy_count} 条，通知/校历依据 {notice_count} 条"
+        return f"命中政策依据 {policy_count} 条，通知依据 {notice_count} 条"
     if policy_count > 0:
         return f"命中政策依据 {policy_count} 条"
     if notice_count > 0:
-        return f"命中通知/校历依据 {notice_count} 条"
+        return f"命中通知依据 {notice_count} 条"
     return "未命中相关政策或通知依据"
 
 
@@ -503,7 +503,10 @@ async def finalize_generated_answer(
                 "has_valid_citation": bool(citations),
                 "referenced_indices": [item["index"] for item in citations],
             },
-            _looks_like_abstention(raw_answer),
+            _looks_like_abstention(
+                raw_answer,
+                has_valid_citations=bool(citations),
+            ),
         )
 
     verification = verify_citations(raw_answer, evidence)
@@ -539,7 +542,10 @@ async def finalize_generated_answer(
         verification.citations,
         warnings,
         verification.to_trace(),
-        _looks_like_abstention(verification.answer),
+        _looks_like_abstention(
+            verification.answer,
+            has_valid_citations=bool(verification.citations),
+        ),
     )
 
 
@@ -1942,9 +1948,41 @@ _ABSTENTION_LOCAL_RE = re.compile(
     r"^(无法|不能)(回答|提供|给出|确定|确认)|"
     r"证据不足|未检索到|没有足够证据"
 )
+# 仅在明确声明“部分可确认”或正文给出可核实数据时，才把局部缺失说明视为有效作答。
+_PARTIAL_ANSWER_RE = re.compile(
+    r"部分(?:可确认|可核实)|"
+    r"以下(?:为|是)?部分(?:可确认|确认|信息|数据)|"
+    r"仅能确认|仅可确认"
+)
+_PARTIAL_LIMITATION_RE = re.compile(
+    r"部分(?:可确认|可核实|信息|数据|统计|结果|内容|省份|地区)|"
+    r"以下(?:为|是|仅)?部分|未包含完整|未包含全部|未覆盖完整|"
+    r"尚未完整|不够完整|不完整|仅能确认|仅可确认|"
+    r"仅(?:包含|覆盖|列出|提供)部分"
+)
+_SUBSTANTIVE_DATA_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:%|％|人|名|元|万元|亿|个|项|条|次|天|周|年|月|日|学分|分|小时|档|类)|"
+    r"百分之[零〇一二三四五六七八九十百\d]+|"
+    r"第[零〇一二三四五六七八九十百\d]+(?:条|款|项|章)"
+)
 
 
-def _looks_like_abstention(answer: str) -> bool:
+def _is_partial_cited_answer(answer: str, lead: str) -> bool:
+    """带有效引用的局部局限说明是否仍给出了可确认事实/数据。"""
+
+    if not _PARTIAL_LIMITATION_RE.search(lead):
+        return False
+    if _PARTIAL_ANSWER_RE.search(lead):
+        return True
+    stripped = CITATION_RE.sub("", answer)
+    return bool(_SUBSTANTIVE_DATA_RE.search(stripped))
+
+
+def _looks_like_abstention(
+    answer: str,
+    *,
+    has_valid_citations: bool | None = None,
+) -> bool:
     """识别回答开头的明确拒答/证据不足，避免把局部说明误判为整体拒答。"""
 
     compact = re.sub(r"[#*>`\s]+", "", answer)
@@ -1952,11 +1990,21 @@ def _looks_like_abstention(answer: str) -> bool:
     normalized = _IDENTITY_HINT_RE.sub("", compact, count=1)
     normalized = _HEADING_PREFIX_RE.sub("", normalized, count=1)
     lead = normalized[:160]
+    cited = (
+        bool(has_valid_citations)
+        if has_valid_citations is not None
+        else bool(CITATION_RE.search(answer))
+    )
     # 只认剥离前缀后的开篇结论，避免把末尾“注意事项”里的局部缺失误判为拒答。
     if _ABSTENTION_LEAD_RE.match(lead):
+        if cited and _is_partial_cited_answer(answer, lead):
+            # 例如“未包含完整分省统计，以下为部分可确认信息”属于有效作答而非整体拒答。
+            return False
         return True
-    if len(compact) >= 80 and CITATION_RE.search(answer):
+    if len(compact) >= 80 and (cited or CITATION_RE.search(answer)):
         # 长回答已有有效引用时，只认开头的明确拒答；
         # “未检索到某窗口”“证据不足”等更可能是局部限制说明。
+        return False
+    if cited and _PARTIAL_LIMITATION_RE.search(compact[:200]):
         return False
     return bool(_ABSTENTION_LOCAL_RE.search(compact[:200]))

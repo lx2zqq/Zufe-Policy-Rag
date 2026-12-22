@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.services.retrieval.entity_aliases import format_entity_alias_context
 from app.services.retrieval.types import Evidence, QuerySlots, VersionContext
 from app.services.retrieval.version_resolver import normalize_policy_title
 
@@ -54,35 +55,41 @@ G2_SYSTEM_PROMPT = """你是浙江财经大学学生政策问答助手，严格�
     身份兼容（如本科生询问应届本科生政策）或仅缺年级时，直接进入正文回答，
     不必在开头啰嗦说明；
 11. 若证据来源类型为“官网实时检索”，必须明确说明该信息来自学校官网公开页面实时检索、
-    尚未收录至本地核验库，请以学校最新正式通知为准；引用仍按证据编号标注。"""
+    尚未收录至本地核验库，请以学校最新正式通知为准；引用仍按证据编号标注；
+12. 若上下文提供校内机构简称对照，回答中提及该机构时必须使用对应官方全称，
+    不得自行猜测、简写或编造其他学院/部门名称。"""
 
 
 def build_g0_messages(question: str) -> list[dict[str, str]]:
+    sections = [f"学生问题：{question}"]
+    alias_context = format_entity_alias_context(question)
+    if alias_context:
+        sections.append(alias_context)
     return [
         {"role": "system", "content": G0_SYSTEM_PROMPT},
-        {"role": "user", "content": f"学生问题：{question}"},
+        {"role": "user", "content": "\n\n".join(sections)},
     ]
 
 
 def build_g1_messages(question: str, evidence: list[Evidence]) -> list[dict[str, str]]:
+    sections = [f"学生问题：{question}"]
+    alias_context = format_entity_alias_context(question)
+    if alias_context:
+        sections.append(alias_context)
+    sections.append(
+        "编号证据：\n" + "\n\n".join(item.to_prompt_block() for item in evidence)
+    )
     return [
         {"role": "system", "content": G1_SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": (
-                f"学生问题：{question}\n\n"
-                "编号证据：\n"
-                + "\n\n".join(item.to_prompt_block() for item in evidence)
-            ),
-        },
+        {"role": "user", "content": "\n\n".join(sections)},
     ]
 
 
 G3_SYSTEM_PROMPT = (
     G2_SYSTEM_PROMPT
     + """
-12. 本轮回答由 Planner–Executor 收集证据，只能使用 Agent 证据池中的编号证据；
-13. 如 Agent 调用了版本对比或流程清单工具，可在遵循证据约束的前提下说明差异与办理步骤。"""
+13. 本轮回答由 Planner–Executor 收集证据，只能使用 Agent 证据池中的编号证据；
+14. 如 Agent 调用了版本对比或流程清单工具，可在遵循证据约束的前提下说明差异与办理步骤。"""
 )
 
 
@@ -109,6 +116,9 @@ def build_g2_messages(
         "显式槽位："
         + json.dumps(slots.to_dict(), ensure_ascii=False, separators=(",", ":")),
     ]
+    alias_context = format_entity_alias_context(question)
+    if alias_context:
+        sections.append(alias_context)
     if _should_include_version_section(evidence, version_context):
         sections.append(
             "系统版本信息：\n" + format_version_context(version_context, evidence)
@@ -141,6 +151,9 @@ def build_g3_messages(
         "显式槽位："
         + json.dumps(slots.to_dict(), ensure_ascii=False, separators=(",", ":")),
     ]
+    alias_context = format_entity_alias_context(question)
+    if alias_context:
+        sections.append(alias_context)
     if _should_include_version_section(evidence, version_context):
         sections.append("版本信息：\n" + format_version_context(version_context, evidence))
     if prior_context:

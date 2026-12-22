@@ -23,6 +23,8 @@ os.environ["DATABASE_URL"] = "sqlite+aiosqlite://"
 os.environ["ADMIN_PASSWORD"] = "test-admin-password"
 os.environ["NOTICE_SYNC_ENABLED"] = "false"
 os.environ["NOTICE_SEMESTER_START_DATE"] = "2026-09-01"
+# 隔离开发者本地 .env 中的官网检索开关，用例需要时通过 monkeypatch 显式开启。
+os.environ["OFFICIAL_WEB_SEARCH_ENABLED"] = "false"
 
 # 单元测试不得写入仓库默认 data/ 目录；需要自定义路径的用例自行覆盖依赖或环境变量。
 _TEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="zufe-policy-rag-test-data-"))

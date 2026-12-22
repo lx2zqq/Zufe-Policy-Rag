@@ -21,6 +21,10 @@ from app.services.retrieval.bm25_index import (
     Bm25PolicyEntry,
     bm25_index,
 )
+from app.services.retrieval.entity_aliases import (
+    expand_query_with_aliases,
+    resolved_entity_aliases,
+)
 from app.services.retrieval.ranking import (
     NOTICE_TOKEN_BUDGET,
     POLICY_TOKEN_BUDGET,
@@ -92,6 +96,26 @@ class RetrievalError(RuntimeError):
     """离线或外部依赖不可用导致检索无法完成。"""
 
 
+def _expand_query_with_aliases(
+    question: str,
+    trace: dict[str, Any],
+    *,
+    extra_text: str | None = None,
+) -> str:
+    """命中校内机构简称时追加官方全称参与召回，常规查询保持原样。"""
+
+    aliases = resolved_entity_aliases(question)
+    if extra_text:
+        for alias, official in resolved_entity_aliases(extra_text).items():
+            aliases.setdefault(alias, official)
+    if aliases:
+        trace["entity_aliases"] = aliases
+    expanded = expand_query_with_aliases(question, aliases)
+    if expanded != question:
+        trace["query_expanded"] = True
+    return expanded
+
+
 class HybridRetriever:
     """在版本过滤后的文档集合内执行混合检索。"""
 
@@ -129,16 +153,17 @@ class HybridRetriever:
             "include_notices": self.include_notices,
             "version_filter_applied": self.apply_version_filter,
         }
-        query_embedding = await self._embed_query(question, trace)
+        expanded_question = _expand_query_with_aliases(question, trace)
+        query_embedding = await self._embed_query(expanded_question, trace)
 
         policy_candidates, policy_trace = await self._retrieve_policy(
-            question,
+            expanded_question,
             query_embedding,
             version_context,
         )
         if self.include_notices:
             notice_candidates, notice_trace = await self._retrieve_notices(
-                question,
+                expanded_question,
                 query_embedding,
                 slots=slots,
                 include_expired=slots.include_historical_notices,
@@ -197,9 +222,14 @@ class HybridRetriever:
             "policy_budget": POLICY_TOKEN_BUDGET,
             "version_filter_applied": self.apply_version_filter,
         }
-        query_embedding = await self._embed_query(question, trace)
-        candidates, policy_trace = await self._retrieve_policy(
+        expanded_question = _expand_query_with_aliases(
             question,
+            trace,
+            extra_text=original_question,
+        )
+        query_embedding = await self._embed_query(expanded_question, trace)
+        candidates, policy_trace = await self._retrieve_policy(
+            expanded_question,
             query_embedding,
             version_context,
             comprehensive_question=original_question,
@@ -238,9 +268,10 @@ class HybridRetriever:
         if not self.include_notices:
             trace["status"] = "disabled_by_ablation"
             return RetrievalBundle(trace=trace)
-        query_embedding = await self._embed_query(question, trace)
+        expanded_question = _expand_query_with_aliases(question, trace)
+        query_embedding = await self._embed_query(expanded_question, trace)
         candidates, notice_trace = await self._retrieve_notices(
-            question,
+            expanded_question,
             query_embedding,
             slots=slots,
             include_expired=include_expired,

@@ -7,6 +7,7 @@ from typing import Any
 
 from app.services.agent.state import MAX_EVIDENCE_ITEMS, AgentState
 from app.services.agent.tools import ToolContext, ToolRegistry
+from app.services.retrieval.entity_aliases import resolved_entity_aliases
 
 POLICY_CATALOG_LIMIT = 120
 SCHOOL_TITLE_PREFIX = "浙江财经大学"
@@ -19,11 +20,14 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
 只输出严格 JSON 对象，不得输出 Markdown 或解释，格式：
 {"thought":"简要推理","action":"tool","tool_name":"工具名","tool_args":{}}
 或
-{"thought":"简要推理","action":"final","tool_name":null,"tool_args":{}}
+{"thought":"简要推理","action":"final","tool_name":null,"tool_args":{},"evidence_sufficient":true}
 
 强制规则：
 - 最多执行 6 个工具步骤，必须优先保证引用可溯源；
 - 不得编造工具名或参数；
+- action="final" 时可附带布尔字段 evidence_sufficient（默认 true）；
+  当所有可用检索渠道都已查完但现有证据仍不足以回答用户核心问题时，必须将其设为 false，
+  由系统如实说明依据不足；
 - 工具返回 status="empty"（且 ok=true）表示工具正常执行但库内无匹配，并非执行故障；
   不要用相近词反复重试同一个已返回 empty 的无结果工具（仅当 policy_catalog 明确存在对应政策，
   且首次检索词或 doc_id 过窄导致 0 命中时，才可调整关键词或去掉 doc_id 重试一次）；
@@ -56,6 +60,16 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
       若证据池已命中相关政策，但仅覆盖总则、个别子类或零散条目，缺少其他档次/类别、核心条件、程序或时间节点条款，
       必须继续检索，或用 get_policy_clauses 精确读取相关章节，不得草率 final；
 - 用户明确点名《政策标题》或文号时，优先围绕该文档取证，并补齐其核心条款；
+- 检索返回 status="ok" 只表示工具执行成功，不等于证据能回答用户核心问题；
+  决定 action="final" 前必须核对 evidence_summary 的标题与摘要是否真正回应用户核心问题：
+  若本地命中的条款/通知只是字面沾边（例如用户询问具体录取数据、招生人数或某学院细则，
+  但证据池只有通则、其他学院规定或其他无关比例），必须视为本地依据不足，
+  先调用 search_notices_and_calendar(..., only_active=false) 补查往期归档通知；
+  若仍无法回答且 available_tools 中包含 search_official_web，必须调用一次
+  search_official_web 兜底，不得直接输出 action="final"；
+- 若 payload 提供 resolved_aliases，调用 search_policy、search_notices_and_calendar 或
+  search_official_web 时，query 必须使用对应官方全称（如“信智学院”写作
+  “信息技术与人工智能学院”），不得保留简称或自行编造学院/部门名称；
 - 调用 search_policy 前先扫一眼 policy_catalog：用户使用口语或简称提问
   （如“保研”“挂科”“换专业”“期末生病考不了”“宿舍规定”等）时，
   主动识别目录中对应的正式政策文件，并在调用 search_policy 时传入 doc_id 锁定该文件；
@@ -142,6 +156,9 @@ def build_planner_messages(
         "evidence_summary": evidence_summary,
         "process_context_available": bool(state.process_context),
     }
+    resolved_aliases = resolved_entity_aliases(state.question)
+    if resolved_aliases:
+        payload["resolved_aliases"] = resolved_aliases
     policy_catalog = _build_policy_catalog(state)
     if policy_catalog:
         payload["policy_catalog"] = policy_catalog
