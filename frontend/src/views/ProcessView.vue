@@ -290,7 +290,7 @@ function applyRouteSelectionFromLoaded(): void {
 onMounted(() => {
   void loadProcesses()
   void loadScenarios()
-  if (auth.isAuthenticated) {
+  if (auth.isAuthenticated && !auth.isAdmin) {
     void loadImportedTasks()
   }
 })
@@ -313,7 +313,7 @@ onActivated(() => {
       }
     }
     const pending = assistance.consumePendingRestore('processes')
-    if (pending && auth.isAuthenticated) {
+    if (pending && auth.isAuthenticated && !auth.isAdmin) {
       activeRuleKey.value = pending.ruleKey
       assistanceUpdateTaskId.value = pending.updateTaskId ?? null
       drawerVisible.value = true
@@ -330,6 +330,7 @@ onActivated(() => {
   }
   if (
     auth.isAuthenticated &&
+    !auth.isAdmin &&
     (!tasksLoaded || seenTasksVersion.value !== freshness.tasksVersion)
   ) {
     seenTasksVersion.value = freshness.tasksVersion
@@ -374,7 +375,7 @@ async function loadScenarios(): Promise<void> {
 }
 
 async function loadImportedTasks(): Promise<void> {
-  if (!auth.isAuthenticated || auth.loggingOut) {
+  if (!auth.isAuthenticated || auth.loggingOut || auth.isAdmin) {
     linkedTaskMap.value = {}
     tasksLoaded = false
     return
@@ -792,7 +793,7 @@ const missingNoticeSourceIds = computed(() => {
           </div>
           <div class="detail-head-actions">
             <button
-              v-if="matchedScenario"
+              v-if="matchedScenario && !auth.isAdmin"
               type="button"
               class="check-button"
               @click="openAssistanceCheck"
@@ -800,6 +801,7 @@ const missingNoticeSourceIds = computed(() => {
               按我的情况核对
             </button>
             <button
+              v-if="!auth.isAdmin"
               type="button"
               class="ask-button"
               :class="importButtonClass"

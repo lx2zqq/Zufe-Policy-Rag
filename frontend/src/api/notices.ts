@@ -26,6 +26,7 @@ export interface NoticeListItem {
   attachment_links: NoticeAttachmentLink[]
   is_expired: boolean
   is_pinned: boolean
+  keep_forever: boolean
 }
 
 export interface NoticeListQuery extends PageQuery {
@@ -33,6 +34,7 @@ export interface NoticeListQuery extends PageQuery {
   exclude_calendar?: boolean
   only_active?: boolean
   semester_only?: boolean
+  expired_only?: boolean
   source_portal?: NoticeSourcePortal
   keyword?: string
   locate_notice_id?: number

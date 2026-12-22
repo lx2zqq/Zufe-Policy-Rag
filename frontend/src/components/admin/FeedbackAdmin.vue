@@ -150,6 +150,18 @@ function toggleAnswer(id: number): void {
     ? expandedAnswerIds.value.filter((item) => item !== id)
     : [...expandedAnswerIds.value, id]
 }
+
+// 供管理概览「待处理反馈」直达时把筛选重置为待处理并回到第一页。
+function focusPending(): void {
+  const needsLoad = statusFilter.value !== 'pending' || result.value.page !== 1
+  statusFilter.value = 'pending'
+  result.value.page = 1
+  if (needsLoad && !loading.value) {
+    void loadFeedbacks()
+  }
+}
+
+defineExpose({ focusPending })
 </script>
 
 <template>

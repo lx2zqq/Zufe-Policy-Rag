@@ -2,6 +2,7 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   computed,
+  nextTick,
   onActivated,
   onBeforeUnmount,
   onDeactivated,
@@ -66,6 +67,7 @@ const syncStatus = ref<NoticeSyncStatusResponse | null>(null)
 const syncStatusError = ref('')
 const busyAction = ref<'rebuild' | 'sync' | null>(null)
 const activeTab = ref<TabKey>(readRouteTab() ?? DEFAULT_TAB)
+const feedbackAdminRef = ref<InstanceType<typeof FeedbackAdmin> | null>(null)
 const authRetryLoading = ref(false)
 const authRetryError = ref('')
 
@@ -299,6 +301,34 @@ function handleRulesChanged(): void {
   freshness.bumpAssistanceRules()
 }
 
+type HealthKpiKey = 'pending' | 'repealed' | 'expired' | 'feedback' | 'notices' | 'users'
+
+async function handleKpiClick(key: HealthKpiKey): Promise<void> {
+  if (key === 'pending') {
+    await router.push({ path: '/policies', query: { status: 'pending_review' } })
+    return
+  }
+  if (key === 'repealed') {
+    await router.push({ path: '/policies', query: { status: 'repealed' } })
+    return
+  }
+  if (key === 'expired') {
+    await router.push({ path: '/notices', query: { expiredOnly: '1' } })
+    return
+  }
+  if (key === 'notices') {
+    await router.push({ path: '/notices', query: { semesterOnly: '0' } })
+    return
+  }
+  if (key === 'feedback') {
+    selectTab('feedbacks')
+    await nextTick()
+    feedbackAdminRef.value?.focusPending()
+    return
+  }
+  selectTab('users')
+}
+
 async function handleRebuild(): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -395,6 +425,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
         @rebuild="handleRebuild"
         @sync-notices="handleSyncNotices"
         @sync-status-refresh="loadSyncStatus"
+        @kpi-click="handleKpiClick"
       />
 
       <nav class="admin-tabs" aria-label="管理模块">
@@ -413,6 +444,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
         <KeepAlive>
           <FeedbackAdmin
             v-if="activeTab === 'feedbacks'"
+            ref="feedbackAdminRef"
             @changed="loadReport"
           />
           <RelationAdmin

@@ -439,7 +439,7 @@ class NoticeSyncService:
 
     def mark_auth_session_refreshed(
         self,
-        message: str = "登录会话已手动更新",
+        message: str = "教务处登录凭证已保存",
     ) -> NoticeSyncState:
         """人工更新会话成功后同步清理状态文件中的过期提醒。"""
 

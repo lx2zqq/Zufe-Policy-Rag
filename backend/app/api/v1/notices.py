@@ -50,6 +50,7 @@ async def list_notices(
     exclude_calendar: bool = Query(default=False),
     only_active: bool = Query(default=True),
     semester_only: bool = Query(default=True),
+    expired_only: bool = Query(default=False),
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
     locate_notice_id: int | None = Query(default=None, ge=1),
@@ -62,18 +63,23 @@ async def list_notices(
         conditions.append(NoticeSnapshot.notice_type == notice_type)
     elif exclude_calendar:
         conditions.append(NoticeSnapshot.notice_type != "calendar")
-    if only_active:
-        conditions.append(NoticeSnapshot.is_expired.is_(False))
-    if semester_only:
-        # notice 按学期截断；指南、校历与置顶长期通知不受发布日期限制。
-        conditions.append(
-            or_(
-                NoticeSnapshot.notice_type.in_(("guide", "calendar")),
-                NoticeSnapshot.is_pinned.is_(True),
-                NoticeSnapshot.publish_date.is_(None),
-                NoticeSnapshot.publish_date >= settings.notice_semester_start_date,
+    if expired_only:
+        # 直达查看已过期通知时不受「仅看有效」与「本学期」筛选限制。
+        conditions.append(NoticeSnapshot.is_expired.is_(True))
+    else:
+        if only_active:
+            conditions.append(NoticeSnapshot.is_expired.is_(False))
+        if semester_only:
+            # notice 按学期截断；指南、校历、长期保留与置顶通知不受发布日期限制。
+            conditions.append(
+                or_(
+                    NoticeSnapshot.notice_type.in_(("guide", "calendar")),
+                    NoticeSnapshot.keep_forever.is_(True),
+                    NoticeSnapshot.is_pinned.is_(True),
+                    NoticeSnapshot.publish_date.is_(None),
+                    NoticeSnapshot.publish_date >= settings.notice_semester_start_date,
+                )
             )
-        )
     if source_portal:
         conditions.append(NoticeSnapshot.source_portal == source_portal)
     if keyword and keyword.strip():
@@ -134,6 +140,7 @@ async def list_notices(
                 attachment_links=list(notice.attachment_links or []),
                 is_expired=notice.is_expired,
                 is_pinned=notice.is_pinned,
+                keep_forever=notice.keep_forever,
             )
             for notice in notices
         ],
@@ -142,7 +149,9 @@ async def list_notices(
         total=total,
         pages=math.ceil(total / page_size) if total else 0,
         semester_start_date=(
-            settings.notice_semester_start_date if semester_only else None
+            settings.notice_semester_start_date
+            if semester_only and not expired_only
+            else None
         ),
     )
 

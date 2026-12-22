@@ -26,11 +26,14 @@ const props = defineProps<{
   syncStatusError: string
 }>()
 
+type KpiKey = 'pending' | 'repealed' | 'expired' | 'feedback' | 'notices' | 'users'
+
 const emit = defineEmits<{
   refresh: []
   rebuild: []
   'sync-notices': [mode: NoticeSyncMode]
   'sync-status-refresh': []
+  'kpi-click': [key: KpiKey]
 }>()
 
 const sessionDialogVisible = ref(false)
@@ -190,11 +193,15 @@ function changeUrl(item: NoticeSyncChangeItem): string | null {
 }
 
 interface KpiItem {
-  key: string
+  key: KpiKey
   label: string
   value: number | string
   warn?: boolean
   title?: string
+}
+
+function focusKpi(key: KpiKey): void {
+  emit('kpi-click', key)
 }
 
 const metrics = computed<KpiItem[]>(() => {
@@ -282,17 +289,21 @@ const metrics = computed<KpiItem[]>(() => {
     </div>
 
     <div v-else-if="report" class="kpi-grid">
-      <article
+      <button
         v-for="item in metrics"
         :key="item.key"
+        type="button"
         class="kpi-card"
         :class="{ 'is-warn': item.warn }"
         :title="item.title"
+        :aria-label="`${item.label}：${item.value}，点击查看`"
+        @click="focusKpi(item.key)"
       >
         <span class="kpi-label">{{ item.label }}</span>
         <strong class="kpi-value">{{ item.value }}</strong>
+        <span class="kpi-go" aria-hidden="true">查看 →</span>
         <i class="kpi-dot" aria-hidden="true"></i>
-      </article>
+      </button>
     </div>
 
     <div v-if="needsRebuild" class="index-alert">
@@ -370,7 +381,7 @@ const metrics = computed<KpiItem[]>(() => {
                   本学期全量同步（耗时较长）
                 </el-dropdown-item>
                 <el-dropdown-item command="auth_session" divided>
-                  更新教务处会话
+                  登录教务处账号
                 </el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -379,18 +390,18 @@ const metrics = computed<KpiItem[]>(() => {
       </div>
 
       <p v-if="syncStatus.auth_expired" class="sync-alert">
-        <span>教务处「校内通知」登录会话已过期或缺失，公开栏目同步不受影响。</span>
+        <span>教务处校内通知需要重新登录校园账号，公开栏目同步不受影响。</span>
         <button
           type="button"
           class="sync-alert-button"
           @click="sessionDialogVisible = true"
         >
-          更新登录会话
+          去登录教务处
         </button>
       </p>
       <p v-else-if="syncStatus.auth_message" class="sync-hint">{{ syncStatus.auth_message }}</p>
       <p v-if="syncStatus.last_error" class="sync-error">
-        上次同步未能完成，请稍后重试或确认登录会话状态。
+        上次同步未能完成，请稍后重试或确认教务处账号登录状态。
       </p>
       <p v-if="!syncStatus.sync_enabled" class="sync-hint">
         自动定时同步当前未开启，仍可手动同步。
@@ -629,15 +640,21 @@ const metrics = computed<KpiItem[]>(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  width: 100%;
   min-height: 92px;
   padding: 14px 16px 13px;
   overflow: hidden;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   background: linear-gradient(180deg, #fff, #fdfcf9);
   border: 1px solid var(--line);
   border-radius: 13px;
   box-shadow:
     0 1px 2px rgba(15, 23, 42, 0.03),
     0 10px 24px -24px rgba(30, 58, 95, 0.35);
+  appearance: none;
   transition:
     border-color var(--dur) var(--ease),
     box-shadow var(--dur) var(--ease),
@@ -645,9 +662,41 @@ const metrics = computed<KpiItem[]>(() => {
 }
 
 .kpi-card:hover {
-  border-color: rgba(30, 58, 95, 0.14);
-  box-shadow: var(--shadow-card);
+  border-color: rgba(30, 58, 95, 0.22);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 10px 24px -20px rgba(30, 58, 95, 0.45);
   transform: translateY(-1px);
+}
+
+.kpi-card:focus-visible {
+  outline: 2px solid rgba(30, 58, 95, 0.32);
+  outline-offset: 2px;
+}
+
+.kpi-go {
+  position: absolute;
+  right: 14px;
+  bottom: 11px;
+  color: var(--ink-faint);
+  font-size: 11.5px;
+  opacity: 0.55;
+  transform: translateX(-2px);
+  transition:
+    color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.kpi-card:hover .kpi-go,
+.kpi-card:focus-visible .kpi-go {
+  color: var(--indigo);
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.kpi-card.is-warn:hover .kpi-go {
+  color: #8a4b0f;
 }
 
 .kpi-card.is-warn {
@@ -703,6 +752,7 @@ const metrics = computed<KpiItem[]>(() => {
 .kpi-card.is-skeleton {
   gap: 12px;
   justify-content: center;
+  cursor: default;
 }
 
 .kpi-card.is-skeleton .short {

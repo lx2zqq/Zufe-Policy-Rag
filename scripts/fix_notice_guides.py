@@ -105,6 +105,7 @@ def apply_manifest_cleanup(
         if url in KEEP_AS_PINNED_NOTICE_URLS:
             updated["notice_type"] = "notice"
             updated["is_pinned"] = True
+            updated["keep_forever"] = True
             updated["is_expired"] = False
             updated.pop("is_expired_override", None)
         elif url in EXPIRE_GUIDE_URLS:
@@ -133,6 +134,7 @@ async def apply_guide_cleanup(
     keep_desired = {
         "notice_type": "notice",
         "is_pinned": True,
+        "keep_forever": True,
         "is_expired": False,
         "is_expired_override": None,
     }

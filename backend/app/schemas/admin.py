@@ -164,6 +164,7 @@ class PolicyToNoticeRequest(BaseModel):
     source_portal: SourcePortal | None = None
     source_url: str | None = Field(default=None, max_length=2000)
     is_pinned: bool = False
+    keep_forever: bool = False
 
     @field_validator("source_url", mode="before")
     @classmethod
@@ -397,6 +398,7 @@ class NoticeCreateRequest(BaseModel):
     attachment_links: list[AttachmentInputLink] = Field(default_factory=list)
     is_expired: bool = False
     is_pinned: bool = False
+    keep_forever: bool = False
 
     @field_validator("source_url")
     @classmethod
@@ -432,6 +434,7 @@ class NoticeUpdateRequest(BaseModel):
     attachment_links: list[AttachmentInputLink] | None = None
     is_expired: bool | None = None
     is_pinned: bool | None = None
+    keep_forever: bool | None = None
 
     @field_validator("source_url")
     @classmethod

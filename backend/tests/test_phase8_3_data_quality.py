@@ -233,7 +233,7 @@ def test_notice_expiry_rules_cover_notice_calendar_and_guide() -> None:
             "notice",
             publish_date="2020-01-01",
             today=today,
-            is_pinned=True,
+            keep_forever=True,
         )
         is False
     )

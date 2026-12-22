@@ -12,6 +12,7 @@ BOOL_FIELDS = {
     "is_expired",
     "is_expired_override",
     "is_pinned",
+    "keep_forever",
     "review_required",
 }
 

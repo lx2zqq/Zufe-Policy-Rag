@@ -79,6 +79,7 @@ export interface PolicyToNoticeRequest {
   source_portal?: NoticeSourcePortal | null
   source_url?: string | null
   is_pinned?: boolean
+  keep_forever?: boolean
 }
 
 export interface NoticeToPolicyRequest {
@@ -261,6 +262,7 @@ export interface NoticeCreateRequest {
   attachment_links?: NoticeAttachmentLink[]
   is_expired?: boolean
   is_pinned?: boolean
+  keep_forever?: boolean
 }
 
 export interface NoticeUpdateRequest {
@@ -273,6 +275,7 @@ export interface NoticeUpdateRequest {
   attachment_links?: NoticeAttachmentLink[]
   is_expired?: boolean
   is_pinned?: boolean
+  keep_forever?: boolean
 }
 
 export interface NoticeUpdateResponse {

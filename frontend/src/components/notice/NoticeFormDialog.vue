@@ -54,6 +54,7 @@ const form = reactive<{
   attachment_text: string
   is_expired: boolean
   is_pinned: boolean
+  keep_forever: boolean
 }>({
   title: '',
   notice_type: 'notice',
@@ -64,6 +65,7 @@ const form = reactive<{
   attachment_text: '',
   is_expired: false,
   is_pinned: false,
+  keep_forever: false,
 })
 
 const isEdit = computed(() => Boolean(props.notice))
@@ -95,6 +97,7 @@ function hydrateForm(): void {
     form.attachment_text = ''
     form.is_expired = false
     form.is_pinned = false
+    form.keep_forever = false
     return
   }
   form.title = notice.title
@@ -106,6 +109,7 @@ function hydrateForm(): void {
   form.attachment_text = notice.attachment_links.map(attachmentLine).join('\n')
   form.is_expired = notice.is_expired
   form.is_pinned = notice.is_pinned
+  form.keep_forever = notice.keep_forever
 }
 
 function attachmentLine(link: NoticeAttachmentLink): string {
@@ -179,6 +183,9 @@ function buildPatch(target: NoticeListItem): NoticeUpdateRequest {
   if (form.is_pinned !== target.is_pinned) {
     patch.is_pinned = form.is_pinned
   }
+  if (form.keep_forever !== target.keep_forever) {
+    patch.keep_forever = form.keep_forever
+  }
   return patch
 }
 
@@ -237,6 +244,7 @@ async function submitForm(): Promise<void> {
       attachment_links: attachmentLines.map(parseAttachmentLine),
       is_expired: form.is_expired,
       is_pinned: form.is_pinned,
+      keep_forever: form.keep_forever,
     }
   }
 
@@ -339,8 +347,9 @@ async function submitForm(): Promise<void> {
       </label>
 
       <div class="check-row is-wide">
+        <el-checkbox v-model="form.is_pinned">列表置顶（排在通知列表最前）</el-checkbox>
+        <el-checkbox v-model="form.keep_forever">长期保留（不随学期过期清理）</el-checkbox>
         <el-checkbox v-model="form.is_expired">已过期，仅作为历史参考</el-checkbox>
-        <el-checkbox v-model="form.is_pinned">长期保留（跳过学期清理）</el-checkbox>
       </div>
     </div>
 

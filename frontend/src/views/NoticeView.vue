@@ -55,10 +55,12 @@ const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = 
 const filters = reactive<{
   source: NoticeSourcePortal | ''
   semesterOnly: boolean
+  expiredOnly: boolean
   keyword: string
 }>({
   source: '',
   semesterOnly: true,
+  expiredOnly: false,
   keyword: '',
 })
 
@@ -157,10 +159,16 @@ function readRouteSemesterOnly(): boolean | null {
   return null
 }
 
+function readRouteExpiredOnly(): boolean {
+  const raw = readQueryString(route.query.expiredOnly)
+  return raw === '1' || raw === 'true'
+}
+
 function hasExplicitFilterQuery(): boolean {
   return Boolean(
     readQueryString(route.query.source) ||
       readRouteSemesterOnly() !== null ||
+      readRouteExpiredOnly() ||
       routeKeyword() ||
       readQueryString(route.query.page),
   )
@@ -173,10 +181,15 @@ function hydrateFromRoute(): boolean {
   const nextSource: NoticeSourcePortal | '' = VALID_SOURCES.has(rawSource as NoticeSourcePortal)
     ? (rawSource as NoticeSourcePortal)
     : ''
+  const nextExpiredOnly = readRouteExpiredOnly()
   const explicitSemester = readRouteSemesterOnly()
-  // 从办事清单跳往 /notices?keyword=... 且未显式指定 semesterOnly 时，默认放开本学期筛选。
-  const nextSemesterOnly =
-    explicitSemester !== null ? explicitSemester : !keyword
+  // 从办事清单跳往 /notices?keyword=... 且未显式指定 semesterOnly 时，默认放开本学期筛选；
+  // 仅看已过期时始终关闭本学期限制。
+  const nextSemesterOnly = nextExpiredOnly
+    ? false
+    : explicitSemester !== null
+      ? explicitSemester
+      : !keyword
   const nextPage = readQueryPage(route.query.page)
 
   if (filters.keyword.trim() !== keyword) {
@@ -185,6 +198,10 @@ function hydrateFromRoute(): boolean {
   }
   if (filters.source !== nextSource) {
     filters.source = nextSource
+    changed = true
+  }
+  if (filters.expiredOnly !== nextExpiredOnly) {
+    filters.expiredOnly = nextExpiredOnly
     changed = true
   }
   if (filters.semesterOnly !== nextSemesterOnly) {
@@ -205,23 +222,29 @@ function syncRouteQuery(): void {
   const keyword = filters.keyword.trim()
   const nextSource = filters.source || undefined
   const nextKeyword = keyword || undefined
+  const nextExpiredOnly = filters.expiredOnly ? '1' : undefined
   // 默认仅看本学期：无 keyword 时省略；有 keyword 时显式标记，避免刷新被误判为外链跳转。
-  const nextSemester = filters.semesterOnly
-    ? keyword
-      ? '1'
-      : undefined
-    : '0'
+  // 仅看已过期时不再携带本学期参数，避免两个筛选条件互相干扰。
+  const nextSemester = filters.expiredOnly
+    ? undefined
+    : filters.semesterOnly
+      ? keyword
+        ? '1'
+        : undefined
+      : '0'
   const nextPage = result.value.page > 1 ? String(result.value.page) : undefined
   const nextId = selectedNoticeId.value ? String(selectedNoticeId.value) : undefined
 
   const currentSource = readQueryString(route.query.source) || undefined
   const currentKeyword = readQueryString(route.query.keyword) || undefined
+  const currentExpiredOnly = readQueryString(route.query.expiredOnly) || undefined
   const currentSemester = readQueryString(route.query.semesterOnly) || undefined
   const currentPage = readQueryString(route.query.page) || undefined
   const currentId = readQueryString(route.query.id) || undefined
   if (
     currentSource === nextSource &&
     currentKeyword === nextKeyword &&
+    currentExpiredOnly === nextExpiredOnly &&
     currentSemester === nextSemester &&
     currentPage === nextPage &&
     currentId === nextId
@@ -239,6 +262,11 @@ function syncRouteQuery(): void {
     nextQuery.keyword = nextKeyword
   } else {
     delete nextQuery.keyword
+  }
+  if (nextExpiredOnly) {
+    nextQuery.expiredOnly = nextExpiredOnly
+  } else {
+    delete nextQuery.expiredOnly
   }
   if (nextSemester) {
     nextQuery.semesterOnly = nextSemester
@@ -387,6 +415,7 @@ watch(
   () => [
     route.query.source,
     route.query.semesterOnly,
+    route.query.expiredOnly,
     route.query.keyword,
     route.query.page,
   ],
@@ -469,7 +498,8 @@ function applyRouteKeyword(forceReset = false): boolean {
     return false
   }
   const keywordChanged = keyword !== filters.keyword
-  const filtersDirty = filters.source !== '' || filters.semesterOnly !== false
+  const filtersDirty =
+    filters.source !== '' || filters.semesterOnly !== false || filters.expiredOnly
   if (!keywordChanged && (!forceReset || !filtersDirty)) {
     return false
   }
@@ -477,6 +507,7 @@ function applyRouteKeyword(forceReset = false): boolean {
   filters.source = ''
   // 关键词兜底跳往常可能命中往期通知，关闭“本学期”筛选避免显示空页。
   filters.semesterOnly = false
+  filters.expiredOnly = false
   // URL 未显式指定 id 时清空旧选中，加载后默认选中第一条匹配通知。
   selectedNoticeId.value = routeNoticeId()
   applyFilters()
@@ -502,6 +533,7 @@ async function openRouteNotice(options: { stateStale?: boolean } = {}): Promise<
       !options.stateStale &&
       filters.source === '' &&
       filters.keyword.trim() === '' &&
+      !filters.expiredOnly &&
       inCurrentPage
     ) {
       selectedNoticeId.value = targetId
@@ -516,6 +548,9 @@ async function openRouteNotice(options: { stateStale?: boolean } = {}): Promise<
     }
     if (filters.keyword.trim() !== '') {
       filters.keyword = ''
+    }
+    if (filters.expiredOnly) {
+      filters.expiredOnly = false
     }
     if (filters.semesterOnly !== true) {
       filters.semesterOnly = true
@@ -592,6 +627,7 @@ async function handleNoticeSaved(
     filters.keyword = ''
     filters.source = ''
     filters.semesterOnly = false
+    filters.expiredOnly = false
     result.value.page = 1
     selectedNoticeId.value = notice.id
     syncRouteQuery()
@@ -675,8 +711,9 @@ async function loadNotices(
       page_size: result.value.page_size,
       exclude_calendar: true,
       source_portal: filters.source || undefined,
-      only_active: filters.semesterOnly,
-      semester_only: filters.semesterOnly,
+      only_active: filters.expiredOnly ? false : filters.semesterOnly,
+      semester_only: filters.expiredOnly ? false : filters.semesterOnly,
+      expired_only: filters.expiredOnly || undefined,
       keyword: filters.keyword.trim() || undefined,
       locate_notice_id: targetLocateId ?? undefined,
     })
@@ -690,6 +727,7 @@ async function loadNotices(
       targetLocateId !== null &&
       options.allowSemesterFallback &&
       filters.semesterOnly &&
+      !filters.expiredOnly &&
       !response.items.some((item) => item.id === targetLocateId)
     ) {
       // 本学期/仅有效筛选下未命中目标时放开筛选重新定位，并保留完整通知目录。
@@ -763,11 +801,27 @@ function resetFilters(): void {
   }
   filters.source = ''
   filters.semesterOnly = true
+  filters.expiredOnly = false
   filters.keyword = ''
   result.value.page = 1
   selectedNoticeId.value = null
   syncRouteQuery()
   void loadNotices({ scrollListTop: true, scrollReaderTop: true })
+}
+
+function handleSemesterToggle(): void {
+  // 重新勾选「本学期」时退出仅看已过期，避免两个筛选条件语义冲突。
+  if (filters.semesterOnly && filters.expiredOnly) {
+    filters.expiredOnly = false
+  }
+  applyFilters()
+}
+
+function clearExpiredOnlyFilter(): void {
+  filters.expiredOnly = false
+  filters.semesterOnly = true
+  result.value.page = 1
+  applyFilters()
 }
 
 function goToPage(page: number): void {
@@ -863,10 +917,29 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
       </el-select>
 
       <label class="active-toggle" title="默认只看本学期通知；关闭后可查看往期归档">
-        <input v-model="filters.semesterOnly" type="checkbox" @change="applyFilters" />
+        <input v-model="filters.semesterOnly" type="checkbox" @change="handleSemesterToggle" />
         <span aria-hidden="true"></span>
         本学期
       </label>
+
+      <button
+        v-if="filters.expiredOnly"
+        type="button"
+        class="filter-chip is-expired-only"
+        aria-label="关闭仅看已过期筛选"
+        @click="clearExpiredOnlyFilter"
+      >
+        <span>仅看已过期</span>
+        <svg viewBox="0 0 10 10" aria-hidden="true">
+          <path
+            d="M2 2l6 6M8 2 2 8"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-width="1.2"
+          />
+        </svg>
+      </button>
 
       <button type="button" class="reset-button" @click="resetFilters">重置</button>
       <el-button
@@ -925,6 +998,12 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                 <span class="notice-source">{{ portalLabel(notice) }}</span>
                 <span class="notice-date">{{ formatDate(notice.publish_date) }}</span>
                 <span v-if="notice.is_pinned" class="notice-pinned-tag">置顶</span>
+                <span
+                  v-if="auth.isAdmin && notice.keep_forever"
+                  class="notice-keep-tag"
+                >
+                  长期保留
+                </span>
                 <span v-if="notice.is_expired" class="status-tag is-expired notice-expired">
                   已过期
                 </span>
@@ -957,6 +1036,12 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                   发布 {{ formatDate(selectedNotice.publish_date) }}
                 </span>
                 <span v-if="selectedNotice.is_pinned" class="notice-pinned-tag">置顶</span>
+                <span
+                  v-if="auth.isAdmin && selectedNotice.keep_forever"
+                  class="notice-keep-tag"
+                >
+                  长期保留
+                </span>
                 <span v-if="selectedNotice.is_expired" class="status-tag is-expired">
                   已过期
                 </span>
@@ -990,8 +1075,15 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                   </svg>
                 </a>
                 <template v-if="auth.isAdmin">
-                  <el-button size="small" @click="openEditNotice">编辑</el-button>
                   <el-button
+                    class="reader-admin-button"
+                    size="small"
+                    @click="openEditNotice"
+                  >
+                    编辑
+                  </el-button>
+                  <el-button
+                    class="reader-admin-button"
                     size="small"
                     type="danger"
                     plain
@@ -1168,6 +1260,35 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 
 .active-toggle input:checked + span::after {
   transform: translateX(12px);
+}
+
+.filter-chip {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  color: #8a4b0f;
+  background: var(--amber-faint);
+  border: 1px solid rgba(180, 83, 9, 0.18);
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.filter-chip svg {
+  width: 8px;
+  height: 8px;
+}
+
+.filter-chip:hover {
+  color: #fff;
+  background: var(--amber);
+  border-color: var(--amber);
 }
 
 .reset-button {
@@ -1365,6 +1486,26 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   margin-left: 8px;
 }
 
+.notice-keep-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  color: var(--ink-soft);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.notice-meta .notice-keep-tag {
+  margin-left: 8px;
+}
+
 .workspace {
   display: flex;
   flex-direction: column;
@@ -1457,7 +1598,21 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  align-items: center;
   margin-top: 12px;
+}
+
+.reader-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.reader-actions :deep(.el-button.reader-admin-button) {
+  box-sizing: border-box;
+  height: 31px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .reader-ask,

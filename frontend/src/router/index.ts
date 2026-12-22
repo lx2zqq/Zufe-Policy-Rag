@@ -61,6 +61,11 @@ const router = createRouter({
           meta: { title: '政策库', requiresAuth: true },
         },
         {
+          // 兼容旧链接与管理概览跳转使用的 /policies 路径，保留筛选查询参数。
+          path: 'policies',
+          redirect: (to) => ({ name: 'versions', query: to.query }),
+        },
+        {
           path: 'notices',
           name: 'notices',
           component: () => import('@/views/NoticeView.vue'),

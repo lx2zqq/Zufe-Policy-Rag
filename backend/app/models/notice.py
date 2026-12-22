@@ -67,8 +67,12 @@ class NoticeSnapshot(Base):
     is_expired_override: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True, default=None
     )
-    # 长期保留的通知跳过学期归档与自动清理。
+    # 列表置顶显示：仅影响通知列表排序与「置顶」标签展示。
     is_pinned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # 长期保留：跳过学期归档与自动清理，并在本学期视图中跨学期保留显示。
+    keep_forever: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
     # 兼容平滑迁移保留；新检索与向量化统一使用 NoticeChunk。

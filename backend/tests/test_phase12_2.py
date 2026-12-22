@@ -149,6 +149,7 @@ def _notice(
     publish_date: date | None,
     content: str | None,
     is_pinned: bool = False,
+    keep_forever: bool = False,
     is_expired: bool = False,
     attachment_links: list[Any] | None = None,
 ) -> NoticeSnapshot:
@@ -163,6 +164,7 @@ def _notice(
         attachment_links=attachment_links or [],
         is_expired=is_expired,
         is_pinned=is_pinned,
+        keep_forever=keep_forever,
         embedding=None,
     )
 
@@ -199,7 +201,7 @@ async def _seed_lifecycle(factory: async_sessionmaker[AsyncSession]) -> dict[str
             "长期保留的资助通知",
             publish_date=date(2025, 5, 1),
             content="长期保留的资助政策通知正文。",
-            is_pinned=True,
+            keep_forever=True,
         )
         referenced = _notice(
             "被办事清单引用的通知",

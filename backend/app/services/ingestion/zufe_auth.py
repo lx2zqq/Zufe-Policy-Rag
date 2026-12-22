@@ -122,7 +122,7 @@ def parse_cookie_header(cookie_header: str) -> list[dict[str, Any]]:
     if raw.lower().startswith("cookie:"):
         raw = raw[7:].strip()
     if not raw:
-        raise ZufeAuthError("Cookie 请求头不能为空")
+        raise ZufeAuthError("登录凭证不能为空")
 
     cookies: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
@@ -151,7 +151,7 @@ def parse_cookie_header(cookie_header: str) -> list[dict[str, Any]]:
         cookies.append(current)
 
     if not cookies:
-        raise ZufeAuthError("未从 Cookie 中解析到任何有效条目")
+        raise ZufeAuthError("未从粘贴内容中识别出有效的登录凭证，请确认复制完整")
     return cookies
 
 
@@ -275,7 +275,7 @@ async def verify_zufe_cookies(cookies: list[dict[str, Any]]) -> None:
         cookie for cookie in cookies if str(cookie.get("name") or "").strip()
     ]
     if not usable_cookies:
-        raise ZufeAuthError("没有可用于探活的 Cookie")
+        raise ZufeAuthError("没有可用于验证的登录凭证")
 
     try:
         async with httpx.AsyncClient(
@@ -297,11 +297,11 @@ async def verify_zufe_cookies(cookies: list[dict[str, Any]]) -> None:
 
     location = response.headers.get("location", "")
     if _is_auth_url(location) or _is_auth_url(str(response.url)):
-        raise ZufeAuthError("会话无效：请求被重定向到统一身份认证")
+        raise ZufeAuthError("登录凭证已失效：页面跳转到了统一身份认证")
     if response.status_code != 200:
-        raise ZufeAuthError(f"会话无效：登录页返回 HTTP {response.status_code}")
+        raise ZufeAuthError(f"登录凭证已失效：登录页返回 HTTP {response.status_code}")
     if _looks_like_cas_login_page(response.text):
-        raise ZufeAuthError("会话无效：登录页内容仍包含统一身份认证入口")
+        raise ZufeAuthError("登录凭证已失效：登录页内容仍包含统一身份认证入口")
 
 
 def _login_completed(current_url: str, portal_url: str) -> bool:

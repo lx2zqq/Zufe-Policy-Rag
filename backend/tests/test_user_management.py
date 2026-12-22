@@ -641,8 +641,8 @@ async def test_admin_updates_notice_auth_session(
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["auth_expired"] is False
-        assert body["auth_message"] == "登录会话已手动更新"
-        assert body["message"] == "登录会话已手动更新"
+        assert body["auth_message"] == "教务处登录凭证已保存"
+        assert body["message"] == "教务处登录凭证已保存"
 
         saved = json.loads(auth_path.read_text(encoding="utf-8"))
         assert saved["cookies"][0]["name"] == "JSESSIONID"
@@ -666,7 +666,7 @@ async def test_admin_updates_notice_auth_session(
     assert captured
     sync_state = json.loads(state_path.read_text(encoding="utf-8"))
     assert sync_state["auth_expired"] is False
-    assert sync_state["auth_message"] == "登录会话已手动更新"
+    assert sync_state["auth_message"] == "教务处登录凭证已保存"
 
 
 @pytest.mark.asyncio

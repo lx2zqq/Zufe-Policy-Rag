@@ -186,6 +186,7 @@ async def convert_policy_to_notice(
     source_portal: str | None = None,
     source_url: str | None = None,
     is_pinned: bool = False,
+    keep_forever: bool = False,
 ) -> ConversionResult:
     """把政策文档转为通知快照，删除政策及其切片与版本关系。"""
 
@@ -247,6 +248,7 @@ async def convert_policy_to_notice(
         attachment_links=attachment_links,
         is_expired=False,
         is_pinned=is_pinned,
+        keep_forever=keep_forever,
         embedding=None,
     )
     session.add(notice)

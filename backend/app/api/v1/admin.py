@@ -191,6 +191,7 @@ def _notice_item(notice: NoticeSnapshot) -> NoticeListItem:
         attachment_links=list(notice.attachment_links or []),
         is_expired=notice.is_expired,
         is_pinned=notice.is_pinned,
+        keep_forever=notice.keep_forever,
     )
 
 
@@ -452,6 +453,7 @@ async def convert_policy_to_notice_endpoint(
         source_portal=payload.source_portal,
         source_url=payload.source_url,
         is_pinned=payload.is_pinned,
+        keep_forever=payload.keep_forever,
     )
     notice_id = result.notice.id if result.notice is not None else None
     if notice_id is None:
@@ -1081,7 +1083,7 @@ async def update_notice_auth_session(
         raise AppError(
             422,
             "INVALID_AUTH_SESSION",
-            f"登录会话校验失败：{exc}",
+            f"登录凭证验证未通过：{exc}",
         ) from exc
 
     target = resolve_auth_state_path()
@@ -1098,14 +1100,14 @@ async def update_notice_auth_session(
         raise AppError(
             500,
             "AUTH_SESSION_SAVE_FAILED",
-            "登录会话保存失败，请稍后重试",
+            "教务处登录凭证保存失败，请稍后重试",
         ) from exc
 
     state = service.mark_auth_session_refreshed()
     return _sync_status_response(
         service,
         state,
-        message="登录会话已手动更新",
+        message="教务处登录凭证已保存",
     )
 
 
@@ -1179,6 +1181,7 @@ async def create_notice(
         is_expired=payload.is_expired,
         is_expired_override=True if payload.is_expired else None,
         is_pinned=payload.is_pinned,
+        keep_forever=payload.keep_forever,
     )
     db.add(notice)
     await db.flush()
@@ -1246,6 +1249,7 @@ async def patch_notice(
             "attachment_links",
             "is_expired",
             "is_pinned",
+            "keep_forever",
         }:
             if value is None:
                 raise AppError(422, "INVALID_NOTICE_FIELD", f"{field_name} 不能置空")
