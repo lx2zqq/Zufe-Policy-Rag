@@ -68,6 +68,7 @@ const syncStatusError = ref('')
 const busyAction = ref<'rebuild' | 'sync' | null>(null)
 const activeTab = ref<TabKey>(readRouteTab() ?? DEFAULT_TAB)
 const feedbackAdminRef = ref<InstanceType<typeof FeedbackAdmin> | null>(null)
+const adminTabsRef = ref<HTMLElement | null>(null)
 const authRetryLoading = ref(false)
 const authRetryError = ref('')
 
@@ -324,9 +325,12 @@ async function handleKpiClick(key: HealthKpiKey): Promise<void> {
     selectTab('feedbacks')
     await nextTick()
     feedbackAdminRef.value?.focusPending()
+    adminTabsRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     return
   }
   selectTab('users')
+  await nextTick()
+  adminTabsRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 async function handleRebuild(): Promise<void> {
@@ -428,7 +432,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
         @kpi-click="handleKpiClick"
       />
 
-      <nav class="admin-tabs" aria-label="管理模块">
+      <nav ref="adminTabsRef" class="admin-tabs" aria-label="管理模块">
         <button
           v-for="tab in tabs"
           :key="tab.key"
@@ -474,6 +478,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
   max-width: 100%;
   padding: 3px;
   margin: 18px 0 16px;
+  scroll-margin-top: calc(var(--nav-height, 56px) + 12px);
   overflow-x: auto;
   background: rgba(16, 24, 40, 0.045);
   border-radius: 999px;

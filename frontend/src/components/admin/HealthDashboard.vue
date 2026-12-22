@@ -252,7 +252,6 @@ const metrics = computed<KpiItem[]>(() => {
   <section class="health-board">
     <header class="health-head">
       <div class="health-title">
-        <span class="health-kicker">管理概览</span>
         <div class="health-title-row">
           <h2>运行概览</h2>
           <span v-if="report" class="health-stamp">
@@ -514,31 +513,11 @@ const metrics = computed<KpiItem[]>(() => {
   min-width: 0;
 }
 
-.health-kicker {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  letter-spacing: 0.06em;
-}
-
-.health-kicker::before {
-  width: 5px;
-  height: 5px;
-  content: '';
-  background: var(--success);
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px rgba(47, 125, 91, 0.08);
-}
-
 .health-title-row {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
   align-items: baseline;
-  margin-top: 3px;
 }
 
 .health-title-row h2 {
