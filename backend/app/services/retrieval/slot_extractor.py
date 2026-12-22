@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 
 from app.services.retrieval.types import Intent, QuerySlots
 
@@ -23,6 +24,19 @@ QUOTED_TITLE_RE = re.compile(r"《[^》]*》")
 # 文号括号内的年份不是年级，政策标题中的身份词也不代表提问者身份。
 DOC_NUMBER_PAREN_RE = re.compile(
     r"[（(][^（）()]{0,80}[〔\[（(]\s*(?:19|20)\d{2}\s*[〕\]）)][^（）()]{0,30}号[）)]"
+)
+# 单独的文号（如“浙财大〔2025〕302号”）同样不参与历史年份判定。
+BARE_DOC_NUMBER_RE = re.compile(
+    r"[^\s，。！？；、]{0,12}[〔\[（(]\s*(?:19|20)\d{2}\s*[〕\]）)]\s*第?\d+\s*号"
+)
+COHORT_RE = re.compile(r"(?<!\d)(?:(?:19|20)\d{2}|\d{2})\s*届")
+HISTORICAL_NOTICE_KEYWORDS = (
+    "去年",
+    "前年",
+    "往年",
+    "往期",
+    "历年",
+    "上一学年",
 )
 # “攻读/报考研究生”等表达描述目标，不代表提问者当前身份。
 GRADUATE_TARGET_RE = re.compile(
@@ -190,6 +204,7 @@ def extract_slots(
         policy_topic=topic,
         time_ref=time_ref,
         intent=intent,
+        include_historical_notices=has_historical_notice_intent(text),
     )
 
 
@@ -226,7 +241,44 @@ _normalize_student_type = normalize_student_type
 
 def _mask_titles_and_doc_numbers(text: str) -> str:
     masked = QUOTED_TITLE_RE.sub(lambda match: " " * len(match.group(0)), text)
-    return DOC_NUMBER_PAREN_RE.sub(lambda match: " " * len(match.group(0)), masked)
+    masked = DOC_NUMBER_PAREN_RE.sub(lambda match: " " * len(match.group(0)), masked)
+    return BARE_DOC_NUMBER_RE.sub(lambda match: " " * len(match.group(0)), masked)
+
+
+def _mask_historical_noise(text: str) -> str:
+    """屏蔽书名号、文号与入学年级/届别，避免其中的年份误判为往期意图。"""
+
+    masked = _mask_titles_and_doc_numbers(text)
+    masked = GRADE_RE.sub(lambda match: " " * len(match.group(0)), masked)
+    return COHORT_RE.sub(lambda match: " " * len(match.group(0)), masked)
+
+
+def _current_academic_year_start(today: date) -> int:
+    # 9 月进入新学年；其余月份仍属于上一年开学的学年。
+    return today.year if today.month >= 9 else today.year - 1
+
+
+def has_historical_notice_intent(
+    question: str,
+    *,
+    today: date | None = None,
+) -> bool:
+    """判断问题是否明确指向往期/历史学年通知。"""
+
+    text = (question or "").strip()
+    if not text:
+        return False
+    masked = _mask_historical_noise(text)
+    if any(keyword in masked for keyword in HISTORICAL_NOTICE_KEYWORDS):
+        return True
+    current_start = _current_academic_year_start(today or date.today())
+    for match in ACADEMIC_YEAR_RE.finditer(masked):
+        if int(match.group(1)) < current_start:
+            return True
+    for match in YEAR_RE.finditer(masked):
+        if int(match.group(1)) < current_start:
+            return True
+    return False
 
 
 def _mask_graduate_targets(text: str) -> str:

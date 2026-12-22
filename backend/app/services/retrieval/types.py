@@ -232,7 +232,7 @@ Intent = Literal[
     "notice_query",
     "process_query",
 ]
-SourceType = Literal["正式政策", "时效通知", "办事指南", "校历"]
+SourceType = Literal["正式政策", "时效通知", "办事指南", "校历", "官网实时检索"]
 
 
 @dataclass(slots=True)
@@ -244,6 +244,8 @@ class QuerySlots:
     policy_topic: str | None = None
     time_ref: str | None = None
     intent: Intent = "policy_qa"
+    # 用户明确询问往年/往期情况时，G2 按需穿透检索已归档通知。
+    include_historical_notices: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -252,6 +254,7 @@ class QuerySlots:
             "policy_topic": self.policy_topic,
             "time_ref": self.time_ref,
             "intent": self.intent,
+            "include_historical_notices": self.include_historical_notices,
         }
 
 
@@ -378,6 +381,12 @@ class Evidence:
             lines.append(f"发布日期：{self.publish_date}")
         if self.is_expired:
             lines.append("时效状态：已过期，仅可作为历史参考")
+            if self.source_type in {"时效通知", "办事指南", "校历"}:
+                lines.append("来源说明：该信息来自往期归档通知，本年度请以最新正式通知为准")
+        if self.source_type == "官网实时检索" or self.status == "external_web":
+            lines.append(
+                "来源：学校官网公开页面实时检索（未入本地核验库，请以学校最新正式通知为准）"
+            )
         lines.append(f"内容：{self.content}")
         return "\n".join(lines)
 
@@ -462,11 +471,12 @@ def evidence_identity_key(evidence: Evidence) -> tuple[Any, ...]:
 
 
 def summarize_evidence_counts(evidence: list[Evidence]) -> dict[str, int]:
-    """按证据去重键统计入池的正式政策条款数与通知/指南/校历数。"""
+    """按证据去重键统计入池的正式政策条款、通知/指南/校历与官网实时检索数。"""
 
     seen: set[tuple[Any, ...]] = set()
     policy = 0
     notice = 0
+    web = 0
     for item in evidence:
         key = evidence_identity_key(item)
         if key in seen:
@@ -474,13 +484,18 @@ def summarize_evidence_counts(evidence: list[Evidence]) -> dict[str, int]:
         seen.add(key)
         if item.source_type == "正式政策":
             policy += 1
+        elif item.source_type == "官网实时检索":
+            web += 1
         else:
             notice += 1
-    return {
+    counts = {
         "policy": policy,
         "notice": notice,
-        "total": policy + notice,
+        "total": policy + notice + web,
     }
+    if web:
+        counts["web"] = web
+    return counts
 
 
 def channel_failed(channel: dict[str, Any]) -> bool:

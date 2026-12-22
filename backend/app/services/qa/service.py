@@ -88,8 +88,9 @@ class QAService:
         retriever_factory: Any = HybridRetriever,
         version_resolver: VersionResolver | None = None,
         registry_factory: Callable[[], Any] = build_default_registry,
-        agent_max_steps: int = 4,
+        agent_max_steps: int = 6,
         session_factory: Any = None,
+        disable_web_search: bool = False,
     ) -> None:
         self.deepseek = deepseek
         self.embedding = embedding
@@ -99,6 +100,7 @@ class QAService:
         self.version_resolver = version_resolver or VersionResolver()
         self.registry_factory = registry_factory
         self.agent_max_steps = agent_max_steps
+        self.disable_web_search = disable_web_search
         # 独立会话工厂供后台标题精炼与流式解耦任务使用，避免阻塞主请求事务。
         self.session_factory = session_factory
         self._background_tasks: set[asyncio.Task[Any]] = set()

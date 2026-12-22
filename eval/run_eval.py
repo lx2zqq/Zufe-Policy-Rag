@@ -783,6 +783,8 @@ def parse_modes(raw: str) -> list[str]:
 
 
 async def _run(args: argparse.Namespace) -> int:
+    # 离线评测默认关闭官网实时检索，确保结果可复现且不触发外网请求。
+    os.environ["OFFICIAL_WEB_SEARCH_ENABLED"] = "false"
     dataset_path = Path(args.dataset).resolve()
     records = load_dataset(dataset_path)
     records = records[: args.limit] if args.limit else records
@@ -830,6 +832,7 @@ async def _run(args: argparse.Namespace) -> int:
                 embedding=clients.embedding,
                 reranker=clients.reranker,
                 bm25=bm25_index,
+                disable_web_search=True,
             ),
             "clients": clients,
             "judge_client": judge_client,

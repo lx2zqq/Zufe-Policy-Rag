@@ -11,7 +11,7 @@ QaMode = Literal["G0", "G1", "G2", "G3"]
 QaRecordStatus = Literal["streaming", "completed", "aborted", "failed"]
 RequestQaMode = Literal["AUTO", "G0", "G1", "G2", "G3"]
 AblationMode = Literal["A1", "A2", "A3"]
-SourceType = Literal["正式政策", "时效通知", "办事指南", "校历"]
+SourceType = Literal["正式政策", "时效通知", "办事指南", "校历", "官网实时检索"]
 
 
 class AskRequest(BaseModel):

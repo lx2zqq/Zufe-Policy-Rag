@@ -1,0 +1,775 @@
+"""Phase 1–3 回归：通知三态筛选、往期穿透、官网限域检索与护栏。"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.main import create_app
+from app.models.base import Base
+from app.models.notice import NoticeSnapshot
+from app.services.agent import tools as tools_module
+from app.services.agent.planner_executor import PlannerExecutor
+from app.services.agent.prompts import PLANNER_SYSTEM_PROMPT, build_planner_messages
+from app.services.agent.state import AgentState
+from app.services.agent.tools import ToolContext, build_default_registry
+from app.services.llm.client import CallMetadata
+from app.services.llm.deepseek import ChatResult
+from app.services.qa.pipelines import EXTERNAL_WEB_WARNING
+from app.services.qa.service import QAService
+from app.services.retrieval.hybrid_retriever import HybridRetriever
+from app.services.retrieval.official_web_search import (
+    ALLOWED_OFFICIAL_DOMAINS,
+    OfficialWebResult,
+    OfficialWebSearchOutcome,
+    is_allowed_official_url,
+    search_official_web,
+)
+from app.services.retrieval.slot_extractor import (
+    extract_slots,
+    has_historical_notice_intent,
+)
+from app.services.retrieval.types import (
+    Evidence,
+    QuerySlots,
+    RetrievalBundle,
+    VersionContext,
+)
+from app.services.retrieval.version_resolver import VersionResolver
+
+
+class _ScriptedDeepSeek:
+    is_configured = True
+    model = "fake-deepseek"
+
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = list(responses)
+
+    async def chat(self, messages: list[dict[str, str]], **_: Any) -> ChatResult:
+        content = self.responses.pop(0) if self.responses else "[]"
+        return ChatResult(
+            content=content,
+            metadata=CallMetadata(
+                provider="deepseek",
+                model=self.model,
+                latency_ms=1,
+                prompt_tokens=10,
+                completion_tokens=5,
+            ),
+        )
+
+
+class _EmptyRetriever:
+    def __init__(self) -> None:
+        self.include_expired_calls: list[bool] = []
+
+    async def retrieve(
+        self,
+        question: str,
+        slots: QuerySlots,
+        version_context: Any,
+    ) -> RetrievalBundle:
+        return RetrievalBundle(trace={"mode": "fake_g2", "include_notices": True})
+
+    async def retrieve_policy_only(
+        self,
+        question: str,
+        slots: QuerySlots,
+        version_context: Any,
+        *,
+        top_k: int | None = None,
+        original_question: str | None = None,
+    ) -> RetrievalBundle:
+        return RetrievalBundle(trace={"mode": "fake_policy_only"})
+
+    async def retrieve_notices_only(
+        self,
+        question: str,
+        *,
+        slots: QuerySlots,
+        include_expired: bool = False,
+        notice_type: str | None = None,
+        top_k: int | None = None,
+    ) -> RetrievalBundle:
+        self.include_expired_calls.append(include_expired)
+        return RetrievalBundle(
+            trace={
+                "mode": "fake_notices_only",
+                "include_expired": include_expired,
+                "notice_type": notice_type,
+            }
+        )
+
+
+def _g3_tool_call(tool_name: str, tool_args: dict[str, Any]) -> str:
+    return json.dumps(
+        {
+            "thought": f"调用 {tool_name}",
+            "action": "tool",
+            "tool_name": tool_name,
+            "tool_args": tool_args,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _g3_final_call() -> str:
+    return json.dumps(
+        {
+            "thought": "结束规划",
+            "action": "final",
+            "tool_name": None,
+            "tool_args": {},
+        },
+        ensure_ascii=False,
+    )
+
+
+@pytest_asyncio.fixture
+async def db_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    yield factory
+    await engine.dispose()
+
+
+@asynccontextmanager
+async def _api_client(
+    factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncClient]:
+    app = create_app()
+
+    async def override_get_db() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def web_search_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "official_web_search_enabled", True)
+    monkeypatch.setattr(settings, "official_web_search_api_key", "test-key")
+    monkeypatch.setattr(settings, "official_web_search_provider", "tavily")
+    monkeypatch.setattr(settings, "official_web_search_base_url", "")
+    monkeypatch.setattr(settings, "official_web_search_timeout_seconds", 1.0)
+    monkeypatch.setattr(settings, "official_web_search_max_results", 5)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.zufe.edu.cn/",
+        "https://jwc.zufe.edu.cn/info/1.htm",
+        "http://xsgl.zufe.edu.cn/notice",
+        "https://open.zufe.edu.cn/xxgk/item",
+        "https://news.jwc.zufe.edu.cn/a",
+        "https://sub.xsgl.zufe.edu.cn/b",
+        "https://a.b.open.zufe.edu.cn/c",
+    ],
+)
+def test_is_allowed_official_url_accepts_whitelist(url: str) -> None:
+    assert is_allowed_official_url(url) is True
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://news.zufe.edu.cn/a",
+        "https://art.zufe.edu.cn/a",
+        "https://zufe.edu.cn/a",
+        "https://jwc.zufe.edu.cn.attacker.com/a",
+        "https://www.zufe.edu.cn.evil.com/a",
+        "https://jwc.zufe.edu.cn@evil.com/a",
+        "https://user@jwc.zufe.edu.cn/a",
+        "https://evil.com/jwc.zufe.edu.cn",
+        "ftp://jwc.zufe.edu.cn/a",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "",
+        "not-a-url",
+    ],
+)
+def test_is_allowed_official_url_rejects_spoofed(url: str) -> None:
+    assert is_allowed_official_url(url) is False
+
+
+@pytest.mark.asyncio
+async def test_search_official_web_filters_non_whitelisted_results(
+    web_search_settings: None,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "教务处转专业通知",
+                        "url": "https://jwc.zufe.edu.cn/info/1.htm",
+                        "content": "转专业申请安排",
+                        "score": 0.9,
+                    },
+                    {
+                        "title": "伪造后缀",
+                        "url": "https://jwc.zufe.edu.cn.evil.com/a",
+                        "content": "bad",
+                        "score": 0.8,
+                    },
+                    {
+                        "title": "合法子域",
+                        "url": "https://news.jwc.zufe.edu.cn/a",
+                        "content": "sub",
+                        "score": 0.7,
+                    },
+                    {
+                        "title": "其他子站",
+                        "url": "https://art.zufe.edu.cn/a",
+                        "content": "other",
+                        "score": 0.6,
+                    },
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        outcome = await search_official_web("转专业", client=client)
+
+    assert outcome.status == "ok"
+    assert [item.url for item in outcome.results] == [
+        "https://jwc.zufe.edu.cn/info/1.htm",
+        "https://news.jwc.zufe.edu.cn/a",
+    ]
+    assert captured["payload"]["include_domains"] == list(ALLOWED_OFFICIAL_DOMAINS)
+
+
+@pytest.mark.asyncio
+async def test_search_official_web_serper_uses_site_query_and_filters(
+    monkeypatch: pytest.MonkeyPatch,
+    web_search_settings: None,
+) -> None:
+    monkeypatch.setattr(settings, "official_web_search_provider", "serper")
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "organic": [
+                    {
+                        "title": "学生处通知",
+                        "link": "https://xsgl.zufe.edu.cn/a",
+                        "snippet": "内容",
+                    },
+                    {
+                        "title": "无关站点",
+                        "link": "https://example.com/a",
+                        "snippet": "bad",
+                    },
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        outcome = await search_official_web("奖学金", client=client)
+
+    assert outcome.status == "ok"
+    assert [item.url for item in outcome.results] == ["https://xsgl.zufe.edu.cn/a"]
+    query_text = captured["payload"]["q"]
+    for domain in ALLOWED_OFFICIAL_DOMAINS:
+        assert f"site:{domain}" in query_text
+
+
+@pytest.mark.asyncio
+async def test_search_official_web_degrades_on_timeout_and_missing_key(
+    monkeypatch: pytest.MonkeyPatch,
+    web_search_settings: None,
+) -> None:
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(timeout_handler)
+    ) as client:
+        outcome = await search_official_web("转专业", client=client)
+    assert outcome.status == "error"
+    assert outcome.results == []
+    assert outcome.error
+
+    monkeypatch.setattr(settings, "official_web_search_api_key", "")
+    no_key = await search_official_web("转专业")
+    assert no_key.status == "disabled"
+    assert no_key.results == []
+
+
+def test_historical_notice_intent_detection() -> None:
+    fixed_today = date(2026, 12, 22)
+    assert has_historical_notice_intent("去年转专业有什么要求", today=fixed_today)
+    assert has_historical_notice_intent("2025年奖学金名单在哪里看", today=fixed_today)
+    assert has_historical_notice_intent(
+        "2024-2025学年转专业通知",
+        today=fixed_today,
+    )
+    assert has_historical_notice_intent("往期名额安排", today=fixed_today)
+    assert has_historical_notice_intent("上一学年评奖评优办法", today=fixed_today)
+    # 入学年级、文号年份与书名号内年份不误触发。
+    assert not has_historical_notice_intent("2023级本科生转专业条件", today=fixed_today)
+    assert not has_historical_notice_intent(
+        "浙财大〔2025〕302号文件怎么规定",
+        today=fixed_today,
+    )
+    assert not has_historical_notice_intent(
+        "《2025年奖学金评定办法》",
+        today=fixed_today,
+    )
+    assert not has_historical_notice_intent("2026年转专业通知", today=fixed_today)
+    assert extract_slots("去年转专业通知").include_historical_notices is True
+    assert extract_slots("2023级本科生转专业").include_historical_notices is False
+
+
+@pytest.mark.asyncio
+async def test_g2_retrieval_penetrates_expired_notices_for_historical_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retriever = HybridRetriever(
+        session=None,  # type: ignore[arg-type]
+        embedding_client=None,
+        reranker=None,
+        deepseek=None,
+    )
+    captured: list[bool] = []
+
+    async def fake_policy(*_: Any, **__: Any) -> tuple[list[Any], dict[str, Any]]:
+        return [], {"status": "fake_policy"}
+
+    async def fake_notices(
+        question: str,
+        query_embedding: list[float] | None,
+        *,
+        slots: QuerySlots,
+        include_expired: bool = False,
+        notice_type: str | None = None,
+    ) -> tuple[list[Any], dict[str, Any]]:
+        captured.append(include_expired)
+        return [], {"include_expired": include_expired}
+
+    monkeypatch.setattr(retriever, "_retrieve_policy", fake_policy)
+    monkeypatch.setattr(retriever, "_retrieve_notices", fake_notices)
+
+    historical_slots = extract_slots("去年转专业通知")
+    assert historical_slots.include_historical_notices is True
+    await retriever.retrieve("去年转专业通知", historical_slots, VersionContext())
+
+    normal_slots = extract_slots("今年转专业通知")
+    assert normal_slots.include_historical_notices is False
+    await retriever.retrieve("今年转专业通知", normal_slots, VersionContext())
+
+    assert captured == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_g3_notice_tool_maps_only_active_to_include_expired(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    retriever = _EmptyRetriever()
+    registry = build_default_registry()
+    async with db_factory() as session:
+        context = ToolContext(
+            db=session,
+            retriever=retriever,
+            version_resolver=VersionResolver(),
+        )
+        state = AgentState(question="去年转专业通知", slots=QuerySlots())
+        await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "去年转专业通知", "only_active": False},
+            state=state,
+            context=context,
+        )
+        await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "转专业通知"},
+            state=state,
+            context=context,
+        )
+
+    assert retriever.include_expired_calls == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_g3_historical_no_evidence_requires_archived_notice_search(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    registry = build_default_registry()
+    question = "去年转专业通知在哪里看"
+    slots = QuerySlots(include_historical_notices=True, intent="notice_query")
+    async with db_factory() as session:
+        context = ToolContext(
+            db=session,
+            retriever=_EmptyRetriever(),
+            version_resolver=VersionResolver(),
+        )
+        # 只查 only_active=true 就 final：往期通知尚未检索，应触发 G2 兜底。
+        premature = await PlannerExecutor(
+            deepseek=_ScriptedDeepSeek(
+                [
+                    _g3_tool_call("search_policy", {"query": "去年转专业通知"}),
+                    _g3_tool_call(
+                        "search_notices_and_calendar",
+                        {"query": "去年转专业通知"},
+                    ),
+                    _g3_final_call(),
+                ]
+            ),
+            registry=registry,
+        ).run(AgentState(question=question, slots=slots), context=context)
+        assert premature.fallback_to_g2 is True
+
+        # 补查 only_active=false 往期归档后，可正常按无依据收敛。
+        converged = await PlannerExecutor(
+            deepseek=_ScriptedDeepSeek(
+                [
+                    _g3_tool_call("search_policy", {"query": "去年转专业通知"}),
+                    _g3_tool_call(
+                        "search_notices_and_calendar",
+                        {"query": "去年转专业通知", "only_active": False},
+                    ),
+                    _g3_final_call(),
+                ]
+            ),
+            registry=registry,
+        ).run(AgentState(question=question, slots=slots), context=context)
+        assert converged.fallback_to_g2 is False
+        assert converged.state.trace_steps[-1].summary == "已完成检索，未找到相关依据"
+
+
+def test_official_web_tool_visibility_and_planner_guardrails(
+    monkeypatch: pytest.MonkeyPatch,
+    web_search_settings: None,
+) -> None:
+    registry = build_default_registry()
+    state = AgentState(question="校园卡丢了怎么办", slots=QuerySlots())
+    enabled_ctx = ToolContext(
+        db=None,  # type: ignore[arg-type]
+        retriever=None,
+        version_resolver=None,  # type: ignore[arg-type]
+    )
+    disabled_ctx = ToolContext(
+        db=None,  # type: ignore[arg-type]
+        retriever=None,
+        version_resolver=None,  # type: ignore[arg-type]
+        disable_web_search=True,
+    )
+
+    enabled_payload = json.loads(
+        build_planner_messages(state, registry, context=enabled_ctx)[1]["content"]
+    )
+    assert any(
+        tool["name"] == "search_official_web"
+        for tool in enabled_payload["available_tools"]
+    )
+
+    disabled_payload = json.loads(
+        build_planner_messages(state, registry, context=disabled_ctx)[1]["content"]
+    )
+    assert all(
+        tool["name"] != "search_official_web"
+        for tool in disabled_payload["available_tools"]
+    )
+
+    monkeypatch.setattr(settings, "official_web_search_api_key", "")
+    assert not registry.is_available("search_official_web", enabled_ctx)
+
+    monkeypatch.setattr(settings, "official_web_search_api_key", "test-key")
+    monkeypatch.setattr(settings, "official_web_search_enabled", False)
+    assert not registry.is_available("search_official_web", enabled_ctx)
+
+    assert "最多执行 6 个工具步骤" in PLANNER_SYSTEM_PROMPT
+    assert "only_active=false" in PLANNER_SYSTEM_PROMPT
+    assert "search_official_web" in PLANNER_SYSTEM_PROMPT
+    assert PlannerExecutor(deepseek=None, registry=registry).max_steps == 6
+    assert AgentState(question="x", slots=QuerySlots()).max_steps == 6
+
+
+@pytest.mark.asyncio
+async def test_g3_official_web_hit_generates_answer_with_warning(
+    db_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    web_search_settings: None,
+) -> None:
+    web_calls: list[str] = []
+
+    async def fake_web_search(query: str) -> OfficialWebSearchOutcome:
+        web_calls.append(query)
+        return OfficialWebSearchOutcome(
+            status="ok",
+            provider="tavily",
+            results=[
+                OfficialWebResult(
+                    title="关于校园卡补办的通知",
+                    url="https://xsgl.zufe.edu.cn/notice/card.htm",
+                    content="校园卡遗失后可携身份证件到学生事务大厅申请补办。",
+                    score=0.93,
+                )
+            ],
+        )
+
+    monkeypatch.setattr(tools_module, "search_official_web", fake_web_search)
+    retriever = _EmptyRetriever()
+    service = QAService(
+        deepseek=_ScriptedDeepSeek(
+            [
+                _g3_tool_call("search_policy", {"query": "校园卡补办"}),
+                _g3_tool_call("search_notices_and_calendar", {"query": "校园卡补办"}),
+                _g3_tool_call("search_official_web", {"query": "校园卡补办"}),
+                _g3_final_call(),
+                "根据官网公开页面信息[1]，请以学校最新通知为准。",
+            ]
+        ),
+        embedding=None,
+        reranker=None,
+        retriever_factory=lambda *args, **kwargs: retriever,
+    )
+    async with db_factory() as session:
+        result = await service.evaluate(
+            session,
+            question="校园卡遗失如何补办？",
+            mode="G3",
+            student_type="本科生",
+        )
+
+    assert web_calls == ["校园卡补办"]
+    assert result.is_abstained is False
+    assert result.citations
+    assert result.citations[0]["source_type"] == "官网实时检索"
+    assert result.citations[0]["status"] == "external_web"
+    assert result.citations[0]["source_url"] == "https://xsgl.zufe.edu.cn/notice/card.htm"
+    assert EXTERNAL_WEB_WARNING in result.warnings
+    assert result.trace["evidence_counts"]["web"] == 1
+    steps = result.trace["agent"]["steps"]
+    assert any(step.get("tool_name") == "search_official_web" for step in steps)
+    assert result.trace["fallback_to_g2"] is False
+
+
+@pytest.mark.asyncio
+async def test_g3_official_web_empty_abstains_without_fallback(
+    db_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    web_search_settings: None,
+) -> None:
+    async def fake_web_search(query: str) -> OfficialWebSearchOutcome:
+        return OfficialWebSearchOutcome(status="empty", provider="tavily")
+
+    monkeypatch.setattr(tools_module, "search_official_web", fake_web_search)
+    service = QAService(
+        deepseek=_ScriptedDeepSeek(
+            [
+                _g3_tool_call("search_policy", {"query": "校园卡补办"}),
+                _g3_tool_call("search_notices_and_calendar", {"query": "校园卡补办"}),
+                _g3_tool_call("search_official_web", {"query": "校园卡补办"}),
+                _g3_final_call(),
+            ]
+        ),
+        embedding=None,
+        reranker=None,
+        retriever_factory=lambda *args, **kwargs: _EmptyRetriever(),
+    )
+    async with db_factory() as session:
+        result = await service.evaluate(
+            session,
+            question="校园卡遗失如何补办？",
+            mode="G3",
+            student_type="本科生",
+        )
+
+    assert result.is_abstained is True
+    assert result.citations == []
+    assert result.trace["fallback_to_g2"] is False
+    assert result.trace["agent"]["fallback_to_g2"] is False
+    assert result.warnings == []
+    last_planner = [
+        step
+        for step in result.trace["agent"]["steps"]
+        if step.get("phase") == "planner"
+    ][-1]
+    assert last_planner["summary"] == "已完成检索，未找到相关依据"
+
+
+def test_evidence_prompt_blocks_mark_archived_and_external_sources() -> None:
+    expired = Evidence(
+        index=1,
+        source_type="时效通知",
+        content="旧通知内容",
+        doc_title="往期转专业通知",
+        is_expired=True,
+    )
+    expired_block = expired.to_prompt_block()
+    assert "仅可作为历史参考" in expired_block
+    assert "该信息来自往期归档通知，本年度请以最新正式通知为准" in expired_block
+
+    web = Evidence(
+        index=2,
+        source_type="官网实时检索",
+        content="官网通知内容",
+        doc_title="官网通知",
+        status="external_web",
+        source_url="https://jwc.zufe.edu.cn/info/1.htm",
+    )
+    web_block = web.to_prompt_block()
+    assert (
+        "来源：学校官网公开页面实时检索（未入本地核验库，请以学校最新正式通知为准）"
+        in web_block
+    )
+
+
+@pytest.mark.asyncio
+async def test_notices_three_state_filters_and_locate(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with db_factory() as session:
+        current = NoticeSnapshot(
+            title="本学期通知",
+            source_portal="jwc",
+            notice_type="notice",
+            source_url="https://jwc.zufe.edu.cn/state-current.htm",
+            publish_date=date(2026, 10, 1),
+            fetched_at=datetime(2026, 10, 1, tzinfo=UTC),
+            content="本学期通知正文",
+            attachment_links=[],
+            is_expired=False,
+        )
+        past_active = NoticeSnapshot(
+            title="往期未过期通知",
+            source_portal="jwc",
+            notice_type="notice",
+            source_url="https://jwc.zufe.edu.cn/state-past.htm",
+            publish_date=date(2025, 3, 1),
+            fetched_at=datetime(2025, 3, 1, tzinfo=UTC),
+            content="往期未过期正文",
+            attachment_links=[],
+            is_expired=False,
+        )
+        expired_recent = NoticeSnapshot(
+            title="近期过期通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/state-expired-recent.htm",
+            publish_date=date(2026, 9, 10),
+            fetched_at=datetime(2026, 9, 10, tzinfo=UTC),
+            content="近期过期正文",
+            attachment_links=[],
+            is_expired=True,
+        )
+        expired_old = NoticeSnapshot(
+            title="往期归档通知",
+            source_portal="xsgl",
+            notice_type="notice",
+            source_url="https://xsgl.zufe.edu.cn/state-expired-old.htm",
+            publish_date=date(2024, 1, 1),
+            fetched_at=datetime(2024, 1, 1, tzinfo=UTC),
+            content="往期归档正文",
+            attachment_links=[],
+            is_expired=True,
+        )
+        session.add_all([current, past_active, expired_recent, expired_old])
+        await session.commit()
+        ids = {
+            "current": current.id,
+            "past_active": past_active.id,
+            "expired_recent": expired_recent.id,
+            "expired_old": expired_old.id,
+        }
+
+    async with _api_client(db_factory) as client:
+        semester = await client.get(
+            "/api/v1/notices",
+            params={"only_active": True, "semester_only": True, "page_size": 20},
+        )
+        assert semester.status_code == 200
+        semester_body = semester.json()
+        assert [item["id"] for item in semester_body["items"]] == [ids["current"]]
+        assert semester_body["semester_start_date"] == "2026-09-01"
+
+        all_notices = await client.get(
+            "/api/v1/notices",
+            params={"only_active": False, "semester_only": False, "page_size": 20},
+        )
+        assert all_notices.status_code == 200
+        all_body = all_notices.json()
+        assert all_body["total"] == 4
+        assert all_body["semester_start_date"] is None
+        assert {item["id"] for item in all_body["items"]} == set(ids.values())
+
+        archive = await client.get(
+            "/api/v1/notices",
+            params={
+                "only_active": False,
+                "semester_only": False,
+                "expired_only": True,
+                "page_size": 20,
+            },
+        )
+        assert archive.status_code == 200
+        archive_body = archive.json()
+        assert archive_body["total"] == 2
+        assert [item["id"] for item in archive_body["items"]] == [
+            ids["expired_recent"],
+            ids["expired_old"],
+        ]
+        assert all(item["is_expired"] is True for item in archive_body["items"])
+        assert archive_body["semester_start_date"] is None
+
+        # 冲突参数下 expired_only 仍优先，仅返回往期归档。
+        conflicting = await client.get(
+            "/api/v1/notices",
+            params={
+                "only_active": True,
+                "semester_only": True,
+                "expired_only": True,
+                "page_size": 20,
+            },
+        )
+        assert conflicting.status_code == 200
+        assert conflicting.json()["total"] == 2
+
+        located = await client.get(
+            "/api/v1/notices",
+            params={
+                "page": 1,
+                "page_size": 1,
+                "expired_only": True,
+                "only_active": False,
+                "semester_only": False,
+                "locate_notice_id": ids["expired_old"],
+            },
+        )
+        assert located.status_code == 200
+        located_body = located.json()
+        assert located_body["page"] == 2
+        assert located_body["total"] == 2
+        assert located_body["items"][0]["id"] == ids["expired_old"]

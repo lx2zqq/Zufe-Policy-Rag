@@ -7,7 +7,7 @@ export type QaMode = 'G0' | 'G1' | 'G2' | 'G3'
 export type QaRecordStatus = 'streaming' | 'completed' | 'aborted' | 'failed'
 export type RequestQaMode = QaMode | 'AUTO'
 export type AblationMode = 'A1' | 'A2' | 'A3'
-export type CitationSourceType = '正式政策' | '时效通知' | '办事指南' | '校历'
+export type CitationSourceType = '正式政策' | '时效通知' | '办事指南' | '校历' | '官网实时检索'
 export type ClarificationSlot = 'grade' | 'student_type' | 'topic'
 
 export interface Citation {
@@ -112,6 +112,7 @@ export interface QaSessionDetailResponse {
 export interface EvidenceCounts {
   policy: number
   notice: number
+  web?: number
   total?: number
 }
 

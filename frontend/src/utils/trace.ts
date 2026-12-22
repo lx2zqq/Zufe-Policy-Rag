@@ -162,10 +162,15 @@ export function parseEvidenceCounts(value: unknown): EvidenceCounts | null {
   }
   const policy = hasPolicy ? Math.max(0, Math.floor(record.policy as number)) : 0
   const notice = hasNotice ? Math.max(0, Math.floor(record.notice as number)) : 0
+  const web =
+    typeof record.web === 'number' && Number.isFinite(record.web)
+      ? Math.max(0, Math.floor(record.web))
+      : 0
   return {
     policy,
     notice,
-    total: policy + notice,
+    web,
+    total: policy + notice + web,
   }
 }
 
@@ -173,6 +178,7 @@ export function evidenceCountsFromCitations(citations: Citation[]): EvidenceCoun
   const seen = new Set<string>()
   let policy = 0
   let notice = 0
+  let web = 0
   for (const item of citations) {
     const key = citationIdentityKey(item)
     if (seen.has(key)) {
@@ -181,6 +187,8 @@ export function evidenceCountsFromCitations(citations: Citation[]): EvidenceCoun
     seen.add(key)
     if (item.source_type === '正式政策') {
       policy += 1
+    } else if (item.source_type === '官网实时检索') {
+      web += 1
     } else {
       notice += 1
     }
@@ -188,7 +196,8 @@ export function evidenceCountsFromCitations(citations: Citation[]): EvidenceCoun
   return {
     policy,
     notice,
-    total: policy + notice,
+    web,
+    total: policy + notice + web,
   }
 }
 
@@ -246,6 +255,7 @@ function evidenceCountsFromAgentItems(items: unknown[]): EvidenceCounts {
   const seen = new Set<string>()
   let policy = 0
   let notice = 0
+  let web = 0
   items.forEach((raw, idx) => {
     const record = asRecord(raw)
     if (!record) {
@@ -265,6 +275,8 @@ function evidenceCountsFromAgentItems(items: unknown[]): EvidenceCounts {
     seen.add(key)
     if (sourceType === '正式政策') {
       policy += 1
+    } else if (sourceType === '官网实时检索') {
+      web += 1
     } else {
       notice += 1
     }
@@ -272,7 +284,8 @@ function evidenceCountsFromAgentItems(items: unknown[]): EvidenceCounts {
   return {
     policy,
     notice,
-    total: policy + notice,
+    web,
+    total: policy + notice + web,
   }
 }
 

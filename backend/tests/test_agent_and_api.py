@@ -575,6 +575,7 @@ async def test_tool_registry_schema_validation(api_db: async_sessionmaker[AsyncS
         "get_policy_clauses",
         "compare_policy_versions",
         "search_notices_and_calendar",
+        "search_official_web",
         "get_process_checklist",
         "ask_clarification",
     }

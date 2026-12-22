@@ -21,6 +21,7 @@ from app.services.agent.tools import (
     ToolValidationError,
 )
 from app.services.llm.client import CallMetadata
+from app.services.retrieval.official_web_search import official_web_search_available
 from app.services.retrieval.types import (
     Evidence,
     VersionContext,
@@ -36,6 +37,7 @@ _TOOL_DISPLAY_NAMES: dict[str, str] = {
     "get_policy_clauses": "条款读取",
     "compare_policy_versions": "版本对比",
     "search_notices_and_calendar": "通知检索",
+    "search_official_web": "官网实时检索",
     "get_process_checklist": "流程清单查询",
     "ask_clarification": "补充确认",
 }
@@ -66,7 +68,7 @@ class PlannerExecutor:
         *,
         deepseek: Any,
         registry: ToolRegistry,
-        max_steps: int = 4,
+        max_steps: int = 6,
     ) -> None:
         self.deepseek = deepseek
         self.registry = registry
@@ -85,11 +87,13 @@ class PlannerExecutor:
         consecutive_invalid_json = 0
         consecutive_tool_errors = 0
 
+        web_search_available = official_web_search_available(context)
         while state.step_count < state.max_steps and not state.final_ready:
             messages = build_planner_messages(
                 state,
                 self.registry,
                 prior_context=prior_context,
+                context=context,
             )
             started = time.perf_counter()
             try:
@@ -167,6 +171,7 @@ class PlannerExecutor:
                 elif _can_conclude_no_evidence_on_final(
                     state,
                     notices_disabled=context.disable_notices,
+                    web_search_available=web_search_available,
                 ):
                     state.add_trace(
                         phase="planner",
@@ -300,6 +305,7 @@ class PlannerExecutor:
             elif _can_conclude_no_evidence_on_max_steps(
                 state,
                 notices_disabled=context.disable_notices,
+                web_search_available=web_search_available,
             ):
                 state.final_ready = True
                 state.add_trace(
@@ -319,6 +325,7 @@ class PlannerExecutor:
             and not _can_conclude_no_evidence_on_final(
                 state,
                 notices_disabled=context.disable_notices,
+                web_search_available=web_search_available,
             )
         ):
             state.mark_fallback("未收集到可用于回答的依据")
@@ -328,13 +335,14 @@ class PlannerExecutor:
 
 
 def _has_unresolved_retrieval_error(state: AgentState) -> bool:
-    """检查政策与通知检索通道最后一次调用是否仍处于错误状态。"""
+    """检查政策、通知与官网检索最后一次调用是否仍处于错误状态。"""
 
     latest_status: dict[str, str] = {}
     for step in state.trace_steps:
         if step.phase == "tool" and step.tool_name in {
             "search_policy",
             "search_notices_and_calendar",
+            "search_official_web",
         }:
             latest_status[step.tool_name] = step.status
     return any(status == "error" for status in latest_status.values())
@@ -351,16 +359,27 @@ def _has_clean_policy_search(state: AgentState) -> bool:
 
 
 def _has_clean_notice_search(state: AgentState) -> bool:
+    for step in state.trace_steps:
+        if step.phase != "tool" or step.tool_name != "search_notices_and_calendar":
+            continue
+        if step.status == "skipped":
+            return True
+        if step.status != "empty" or step.arguments.get("notice_type") is not None:
+            continue
+        # 明确询问往期时必须实际检索过 only_active=false 的归档通知，才能按无依据收敛。
+        if state.slots.include_historical_notices and (
+            step.arguments.get("only_active") is not False
+        ):
+            continue
+        return True
+    return False
+
+
+def _has_clean_web_search(state: AgentState) -> bool:
     return any(
         step.phase == "tool"
-        and step.tool_name == "search_notices_and_calendar"
-        and (
-            step.status == "skipped"
-            or (
-                step.status == "empty"
-                and step.arguments.get("notice_type") is None
-            )
-        )
+        and step.tool_name == "search_official_web"
+        and step.status in {"empty", "skipped"}
         for step in state.trace_steps
     )
 
@@ -369,9 +388,12 @@ def _has_completed_no_evidence_searches(
     state: AgentState,
     *,
     notices_disabled: bool = False,
+    web_search_available: bool = False,
 ) -> bool:
-    return _has_clean_policy_search(state) and (
-        notices_disabled or _has_clean_notice_search(state)
+    return (
+        _has_clean_policy_search(state)
+        and (notices_disabled or _has_clean_notice_search(state))
+        and (not web_search_available or _has_clean_web_search(state))
     )
 
 
@@ -379,9 +401,14 @@ def _can_conclude_no_evidence_on_final(
     state: AgentState,
     *,
     notices_disabled: bool = False,
+    web_search_available: bool = False,
 ) -> bool:
     return not _has_unresolved_retrieval_error(state) and (
-        _has_completed_no_evidence_searches(state, notices_disabled=notices_disabled)
+        _has_completed_no_evidence_searches(
+            state,
+            notices_disabled=notices_disabled,
+            web_search_available=web_search_available,
+        )
     )
 
 
@@ -389,12 +416,14 @@ def _can_conclude_no_evidence_on_max_steps(
     state: AgentState,
     *,
     notices_disabled: bool = False,
+    web_search_available: bool = False,
 ) -> bool:
     return (
         not any(step.status == "error" for step in state.trace_steps)
         and _has_completed_no_evidence_searches(
             state,
             notices_disabled=notices_disabled,
+            web_search_available=web_search_available,
         )
     )
 

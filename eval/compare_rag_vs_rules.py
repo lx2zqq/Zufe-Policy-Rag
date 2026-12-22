@@ -153,6 +153,7 @@ async def evaluate_rag_online(
 ) -> list[dict[str, Any]]:
     """连接真实数据库与外部模型，调用 QAService.evaluate() 进行对照评估。"""
 
+    os.environ["OFFICIAL_WEB_SEARCH_ENABLED"] = "false"
     from app.core.config import settings
     from app.core.database import AsyncSessionLocal
     from app.services.llm import build_llm_clients
@@ -170,6 +171,7 @@ async def evaluate_rag_online(
         embedding=clients.embedding,
         reranker=clients.reranker,
         bm25=bm25_index,
+        disable_web_search=True,
     )
     rows: list[dict[str, Any]] = []
     try:
@@ -301,6 +303,8 @@ def main(argv: list[str] | None = None) -> int:
         help="配合 --with-rag 使用的问答模式列表，逗号分隔",
     )
     args = parser.parse_args(argv)
+    # 评测脚本默认关闭官网实时检索并禁用外网兜底。
+    os.environ["OFFICIAL_WEB_SEARCH_ENABLED"] = "false"
 
     # 仅离线模式注入占位环境变量，避免覆盖 .env 中的 PostgreSQL 等真实配置。
     if not args.with_rag:

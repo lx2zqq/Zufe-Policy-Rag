@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from app.services.agent.state import MAX_EVIDENCE_ITEMS, AgentState
-from app.services.agent.tools import ToolRegistry
+from app.services.agent.tools import ToolContext, ToolRegistry
 
 POLICY_CATALOG_LIMIT = 120
 SCHOOL_TITLE_PREFIX = "浙江财经大学"
@@ -22,7 +22,7 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
 {"thought":"简要推理","action":"final","tool_name":null,"tool_args":{}}
 
 强制规则：
-- 最多执行 4 个工具步骤，必须优先保证引用可溯源；
+- 最多执行 6 个工具步骤，必须优先保证引用可溯源；
 - 不得编造工具名或参数；
 - 工具返回 status="empty"（且 ok=true）表示工具正常执行但库内无匹配，并非执行故障；
   不要用相近词反复重试同一个已返回 empty 的无结果工具（仅当 policy_catalog 明确存在对应政策，
@@ -31,10 +31,21 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
   而跳过 search_policy（具体细则可能包含在综合制度的其他条款内）；必须至少执行一次不带
   doc_id 限制的 search_policy 和一次不带 notice_type 限制的 search_notices_and_calendar；
 - 仅当政策广域检索与通知广域检索均返回 status="empty"（或通知检索被禁用返回
-  status="skipped"）时，才应及时输出 action="final" 结束规划，由系统统一拒答，
+  status="skipped"），且工具清单未提供 search_official_web 或已调用过 search_official_web
+  并返回 status="empty" 时，才应及时输出 action="final" 结束规划，由系统统一拒答，
   避免耗尽步数做无效重试，不得虚构条款；
+- 仅当 search_policy（不带 doc_id 限制）与 search_notices_and_calendar（包含 only_active=false
+  往期检索）均未找到能回答问题的依据时，才允许在工具清单提供 search_official_web 时调用
+  search_official_web 检索学校官网公开页面；
+- 每轮最多调用 1 次 search_official_web；若其返回 status="empty"，必须立即输出 action="final"
+  由系统拒答，不得重复调用或改用其他工具空转；若 available_tools 中没有 search_official_web，
+  说明官网实时检索未启用，不得尝试调用；
 - 调用 search_notices_and_calendar 时，若不确定属于通知、办事指南还是校历，
   请省略 notice_type（传 null）一次性跨类型检索，避免拆分 guide/notice 重复调用；
+- 调用 search_notices_and_calendar 默认传 only_active=true 仅检索当期有效通知；
+  若用户明确询问往年、去年、前年、往期或更早学年的情况，或 only_active=true 返回
+  status="empty" 且问题涉及可能跨学年的通知、公示、名额安排，应调用一次
+  search_notices_and_calendar(..., only_active=false) 检索往期归档通知；
 - 已追问过一次时禁止再次追问，必须自行检索并给出条件式回答；
 - 不得调用未出现在本次工具清单中的工具；
 - 决定 action="final" 前必须自检以下两点：
@@ -68,9 +79,10 @@ def build_planner_messages(
     registry: ToolRegistry,
     *,
     prior_context: list[dict[str, str]] | None = None,
+    context: ToolContext | None = None,
 ) -> list[dict[str, str]]:
     excluded = {"ask_clarification"} if state.clarification_asked else set()
-    tools = registry.prompt_payload(exclude=excluded)
+    tools = registry.prompt_payload(exclude=excluded, context=context)
     evidence_summary: list[dict[str, Any]] = []
     for item in state.evidence_pool[:20]:
         meta = state.get_evidence_meta(item)

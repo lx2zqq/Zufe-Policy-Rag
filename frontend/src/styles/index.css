@@ -333,6 +333,12 @@ a {
   border-color: rgba(154, 66, 7, 0.16);
 }
 
+.status-tag.is-web {
+  color: #0f766e;
+  background: #e6f4f1;
+  border-color: rgba(15, 118, 110, 0.16);
+}
+
 .status-tag.is-neutral {
   color: var(--ink-faint);
   background: var(--surface-muted);

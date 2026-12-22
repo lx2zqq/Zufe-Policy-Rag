@@ -94,7 +94,7 @@ class AgentState:
     evidence_pool: list[Evidence] = field(default_factory=list)
     token_budget_remaining: int = DEFAULT_TOKEN_BUDGET
     step_count: int = 0
-    max_steps: int = 4
+    max_steps: int = 6
     clarification_asked: bool = False
     trace_steps: list[AgentTraceStep] = field(default_factory=list)
     final_ready: bool = False

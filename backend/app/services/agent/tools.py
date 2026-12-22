@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import STUDENT_QA_EXCLUDED_CATEGORY, PolicyChunk, PolicyDocument
 from app.services.agent.schemas import (
@@ -18,6 +21,7 @@ from app.services.agent.schemas import (
     GetPolicyClausesArgs,
     GetProcessChecklistArgs,
     SearchNoticesArgs,
+    SearchOfficialWebArgs,
     SearchPolicyArgs,
     ToolArgs,
 )
@@ -45,6 +49,10 @@ from app.services.qa.process_matcher import (
     _checklist_matches_student_type,
     match_process_checklists,
 )
+from app.services.retrieval.official_web_search import (
+    official_web_search_available,
+    search_official_web,
+)
 from app.services.retrieval.slot_extractor import extract_slots
 from app.services.retrieval.types import (
     Evidence,
@@ -69,6 +77,7 @@ class ToolContext:
     version_resolver: Any
     disable_version_filter: bool = False
     disable_notices: bool = False
+    disable_web_search: bool = False
 
 
 ToolStatus = Literal["ok", "empty", "error", "skipped"]
@@ -94,6 +103,7 @@ class ToolSpec:
     description: str
     args_model: type[ToolArgs]
     handler: Any
+    availability: Callable[[Any | None], bool] | None = None
 
 
 class ToolRegistry:
@@ -111,7 +121,18 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return list(self._tools)
 
-    def prompt_payload(self, *, exclude: set[str] | None = None) -> list[dict[str, Any]]:
+    def is_available(self, name: str, context: Any | None = None) -> bool:
+        spec = self._tools.get(name)
+        if spec is None:
+            return False
+        return spec.availability is None or spec.availability(context)
+
+    def prompt_payload(
+        self,
+        *,
+        exclude: set[str] | None = None,
+        context: Any | None = None,
+    ) -> list[dict[str, Any]]:
         excluded = exclude or set()
         return [
             {
@@ -120,7 +141,7 @@ class ToolRegistry:
                 "parameters": spec.args_model.model_json_schema(),
             }
             for name, spec in self._tools.items()
-            if name not in excluded
+            if name not in excluded and self.is_available(name, context)
         ]
 
     async def execute(
@@ -279,9 +300,26 @@ def build_default_registry() -> ToolRegistry:
     registry.register(
         ToolSpec(
             name="search_notices_and_calendar",
-            description="检索本地时效通知、办事指南与校历，返回抓取时间和附件链接。",
+            description=(
+                "检索本地时效通知、办事指南与校历，返回抓取时间和附件链接。"
+                "默认 only_active=true 仅查当期有效通知；用户明确询问往年/去年/往期情况，"
+                "或 only_active=true 无结果且问题可能跨学年时，传 only_active=false 检索往期归档通知。"
+            ),
             args_model=SearchNoticesArgs,
             handler=_search_notices_and_calendar,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="search_official_web",
+            description=(
+                "仅当本地政策与通知（含往期）均未命中时，检索学校官网公开页面"
+                "（限 www/jwc/xsgl/open.zufe.edu.cn）；每轮最多调用 1 次，"
+                "返回空后应立即结束规划。"
+            ),
+            args_model=SearchOfficialWebArgs,
+            handler=_search_official_web,
+            availability=official_web_search_available,
         )
     )
     registry.register(
@@ -640,6 +678,89 @@ async def _search_notices_and_calendar(
     )
 
 
+async def _search_official_web(
+    args: SearchOfficialWebArgs,
+    *,
+    state: AgentState,
+    context: ToolContext,
+) -> ToolResult:
+    provider = (settings.official_web_search_provider or "tavily").strip().lower()
+    if not official_web_search_available(context):
+        return ToolResult(
+            tool_name="search_official_web",
+            ok=True,
+            status="skipped",
+            summary="官网实时检索未启用",
+            data={
+                "query": args.query,
+                "provider": provider,
+                "items": [],
+            },
+        )
+    if any(
+        step.phase == "tool" and step.tool_name == "search_official_web"
+        for step in state.trace_steps
+    ):
+        return ToolResult(
+            tool_name="search_official_web",
+            ok=True,
+            status="skipped",
+            summary="官网实时检索每轮最多调用一次",
+            data={
+                "query": args.query,
+                "provider": provider,
+                "items": [],
+            },
+        )
+    outcome = await search_official_web(args.query)
+    if not outcome.results:
+        summary = (
+            "未找到相关官网公开页面"
+            if outcome.status == "empty"
+            else "官网实时检索暂不可用，未找到相关公开页面"
+        )
+        return ToolResult(
+            tool_name="search_official_web",
+            ok=True,
+            status="empty",
+            summary=summary,
+            data={
+                "query": args.query,
+                "provider": outcome.provider,
+                "items": [],
+                "error": outcome.error,
+            },
+        )
+    fetched_at = datetime.now(UTC).isoformat(timespec="seconds")
+    evidence = [
+        Evidence(
+            index=0,
+            source_type="官网实时检索",
+            content=(item.content or item.title).strip(),
+            doc_title=(item.title or item.url).strip(),
+            status="external_web",
+            source_url=item.url,
+            fetched_at=fetched_at,
+            publish_date=item.publish_date,
+            score=item.score,
+        )
+        for item in outcome.results
+    ]
+    return ToolResult(
+        tool_name="search_official_web",
+        ok=True,
+        status="ok",
+        summary=f"官网检索命中 {len(evidence)} 条公开页面",
+        data={
+            "query": args.query,
+            "provider": outcome.provider,
+            "items": [_evidence_summary(item) for item in evidence],
+            "error": outcome.error,
+        },
+        evidence=evidence,
+    )
+
+
 async def _get_process_checklist(
     args: GetProcessChecklistArgs,
     *,
@@ -933,6 +1054,7 @@ def _compact_tool_data(data: dict[str, Any]) -> dict[str, Any]:
         "category",
         "notice_type",
         "only_active",
+        "provider",
         "version_conflict",
         "missing_slot",
         "question_to_user",

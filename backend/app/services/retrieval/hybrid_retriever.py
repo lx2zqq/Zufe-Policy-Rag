@@ -141,12 +141,13 @@ class HybridRetriever:
                 question,
                 query_embedding,
                 slots=slots,
+                include_expired=slots.include_historical_notices,
             )
         else:
             notice_candidates = []
             notice_trace = {
                 "status": "disabled_by_ablation",
-                "include_expired": False,
+                "include_expired": slots.include_historical_notices,
                 "intent": slots.intent,
             }
         trace["policy"] = policy_trace

@@ -40,6 +40,9 @@ let pointerDownInTable = false
 let lastTableScrollAt = 0
 
 function accentClass(citation: Citation): string {
+  if (citation.source_type === '官网实时检索') {
+    return 'is-accent-web'
+  }
   if (citation.source_type === '时效通知' || citation.source_type === '校历') {
     return 'is-accent-notice'
   }
@@ -359,7 +362,7 @@ onBeforeUnmount(() => {
           @click.stop
           @keydown.stop
         >
-          <span>查看原文</span>
+          <span>{{ citation.source_type === '官网实时检索' ? '查看官网页面' : '查看原文' }}</span>
           <svg viewBox="0 0 12 12" aria-hidden="true">
             <path
               d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
@@ -449,6 +452,10 @@ onBeforeUnmount(() => {
   --accent: #c2410c;
 }
 
+.source-card.is-accent-web {
+  --accent: #0f766e;
+}
+
 .source-card:hover {
   border-color: var(--line-strong);
   box-shadow: var(--shadow-card);
@@ -524,6 +531,12 @@ onBeforeUnmount(() => {
   color: #b45309;
   background: var(--amber-faint);
   border-color: rgba(180, 83, 9, 0.1);
+}
+
+.source-type.is-web {
+  color: #0f766e;
+  background: #e6f4f1;
+  border-color: rgba(15, 118, 110, 0.12);
 }
 
 .source-head .status-tag {

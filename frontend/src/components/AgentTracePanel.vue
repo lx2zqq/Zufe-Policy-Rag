@@ -56,16 +56,21 @@ const totalElapsed = computed(() =>
   props.steps.reduce((total, step) => total + (step.elapsedMs ?? 0), 0),
 )
 
-const resolvedEvidenceCounts = computed<{ policy: number; notice: number } | null>(() => {
+const resolvedEvidenceCounts = computed<{
+  policy: number
+  notice: number
+  web: number
+} | null>(() => {
   if (props.evidenceCounts !== null && props.evidenceCounts !== undefined) {
     return {
       policy: Math.max(0, Math.floor(props.evidenceCounts.policy)),
       notice: Math.max(0, Math.floor(props.evidenceCounts.notice)),
+      web: Math.max(0, Math.floor(props.evidenceCounts.web ?? 0)),
     }
   }
   if (props.citations.length > 0) {
     const derived = evidenceCountsFromCitations(props.citations)
-    return { policy: derived.policy, notice: derived.notice }
+    return { policy: derived.policy, notice: derived.notice, web: derived.web ?? 0 }
   }
   return null
 })
@@ -73,6 +78,7 @@ const resolvedEvidenceCounts = computed<{ policy: number; notice: number } | nul
 const summary = computed(() => {
   let stepClauses = 0
   let stepNotices = 0
+  let stepWeb = 0
   let diffs = 0
   let hasProcess = false
   let hasClauseRead = false
@@ -89,6 +95,7 @@ const summary = computed(() => {
       step.stage === 'retrieval' ||
       step.toolName === 'search_policy' ||
       step.toolName === 'search_notices_and_calendar' ||
+      step.toolName === 'search_official_web' ||
       step.toolName === 'get_process_checklist' ||
       step.toolName === 'get_policy_clauses' ||
       step.toolName === 'compare_policy_versions'
@@ -131,6 +138,12 @@ const summary = computed(() => {
       if (count > 0) {
         hasLookupHit = true
       }
+    } else if (step.toolName === 'search_official_web') {
+      const count = extractNumber(step.summary, /(\d+)\s*条/)
+      stepWeb = Math.max(stepWeb, count)
+      if (count > 0) {
+        hasLookupHit = true
+      }
     } else if (step.toolName === 'get_process_checklist') {
       if (!step.summary.includes('未找到')) {
         hasProcess = true
@@ -150,9 +163,11 @@ const summary = computed(() => {
     ? authoritative.policy
     : Math.min(stepClauses, MAX_EVIDENCE_POOL_ITEMS)
   const notices = authoritative ? authoritative.notice : stepNotices
+  const webResults = authoritative ? authoritative.web : stepWeb
   const effectiveHit =
     clauses > 0 ||
     notices > 0 ||
+    webResults > 0 ||
     diffs > 0 ||
     hasProcess ||
     (!authoritative && hasLookupHit)
@@ -164,6 +179,9 @@ const summary = computed(() => {
     }
     if (notices > 0) {
       liveParts.push(`已查阅 ${notices} 条通知`)
+    }
+    if (webResults > 0) {
+      liveParts.push(`已检索 ${webResults} 条官网公开页面`)
     }
     return `${liveParts.join(' · ')}…`
   }
@@ -177,6 +195,9 @@ const summary = computed(() => {
   }
   if (notices) {
     parts.push(`已查阅 ${notices} 条通知`)
+  }
+  if (webResults) {
+    parts.push(`官网检索 ${webResults} 条`)
   }
   if (hasClauseRead && !clauses && !authoritative) {
     parts.push('读取条款原文')

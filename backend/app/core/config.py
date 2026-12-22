@@ -93,6 +93,14 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = ""
 
+    # 官网实时检索兜底：仅在本地政策与通知（含往期）均无依据时按需开启。
+    official_web_search_enabled: bool = False
+    official_web_search_provider: str = "tavily"
+    official_web_search_api_key: str = ""
+    official_web_search_base_url: str = ""
+    official_web_search_timeout_seconds: float = Field(default=10.0, gt=0)
+    official_web_search_max_results: int = Field(default=5, ge=1, le=20)
+
     # 通知同步：学期起始日期、每日定时与教务处人工登录会话路径。
     notice_semester_start_date: date = date(2026, 9, 1)
     notice_sync_enabled: bool = True

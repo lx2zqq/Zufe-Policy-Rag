@@ -73,6 +73,10 @@ TRUNCATED_ANSWER_NOTE = (
     "\n\n[提示：回答达到生成长度上限，可能未完整呈现，请缩小问题范围或重试]"
 )
 TRUNCATED_WARNING = "回答内容较长，可能未完整呈现，请缩小问题范围或重试。"
+EXTERNAL_WEB_WARNING = (
+    "部分依据来自学校官网公开页面实时检索，尚未收录至本地核验库，"
+    "具体执行请以学校最新通知为准。"
+)
 SPARSE_G2_MAX_POLICY_EVIDENCE = 2
 
 _STAGE_TITLES: dict[str, str] = {
@@ -91,9 +95,16 @@ _TOOL_TITLES: dict[str, str] = {
     "get_policy_clauses": "读取条款",
     "compare_policy_versions": "版本对比",
     "search_notices_and_calendar": "通知检索",
+    "search_official_web": "官网实时检索",
     "get_process_checklist": "流程清单",
     "ask_clarification": "发起追问",
 }
+
+
+def _external_web_warnings(evidence: list[Evidence]) -> list[str]:
+    if any(item.source_type == "官网实时检索" for item in evidence):
+        return [EXTERNAL_WEB_WARNING]
+    return []
 
 
 def _resolve_step_title(
@@ -1028,6 +1039,7 @@ async def execute_g2(
         for item in bundle.notice_evidence
         if item.is_expired
     )
+    warnings.extend(_external_web_warnings(evidence))
     if not evidence:
         await emit_citations(hooks, evidence)
         answer = build_no_evidence_answer(
@@ -1172,6 +1184,7 @@ async def execute_g3(
         version_resolver=host.version_resolver,
         disable_version_filter=config.disable_version_filter,
         disable_notices=config.disable_notices,
+        disable_web_search=bool(getattr(host, "disable_web_search", False)),
     )
     state = AgentState(
         question=question,
@@ -1297,6 +1310,7 @@ async def execute_g3(
         for item in evidence
         if item.is_expired
     )
+    warnings.extend(_external_web_warnings(evidence))
     trace["version"] = version_context.to_trace() if version_context else {"enabled": False}
     if process_context:
         trace["process_checklists"] = process_context

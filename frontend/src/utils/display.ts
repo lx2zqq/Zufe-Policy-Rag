@@ -57,6 +57,7 @@ export const CITATION_SOURCE_LABELS: Record<CitationSourceType, string> = {
   时效通知: '时效通知',
   办事指南: '办事指南',
   校历: '校历',
+  官网实时检索: '官网实时检索',
 }
 
 export const ISSUE_TAG_LABELS: Record<IssueTag, string> = {
@@ -83,6 +84,7 @@ export const TOOL_LABELS: Record<string, string> = {
   get_policy_clauses: '读取条款',
   compare_policy_versions: '版本对比',
   search_notices_and_calendar: '通知检索',
+  search_official_web: '官网实时检索',
   get_process_checklist: '流程清单',
   ask_clarification: '发起追问',
 }
@@ -227,6 +229,9 @@ export function statusLabel(status: string): string {
   if (status === 'expired') {
     return '已过期'
   }
+  if (status === 'external_web') {
+    return '未入本地库'
+  }
   return POLICY_STATUS_LABELS[status as PolicyStatus] ?? status
 }
 
@@ -243,6 +248,9 @@ export function statusToneClass(status: string): string {
   if (status === 'expired') {
     return 'is-expired'
   }
+  if (status === 'external_web') {
+    return 'is-web'
+  }
   return 'is-neutral'
 }
 
@@ -252,6 +260,7 @@ export function citationSourceClass(source: CitationSourceType): string {
     时效通知: 'is-notice',
     办事指南: 'is-guide',
     校历: 'is-calendar',
+    官网实时检索: 'is-web',
   }
   return mapping[source]
 }
