@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -27,6 +28,47 @@ DEFAULT_ENDPOINTS: dict[str, str] = {
 }
 MAX_RESULT_CONTENT_CHARS = 1600
 WebSearchStatus = Literal["ok", "empty", "error", "disabled"]
+
+_WEB_HEADING_PREFIX_RE = re.compile(r"^\s{0,3}#{1,6}(?:\s+|$)\s*")
+_WEB_HEADING_SUFFIX_RE = re.compile(r"\s+#+\s*$")
+_WEB_MARKDOWN_RULE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+_WEB_MARKDOWN_IMAGE_RE = re.compile(
+    r"!\[[^\]\n]*\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])?"
+)
+_WEB_MARKDOWN_LINK_RE = re.compile(
+    r"\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)"
+)
+_WEB_BREADCRUMB_RE = re.compile(
+    r"^(?:您现在的位置|当前位置|您的位置)\s*[：:]"
+    r"|^(?:网站)?首页\s*(?:>>|»|>)"
+)
+_WEB_BREADCRUMB_SEPARATOR_RE = re.compile(r"^(?:>>|»|>)$")
+_WEB_HORIZONTAL_SPACE_RE = re.compile(
+    "[ \\t\\f\\v\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]+"
+)
+_WEB_ZERO_WIDTH_RE = re.compile("[\\u200b-\\u200d\\ufeff]")
+_WEB_NAV_LINE_TEXTS = frozenset(
+    {
+        "index",
+        "home",
+        "首页",
+        "网站首页",
+        "学校首页",
+        "返回首页",
+        "浙财要闻",
+        "学校要闻",
+        "综合新闻",
+        "校园新闻",
+        "新闻动态",
+        "媒体浙财",
+        "通知公告",
+        "学术动态",
+        "专题专栏",
+        "栏目导航",
+        "网站导航",
+    }
+)
+_WEB_NAV_LINE_MAX_CHARS = 120
 
 
 @dataclass(slots=True)
@@ -182,6 +224,48 @@ def _string_value(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _is_web_nav_line(line: str) -> bool:
+    """仅识别明显的网页导航/栏目标签短行，避免误删正文。"""
+
+    lowered = line.lower()
+    if lowered in _WEB_NAV_LINE_TEXTS:
+        return True
+    if _WEB_BREADCRUMB_SEPARATOR_RE.match(line):
+        return True
+    return len(line) <= _WEB_NAV_LINE_MAX_CHARS and bool(
+        _WEB_BREADCRUMB_RE.match(line)
+    )
+
+
+def _clean_web_content(text: str, title: str) -> str:
+    """轻量清洗官网搜索结果中的 Markdown 标记与网页导航噪声。"""
+
+    fallback = (title or "").strip()
+    if not isinstance(text, str) or not text.strip():
+        return fallback
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _WEB_ZERO_WIDTH_RE.sub("", normalized)
+    cleaned_lines: list[str] = []
+    for raw_line in normalized.split("\n"):
+        line = _WEB_HORIZONTAL_SPACE_RE.sub(" ", raw_line).strip()
+        if not line:
+            if cleaned_lines and cleaned_lines[-1] != "":
+                cleaned_lines.append("")
+            continue
+        line = _WEB_HEADING_PREFIX_RE.sub("", line, count=1)
+        line = _WEB_HEADING_SUFFIX_RE.sub("", line).strip()
+        if not line or _WEB_MARKDOWN_RULE_RE.match(line):
+            continue
+        line = _WEB_MARKDOWN_IMAGE_RE.sub("", line)
+        line = _WEB_MARKDOWN_LINK_RE.sub(r"\1", line)
+        line = _WEB_HORIZONTAL_SPACE_RE.sub(" ", line).strip()
+        if not line or _is_web_nav_line(line):
+            continue
+        cleaned_lines.append(line)
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines).strip())
+    return cleaned or fallback
+
+
 def _result_from_mapping(item: dict[str, Any]) -> OfficialWebResult | None:
     url = _string_value(item.get("url")) or _string_value(item.get("link"))
     if not url:
@@ -198,6 +282,7 @@ def _result_from_mapping(item: dict[str, Any]) -> OfficialWebResult | None:
         or _string_value(item.get("description"))
         or title
     )
+    cleaned_content = _clean_web_content(content, title)
     raw_score = item.get("score")
     if raw_score is None:
         raw_score = item.get("rerank_score")
@@ -215,7 +300,7 @@ def _result_from_mapping(item: dict[str, Any]) -> OfficialWebResult | None:
     return OfficialWebResult(
         title=title[:300],
         url=url[:2000],
-        content=content[:MAX_RESULT_CONTENT_CHARS],
+        content=cleaned_content[:MAX_RESULT_CONTENT_CHARS],
         score=score,
         publish_date=publish_date[:40] if publish_date else None,
     )

@@ -494,6 +494,8 @@ function alignClass(align?: TableAlign): string {
   max-width: 100%;
   margin: 18px 0 20px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -504,19 +506,22 @@ function alignClass(align?: TableAlign): string {
 }
 
 .rich-answer table {
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
   border-collapse: collapse;
+  table-layout: auto;
   font-size: 14px;
   line-height: 1.7;
 }
 
 .rich-answer th,
 .rich-answer td {
+  min-width: 4.5em;
   padding: 10px 13px;
   text-align: left;
   vertical-align: top;
   border: 1px solid rgba(16, 24, 40, 0.07);
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 
 .rich-answer th {

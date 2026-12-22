@@ -27,14 +27,20 @@ from app.services.agent.state import AgentState
 from app.services.agent.tools import ToolContext, build_default_registry
 from app.services.llm.client import CallMetadata
 from app.services.llm.deepseek import ChatResult
-from app.services.qa.pipelines import EXTERNAL_WEB_WARNING
+from app.services.qa.pipelines import (
+    EXTERNAL_WEB_ONLY_WARNING,
+    EXTERNAL_WEB_WARNING,
+)
 from app.services.qa.prompts import G2_SYSTEM_PROMPT, G3_SYSTEM_PROMPT, build_g3_messages
 from app.services.qa.service import QAService
 from app.services.retrieval.hybrid_retriever import HybridRetriever
 from app.services.retrieval.official_web_search import (
     ALLOWED_OFFICIAL_DOMAINS,
+    MAX_RESULT_CONTENT_CHARS,
     OfficialWebResult,
     OfficialWebSearchOutcome,
+    _clean_web_content,
+    _parse_results,
     is_allowed_official_url,
     search_official_web,
 )
@@ -634,7 +640,8 @@ async def test_g3_official_web_hit_generates_answer_with_warning(
     assert result.citations[0]["source_type"] == "官网实时检索"
     assert result.citations[0]["status"] == "external_web"
     assert result.citations[0]["source_url"] == "https://xsgl.zufe.edu.cn/notice/card.htm"
-    assert EXTERNAL_WEB_WARNING in result.warnings
+    assert EXTERNAL_WEB_ONLY_WARNING in result.warnings
+    assert EXTERNAL_WEB_WARNING not in result.warnings
     assert result.trace["evidence_counts"]["web"] == 1
     steps = result.trace["agent"]["steps"]
     assert any(step.get("tool_name") == "search_official_web" for step in steps)
@@ -1197,7 +1204,8 @@ async def test_finalize_warns_only_for_cited_expired_and_web_evidence() -> None:
         stream_tokens=False,
         evidence_warnings=evidence_warnings,
     )
-    assert EXTERNAL_WEB_WARNING in warnings
+    assert EXTERNAL_WEB_ONLY_WARNING in warnings
+    assert EXTERNAL_WEB_WARNING not in warnings
 
     _, _, warnings, _, abstained = await finalize_generated_answer(
         "当前收录的学校政策与通知中未找到相关记录，建议联系学校相关部门或查阅学校官网。",
@@ -1209,6 +1217,160 @@ async def test_finalize_warns_only_for_cited_expired_and_web_evidence() -> None:
     )
     assert abstained is True
     assert warnings == []
+
+
+def test_clean_web_content_strips_markdown_and_navigation_noise() -> None:
+    dirty = (
+        "### 浙财要闻\n"
+        "Index\n\n"
+        "首页\n"
+        "当前位置：首页 > 浙财要闻 > 正文\n"
+        "---\n"
+        "![](https://www.zufe.edu.cn/banner.jpg)\n"
+        "## 浙江财经大学关于开展转专业工作的通知\n\n\n"
+        "发布时间：2025-09-01   来源：教务处\n"
+        "详见[教务处通知](https://jwc.zufe.edu.cn/info/1.htm)。\n"
+    )
+    cleaned = _clean_web_content(dirty, "回退标题")
+    assert cleaned == (
+        "浙江财经大学关于开展转专业工作的通知\n\n"
+        "发布时间：2025-09-01 来源：教务处\n"
+        "详见教务处通知。"
+    )
+    assert "浙财要闻" not in cleaned
+    assert "Index" not in cleaned
+    assert "首页" not in cleaned
+    assert "当前位置" not in cleaned
+    assert "\n\n\n" not in cleaned
+
+
+def test_clean_web_content_falls_back_to_title_when_empty() -> None:
+    dirty = "### 浙财要闻\n\nIndex\n首页\n---\n![](https://www.zufe.edu.cn/a.png)\n"
+    assert _clean_web_content(dirty, "官网通知标题") == "官网通知标题"
+    assert _clean_web_content("   \n\t ", "官网通知标题") == "官网通知标题"
+
+    results = _parse_results(
+        "tavily",
+        {
+            "results": [
+                {
+                    "title": "官网通知标题",
+                    "url": "https://jwc.zufe.edu.cn/info/1.htm",
+                    "content": "### 浙财要闻\nIndex\n---\n" + "正文" * 1200,
+                },
+                {
+                    "title": "仅噪声",
+                    "url": "https://jwc.zufe.edu.cn/info/2.htm",
+                    "content": "Index\n首页\n",
+                },
+            ]
+        },
+    )
+    assert len(results) == 2
+    assert results[0].content.startswith("正文")
+    assert len(results[0].content) == MAX_RESULT_CONTENT_CHARS
+    assert "浙财要闻" not in results[0].content
+    assert results[1].content == "仅噪声"
+
+
+@pytest.mark.asyncio
+async def test_web_warning_distinguishes_all_web_and_mixed_citations() -> None:
+    from app.services.qa.pipelines import (
+        _evidence_warning_map,
+        finalize_generated_answer,
+    )
+
+    local = Evidence(
+        index=1,
+        source_type="正式政策",
+        content="第一条 奖学金评审条件。",
+        doc_title="浙江财经大学奖学金评定办法",
+        clause_number="第一条",
+    )
+    web = Evidence(
+        index=2,
+        source_type="官网实时检索",
+        content="官网页面说明补办地点在事务大厅。",
+        doc_title="官网通知",
+        status="external_web",
+        source_url="https://xsgl.zufe.edu.cn/notice/card.htm",
+    )
+    evidence = [local, web]
+    evidence_warnings = _evidence_warning_map(evidence)
+
+    _, citations, warnings, _, _ = await finalize_generated_answer(
+        "官网页面显示补办地点在事务大厅[2]。",
+        evidence,
+        [],
+        hooks=None,
+        stream_tokens=False,
+        evidence_warnings=evidence_warnings,
+    )
+    assert [item["source_type"] for item in citations] == ["官网实时检索"]
+    assert EXTERNAL_WEB_ONLY_WARNING in warnings
+    assert EXTERNAL_WEB_WARNING not in warnings
+
+    _, _, mixed_warnings, _, _ = await finalize_generated_answer(
+        "奖学金评审条件以现行办法为准[1]，官网页面显示补办地点在事务大厅[2]。",
+        evidence,
+        [],
+        hooks=None,
+        stream_tokens=False,
+        evidence_warnings=evidence_warnings,
+    )
+    assert EXTERNAL_WEB_WARNING in mixed_warnings
+    assert EXTERNAL_WEB_ONLY_WARNING not in mixed_warnings
+
+
+@pytest.mark.asyncio
+async def test_degraded_retrieval_only_uses_mixed_warning_for_mixed_sources() -> None:
+    from types import SimpleNamespace
+
+    from app.services.qa.pipelines import (
+        _evidence_warning_map,
+        generate_and_finalize,
+    )
+
+    class _BrokenDeepSeek:
+        is_configured = True
+
+        async def chat(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("boom")
+
+    local = Evidence(
+        index=1,
+        source_type="正式政策",
+        content="第一条 奖学金评审条件。",
+        doc_title="浙江财经大学奖学金评定办法",
+        clause_number="第一条",
+    )
+    web = Evidence(
+        index=2,
+        source_type="官网实时检索",
+        content="官网页面说明补办地点在事务大厅。",
+        doc_title="官网通知",
+        status="external_web",
+        source_url="https://xsgl.zufe.edu.cn/notice/card.htm",
+    )
+    generated = await generate_and_finalize(
+        SimpleNamespace(deepseek=_BrokenDeepSeek()),
+        [{"role": "user", "content": "补办地点"}],
+        [local, web],
+        [],
+        hooks=None,
+        stream_tokens=False,
+        verify_citations_enabled=True,
+        degraded_warning="生成服务不可用，已改为返回检索到的原文条款。",
+        log_label="G2",
+        fallback_label="返回原文",
+        version_context=None,
+        process_context=[],
+        evidence_warnings=_evidence_warning_map([local, web]),
+    )
+
+    assert generated.degraded_mode == "retrieval_only"
+    assert EXTERNAL_WEB_WARNING in generated.warnings
+    assert EXTERNAL_WEB_ONLY_WARNING not in generated.warnings
 
 
 @pytest.mark.asyncio

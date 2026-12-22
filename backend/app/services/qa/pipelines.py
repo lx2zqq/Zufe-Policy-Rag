@@ -74,10 +74,19 @@ TRUNCATED_ANSWER_NOTE = (
     "\n\n[提示：回答达到生成长度上限，可能未完整呈现，请缩小问题范围或重试]"
 )
 TRUNCATED_WARNING = "回答内容较长，可能未完整呈现，请缩小问题范围或重试。"
+EXTERNAL_WEB_ONLY_WARNING = (
+    "当前依据来自学校官网公开页面实时检索，尚未收录至本地核验库，"
+    "具体执行请以学校最新通知为准。"
+)
 EXTERNAL_WEB_WARNING = (
     "部分依据来自学校官网公开页面实时检索，尚未收录至本地核验库，"
     "具体执行请以学校最新通知为准。"
 )
+_EXTERNAL_WEB_WARNINGS = frozenset(
+    {EXTERNAL_WEB_ONLY_WARNING, EXTERNAL_WEB_WARNING}
+)
+_EXTERNAL_WEB_SOURCE_TYPE = "官网实时检索"
+_EXTERNAL_WEB_STATUS = "external_web"
 SPARSE_G2_MAX_POLICY_EVIDENCE = 2
 
 _STAGE_TITLES: dict[str, str] = {
@@ -119,6 +128,13 @@ def _evidence_warning_map(evidence: list[Evidence]) -> dict[int, list[str]]:
     return warnings_by_index
 
 
+def _is_external_web_citation(citation: dict[str, Any]) -> bool:
+    return (
+        citation.get("source_type") == _EXTERNAL_WEB_SOURCE_TYPE
+        or citation.get("status") == _EXTERNAL_WEB_STATUS
+    )
+
+
 def _cited_evidence_warnings(
     citations: list[dict[str, Any]],
     evidence_warnings: dict[int, list[str]] | None,
@@ -128,6 +144,8 @@ def _cited_evidence_warnings(
     if not evidence_warnings:
         return []
     warnings: list[str] = []
+    cited_count = 0
+    web_cited_count = 0
     for citation in citations:
         if not isinstance(citation, dict):
             continue
@@ -136,9 +154,26 @@ def _cited_evidence_warnings(
             index = int(raw_index)
         except (TypeError, ValueError):
             continue
-        for warning in evidence_warnings.get(index, []):
+        cited_count += 1
+        item_warnings = evidence_warnings.get(index, [])
+        mapped_to_web = any(
+            warning in _EXTERNAL_WEB_WARNINGS for warning in item_warnings
+        )
+        if _is_external_web_citation(citation) or mapped_to_web:
+            web_cited_count += 1
+        for warning in item_warnings:
+            if warning in _EXTERNAL_WEB_WARNINGS:
+                continue
             if warning not in warnings:
                 warnings.append(warning)
+    if web_cited_count:
+        warning = (
+            EXTERNAL_WEB_ONLY_WARNING
+            if web_cited_count == cited_count
+            else EXTERNAL_WEB_WARNING
+        )
+        if warning not in warnings:
+            warnings.append(warning)
     return warnings
 
 
@@ -705,14 +740,13 @@ async def generate_and_finalize(
         if stream_tokens:
             await emit_text_chunks(hooks, answer)
         # 降级原文模式会展示全量证据，因此保留全量时效/来源提示。
-        all_evidence_warnings = [
-            warning
-            for item_warnings in (evidence_warnings or {}).values()
-            for warning in item_warnings
-        ]
+        all_citations = build_all_citations(evidence)
+        all_evidence_warnings = _cited_evidence_warnings(
+            all_citations, evidence_warnings
+        )
         return AnswerGeneration(
             answer=answer,
-            citations=build_all_citations(evidence),
+            citations=all_citations,
             warnings=list(
                 dict.fromkeys(
                     [*base_warnings, *all_evidence_warnings, degraded_warning]
