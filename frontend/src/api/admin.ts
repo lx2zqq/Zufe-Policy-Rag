@@ -143,9 +143,16 @@ export interface PolicyRelationAdminItem {
   created_at: string
 }
 
+export interface PolicyRelationListQuery extends PageQuery {
+  keyword?: string
+}
+
 export interface PolicyRelationListResponse {
   items: PolicyRelationAdminItem[]
   total: number
+  page: number
+  page_size: number
+  pages: number
 }
 
 export interface IndexRebuildRequest {
@@ -244,6 +251,18 @@ export interface NoticeImageParseResponse {
   warnings: string[]
 }
 
+export interface NoticeCreateRequest {
+  title: string
+  notice_type?: Exclude<NoticeType, 'guide'>
+  source_portal?: Exclude<NoticeSourcePortal, 'open'>
+  source_url: string
+  publish_date?: string | null
+  content?: string | null
+  attachment_links?: NoticeAttachmentLink[]
+  is_expired?: boolean
+  is_pinned?: boolean
+}
+
 export interface NoticeUpdateRequest {
   title?: string
   notice_type?: NoticeType
@@ -260,6 +279,7 @@ export interface NoticeUpdateResponse {
   notice: NoticeListItem
   embedding_cleared: boolean
   message: string
+  warnings?: string[]
 }
 
 export interface NoticeSemesterRolloverRequest {
@@ -292,6 +312,7 @@ export interface AdminFeedbackItem {
   id: number
   qa_record_id: number
   user_id: number | null
+  username: string | null
   rating: Rating
   issue_tag: IssueTag | null
   comment: string | null
@@ -299,6 +320,7 @@ export interface AdminFeedbackItem {
   admin_note: string | null
   created_at: string
   question: string | null
+  answer: string | null
 }
 
 export interface AdminFeedbackListQuery extends PageQuery {
@@ -470,8 +492,12 @@ export async function createPolicyRelation(
   return data
 }
 
-export async function listPolicyRelations(): Promise<PolicyRelationListResponse> {
-  const { data } = await http.get<PolicyRelationListResponse>('/admin/policy-relations')
+export async function listPolicyRelations(
+  query: PolicyRelationListQuery = {},
+): Promise<PolicyRelationListResponse> {
+  const { data } = await http.get<PolicyRelationListResponse>('/admin/policy-relations', {
+    params: query,
+  })
   return data
 }
 
@@ -511,11 +537,22 @@ export async function syncNotices(
   return data
 }
 
+export async function createNotice(
+  payload: NoticeCreateRequest,
+): Promise<NoticeUpdateResponse> {
+  const { data } = await http.post<NoticeUpdateResponse>('/admin/notices', payload, {
+    timeout: 120_000,
+  })
+  return data
+}
+
 export async function patchNotice(
   noticeId: number,
   payload: NoticeUpdateRequest,
 ): Promise<NoticeUpdateResponse> {
-  const { data } = await http.patch<NoticeUpdateResponse>(`/admin/notices/${noticeId}`, payload)
+  const { data } = await http.patch<NoticeUpdateResponse>(`/admin/notices/${noticeId}`, payload, {
+    timeout: 120_000,
+  })
   return data
 }
 

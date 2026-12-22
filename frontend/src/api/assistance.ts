@@ -145,7 +145,7 @@ export interface AssistancePreviewResponse {
 
 export interface EvaluationSummaryItem {
   id: number
-  rule_id: number
+  rule_id: number | null
   rule_key: string
   revision: number
   title: string
@@ -162,7 +162,7 @@ export interface EvaluationSummaryItem {
 
 export interface EvaluationDetailResponse {
   id: number
-  rule_id: number
+  rule_id: number | null
   rule_key: string
   revision: number
   title: string
@@ -272,7 +272,7 @@ export const SCENARIO_LABELS: Record<RuleScenario, string> = {
 export const ADMIN_RULE_STATUS_LABELS: Record<AdminRuleStatus, string> = {
   draft: '草稿',
   active: '生效中',
-  archived: '已归档',
+  archived: '已停用',
   needs_review: '待复核',
 }
 
@@ -415,6 +415,10 @@ export async function archiveAdminRule(ruleId: number): Promise<AdminRuleItem> {
     `/admin/assistance/rules/${ruleId}/archive`,
   )
   return data
+}
+
+export async function deleteAdminRule(ruleId: number): Promise<void> {
+  await http.delete(`/admin/assistance/rules/${ruleId}`)
 }
 
 export async function recheckAdminSources(): Promise<AdminSourceRecheckResponse> {

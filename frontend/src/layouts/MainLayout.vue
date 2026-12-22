@@ -12,6 +12,7 @@ interface NavItem {
   path: string
   title: string
   adminOnly?: boolean
+  studentOnly?: boolean
 }
 
 const router = useRouter()
@@ -25,8 +26,8 @@ const navItems: NavItem[] = [
   { path: '/versions', title: '政策库' },
   { path: '/notices', title: '通知' },
   { path: '/processes', title: '办事清单' },
-  { path: '/tasks', title: '我的事项' },
-  { path: '/admin', title: '管理', adminOnly: true },
+  { path: '/tasks', title: '我的事项', studentOnly: true },
+  { path: '/admin', title: '管理中心', adminOnly: true },
 ]
 
 const cachedViews = [
@@ -40,7 +41,17 @@ const cachedViews = [
 // 退出登录或切换账号时 key 变化，KeepAlive 实例重建并清空全部页面缓存。
 const keepAliveKey = computed(() => auth.user?.id ?? 'guest')
 
-const visibleNav = computed(() => navItems.filter((item) => !item.adminOnly || auth.isAdmin))
+const visibleNav = computed(() =>
+  navItems.filter((item) => {
+    if (item.adminOnly && !auth.isAdmin) {
+      return false
+    }
+    if (item.studentOnly && auth.isAdmin) {
+      return false
+    }
+    return true
+  }),
+)
 const userInitial = computed(() =>
   auth.user?.username.slice(0, 1).toUpperCase() ?? (auth.isAuthenticated ? '…' : '访'),
 )

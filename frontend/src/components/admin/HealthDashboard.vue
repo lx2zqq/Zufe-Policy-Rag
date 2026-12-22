@@ -70,9 +70,9 @@ function handleSessionUpdated(): void {
 }
 
 const TRIGGER_LABELS: Record<NoticeSyncTrigger, string> = {
-  scheduled: '定时',
-  startup: '启动补跑',
-  manual: '手动',
+  scheduled: '定时同步',
+  startup: '系统启动自动同步',
+  manual: '手动同步',
 }
 
 function triggerLabel(trigger: string | null): string {
@@ -84,10 +84,10 @@ function triggerLabel(trigger: string | null): string {
 
 function modeLabel(mode: string | null): string {
   if (mode === 'full_semester') {
-    return '本学期全量'
+    return '本学期全量更新'
   }
   if (mode === 'incremental') {
-    return '增量'
+    return '增量更新'
   }
   return mode ?? '未标注'
 }
@@ -195,7 +195,6 @@ interface KpiItem {
   value: number | string
   warn?: boolean
   title?: string
-  text?: boolean
 }
 
 const metrics = computed<KpiItem[]>(() => {
@@ -206,26 +205,20 @@ const metrics = computed<KpiItem[]>(() => {
   return [
     {
       key: 'pending',
-      label: '待核验',
+      label: '待核验政策',
       value: report.pending_review_documents,
       warn: report.pending_review_documents > 0,
     },
     {
       key: 'repealed',
-      label: '已废止',
+      label: '已废止政策',
       value: report.repealed_documents,
     },
     {
       key: 'expired',
-      label: '过期通知',
+      label: '已过期通知',
       value: report.expired_notices,
       warn: report.expired_notices > 0,
-    },
-    {
-      key: 'vectors',
-      label: '缺失向量',
-      value: missingVectors.value,
-      warn: missingVectors.value > 0,
     },
     {
       key: 'feedback',
@@ -234,21 +227,8 @@ const metrics = computed<KpiItem[]>(() => {
       warn: report.pending_feedbacks > 0,
     },
     {
-      key: 'bm25',
-      label: '索引',
-      value: report.bm25_synced ? '已同步' : '待同步',
-      warn: !report.bm25_synced,
-      title: report.bm25.detail,
-      text: true,
-    },
-    {
-      key: 'chunks',
-      label: '政策片段',
-      value: report.total_policy_chunks,
-    },
-    {
       key: 'notices',
-      label: '通知',
+      label: '通知总数',
       value: report.total_notices,
     },
     {
@@ -265,9 +245,9 @@ const metrics = computed<KpiItem[]>(() => {
   <section class="health-board">
     <header class="health-head">
       <div class="health-title">
-        <span class="health-kicker">系统健康度</span>
+        <span class="health-kicker">管理概览</span>
         <div class="health-title-row">
-          <h2>运行状态</h2>
+          <h2>运行概览</h2>
           <span v-if="report" class="health-stamp">
             {{ formatDateTime(report.generated_at) }}
           </span>
@@ -291,28 +271,11 @@ const metrics = computed<KpiItem[]>(() => {
             </button>
           </span>
         </el-tooltip>
-        <el-tooltip
-          content="补全缺失的语义向量并重建全文检索索引，日常上传与同步已自动维护"
-          placement="top"
-          :show-after="120"
-        >
-          <span class="action-wrap">
-            <button
-              type="button"
-              class="action-button"
-              :class="{ 'is-attention': needsRebuild }"
-              :disabled="Boolean(busy)"
-              @click="emit('rebuild')"
-            >
-              {{ busy === 'rebuild' ? '重建中…' : '重建索引' }}
-            </button>
-          </span>
-        </el-tooltip>
       </div>
     </header>
 
     <div v-if="loading && !report" class="kpi-grid" aria-hidden="true">
-      <div v-for="index in 9" :key="index" class="kpi-card is-skeleton">
+      <div v-for="index in 6" :key="index" class="kpi-card is-skeleton">
         <span class="skeleton-line short"></span>
         <span class="skeleton-line"></span>
       </div>
@@ -327,9 +290,21 @@ const metrics = computed<KpiItem[]>(() => {
         :title="item.title"
       >
         <span class="kpi-label">{{ item.label }}</span>
-        <strong class="kpi-value" :class="{ 'is-text': item.text }">{{ item.value }}</strong>
+        <strong class="kpi-value">{{ item.value }}</strong>
         <i class="kpi-dot" aria-hidden="true"></i>
       </article>
+    </div>
+
+    <div v-if="needsRebuild" class="index-alert">
+      <span>搜索索引需要更新，部分最新内容可能暂时检索不到。</span>
+      <button
+        type="button"
+        class="index-alert-button"
+        :disabled="Boolean(busy)"
+        @click="emit('rebuild')"
+      >
+        {{ busy === 'rebuild' ? '修复中…' : '修复搜索索引' }}
+      </button>
     </div>
 
     <section
@@ -337,6 +312,9 @@ const metrics = computed<KpiItem[]>(() => {
       class="sync-strip"
       :class="{ 'is-warning': syncStatus.auth_expired || Boolean(syncStatus.last_error) }"
     >
+      <p class="sync-scope">
+        同步范围：教务处 · 学生处 · 学校官网；同步教务处校内通知需登录校园账号。
+      </p>
       <div class="sync-strip-head">
         <div class="sync-row">
           <span class="sync-item sync-schedule">
@@ -412,10 +390,10 @@ const metrics = computed<KpiItem[]>(() => {
       </p>
       <p v-else-if="syncStatus.auth_message" class="sync-hint">{{ syncStatus.auth_message }}</p>
       <p v-if="syncStatus.last_error" class="sync-error">
-        上次同步错误：{{ syncStatus.last_error }}
+        上次同步未能完成，请稍后重试或确认登录会话状态。
       </p>
       <p v-if="!syncStatus.sync_enabled" class="sync-hint">
-        自动同步已关闭（NOTICE_SYNC_ENABLED=false），仍可手动触发。
+        自动定时同步当前未开启，仍可手动同步。
       </p>
 
       <details v-if="recentRuns.length" class="sync-runs">
@@ -452,8 +430,8 @@ const metrics = computed<KpiItem[]>(() => {
             >
               {{ isRunExpanded(runKey(run, index)) ? '收起明细' : '明细' }}
             </button>
-            <span v-if="run.error" class="run-error" :title="run.error">
-              {{ run.error }}
+            <span v-if="run.error" class="run-error">
+              本次同步未完成，请稍后重试。
             </span>
             <div
               v-if="hasRunChanges(run) && isRunExpanded(runKey(run, index))"
@@ -497,11 +475,6 @@ const metrics = computed<KpiItem[]>(() => {
 
     <p v-if="syncStatusError" class="health-error">{{ syncStatusError }}</p>
     <p v-if="error" class="health-error">{{ error }}</p>
-
-    <footer v-if="report" class="health-foot">
-      <span class="health-foot-label">索引状态</span>
-      <span>{{ report.bm25.detail }}</span>
-    </footer>
   </section>
 
   <ZufeSessionDialog
@@ -755,6 +728,56 @@ const metrics = computed<KpiItem[]>(() => {
 .sync-strip.is-warning {
   background: linear-gradient(180deg, #fff, #fdf8ef);
   border-color: rgba(180, 83, 9, 0.16);
+}
+
+.sync-scope {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.index-alert {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  margin: 0;
+  color: #8a4b0f;
+  background: var(--amber-faint);
+  border: 1px solid rgba(180, 83, 9, 0.16);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.index-alert-button {
+  flex: 0 0 auto;
+  padding: 4px 11px;
+  color: #6f3c0b;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(180, 83, 9, 0.24);
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.index-alert-button:hover:not(:disabled) {
+  color: #fff;
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.index-alert-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 .sync-strip-head {

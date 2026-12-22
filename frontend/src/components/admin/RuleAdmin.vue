@@ -6,6 +6,7 @@ import {
   ADMIN_RULE_STATUS_LABELS,
   archiveAdminRule,
   createOrCloneAdminRule,
+  deleteAdminRule,
   listAdminRules,
   publishAdminRule,
   recheckAdminSources,
@@ -20,7 +21,7 @@ import type {
   AdminRuleValidateResponse,
 } from '@/api/assistance'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
-import { errorMessage } from '@/utils/display'
+import { errorMessage, formatDateTime } from '@/utils/display'
 
 const emit = defineEmits<{
   changed: []
@@ -194,7 +195,7 @@ async function handleSaveRule(): Promise<void> {
       throw new Error('规则标题不能为空')
     }
     if (editMode.value === 'create' && !form.rule_key.trim()) {
-      throw new Error('rule_key 不能为空')
+      throw new Error('请在「高级配置（技术人员）」中填写规则标识（rule_key）')
     }
     subjectScope = parseJsonField(form.subject_scope_text, 'subject_scope') as Record<
       string,
@@ -260,8 +261,8 @@ async function handleClone(rule: AdminRuleItem): Promise<void> {
   }
   busyRuleId.value = rule.id
   try {
-    const cloned = await createOrCloneAdminRule({ base_rule_id: rule.id })
-    ElMessage.success(`已基于 v${rule.revision} 复制草稿 v${cloned.revision}`)
+    await createOrCloneAdminRule({ base_rule_id: rule.id })
+    ElMessage.success('已复制为新草稿')
     await loadRules()
   } catch (error) {
     ElMessage.error(errorMessage(error, '复制草稿失败'))
@@ -321,7 +322,7 @@ async function runValidate(): Promise<void> {
 async function handlePublish(rule: AdminRuleItem): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `确认发布「${rule.title}」(v${rule.revision})？发布后将同事务归档同 rule_key 下的旧生效版本。`,
+      `确认发布「${rule.title}」？发布后将自动停用同一场景下正在生效的旧规则。`,
       '发布核对规则',
       {
         confirmButtonText: '确认发布',
@@ -345,13 +346,13 @@ async function handlePublish(rule: AdminRuleItem): Promise<void> {
   }
 }
 
-async function handleArchive(rule: AdminRuleItem): Promise<void> {
+async function handleDisable(rule: AdminRuleItem): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `确认归档「${rule.title}」(v${rule.revision})？归档后不再对学生开放核对。`,
-      '归档规则',
+      `确认停用「${rule.title}」？停用后不再对学生开放核对。`,
+      '停用规则',
       {
-        confirmButtonText: '归档',
+        confirmButtonText: '停用',
         cancelButtonText: '取消',
         type: 'warning',
       },
@@ -362,11 +363,39 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
   busyRuleId.value = rule.id
   try {
     await archiveAdminRule(rule.id)
-    ElMessage.success('规则已归档')
+    ElMessage.success('规则已停用')
     await loadRules()
     emit('changed')
   } catch (error) {
-    ElMessage.error(errorMessage(error, '归档规则失败'))
+    ElMessage.error(errorMessage(error, '停用规则失败'))
+  } finally {
+    busyRuleId.value = null
+  }
+}
+
+async function handleDelete(rule: AdminRuleItem): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认彻底删除「${rule.title}」？删除后规则不可恢复，学生已保存的核对报告不受影响。`,
+      '删除核对规则',
+      {
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  busyRuleId.value = rule.id
+  try {
+    await deleteAdminRule(rule.id)
+    ElMessage.success('规则已删除')
+    await loadRules()
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除规则失败'))
   } finally {
     busyRuleId.value = null
   }
@@ -433,7 +462,6 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
       <article v-for="rule in filteredRules" :key="rule.id" class="rule-card">
         <div class="rule-card-main">
           <div class="rule-title-row">
-            <span class="rev-tag">{{ rule.rule_key }} · v{{ rule.revision }}</span>
             <span class="status-pill" :class="`is-${rule.status}`">
               {{ ADMIN_RULE_STATUS_LABELS[rule.status] }}
             </span>
@@ -447,6 +475,7 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
           </div>
 
           <h4>{{ rule.title }}</h4>
+          <p class="rule-meta">更新时间：{{ formatDateTime(rule.updated_at) }}</p>
 
           <p v-if="rule.review_note" class="review-note">
             复核提示：{{ rule.review_note }}
@@ -473,11 +502,7 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
           >
             编辑
           </el-button>
-          <el-button
-            size="small"
-            plain
-            @click="openValidateDialog(rule)"
-          >
+          <el-button size="small" plain @click="openValidateDialog(rule)">
             校验试算
           </el-button>
           <el-button
@@ -492,12 +517,21 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
           <el-button
             v-if="rule.status !== 'archived'"
             size="small"
+            type="warning"
+            plain
+            :loading="busyRuleId === rule.id"
+            @click="handleDisable(rule)"
+          >
+            停用
+          </el-button>
+          <el-button
+            size="small"
             type="danger"
             plain
             :loading="busyRuleId === rule.id"
-            @click="handleArchive(rule)"
+            @click="handleDelete(rule)"
           >
-            归档
+            删除
           </el-button>
         </div>
       </article>
@@ -507,20 +541,17 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
       v-model="editVisible"
       :title="editMode === 'create' ? '新建核对规则草稿' : '编辑核对规则'"
       width="min(780px, 94vw)"
+      destroy-on-close
     >
       <div class="dialog-form">
         <p v-if="editError" class="dialog-error">{{ editError }}</p>
         <div class="form-row-2">
           <div class="form-field">
-            <label>rule_key</label>
-            <el-input
-              v-model="form.rule_key"
-              :disabled="editMode === 'edit'"
-              placeholder="例如 defer_exam"
-            />
+            <label>规则名称</label>
+            <el-input v-model="form.title" placeholder="请输入规则名称" />
           </div>
           <div class="form-field">
-            <label>业务场景</label>
+            <label>适用场景</label>
             <el-select v-model="form.scenario" style="width: 100%">
               <el-option
                 v-for="opt in scenarioOptions"
@@ -532,40 +563,49 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
           </div>
         </div>
 
-        <div class="form-field">
-          <label>规则标题</label>
-          <el-input v-model="form.title" placeholder="请输入规则标题" />
-        </div>
-
         <div v-if="editMode === 'edit'" class="form-field">
-          <label>复核备注（review_note）</label>
+          <label>复核备注</label>
           <el-input v-model="form.review_note" placeholder="可选复核说明" />
         </div>
 
-        <div class="form-field">
-          <label>输入表单定义（input_schema_json）</label>
-          <el-input v-model="form.input_schema_text" type="textarea" :rows="5" />
-        </div>
+        <details class="advanced-panel">
+          <summary>高级配置（技术人员）</summary>
+          <div class="advanced-body">
+            <div class="form-field">
+              <label>规则标识（rule_key）</label>
+              <el-input
+                v-model="form.rule_key"
+                :disabled="editMode === 'edit'"
+                placeholder="例如 defer_exam"
+              />
+            </div>
 
-        <div class="form-field">
-          <label>受限条件树（expression_json）</label>
-          <el-input v-model="form.expression_text" type="textarea" :rows="6" />
-        </div>
+            <div class="form-field">
+              <label>输入表单定义（input_schema_json）</label>
+              <el-input v-model="form.input_schema_text" type="textarea" :rows="5" />
+            </div>
 
-        <div class="form-field">
-          <label>依据来源绑定（sources_json）</label>
-          <el-input v-model="form.sources_text" type="textarea" :rows="5" />
-        </div>
+            <div class="form-field">
+              <label>受限条件树（expression_json）</label>
+              <el-input v-model="form.expression_text" type="textarea" :rows="6" />
+            </div>
 
-        <div class="form-field">
-          <label>分支动作与提示模板（actions_json）</label>
-          <el-input v-model="form.actions_text" type="textarea" :rows="4" />
-        </div>
+            <div class="form-field">
+              <label>依据来源绑定（sources_json）</label>
+              <el-input v-model="form.sources_text" type="textarea" :rows="5" />
+            </div>
 
-        <div class="form-field">
-          <label>适用对象元数据（subject_scope）</label>
-          <el-input v-model="form.subject_scope_text" type="textarea" :rows="2" />
-        </div>
+            <div class="form-field">
+              <label>分支动作与提示模板（actions_json）</label>
+              <el-input v-model="form.actions_text" type="textarea" :rows="4" />
+            </div>
+
+            <div class="form-field">
+              <label>适用对象元数据（subject_scope）</label>
+              <el-input v-model="form.subject_scope_text" type="textarea" :rows="2" />
+            </div>
+          </div>
+        </details>
       </div>
 
       <template #footer>
@@ -578,17 +618,23 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
 
     <el-dialog
       v-model="validateVisible"
-      :title="`校验与样例试算 · ${validatingRule?.title ?? ''}`"
+      :title="`试算验证 · ${validatingRule?.title ?? ''}`"
       width="min(760px, 94vw)"
+      destroy-on-close
     >
       <div class="dialog-form">
-        <div class="form-field">
-          <label>样例输入 JSON（可选）</label>
-          <el-input v-model="sampleInputsText" type="textarea" :rows="4" />
-        </div>
+        <details class="advanced-panel">
+          <summary>高级试算输入（技术人员）</summary>
+          <div class="advanced-body">
+            <div class="form-field">
+              <label>样例条件（JSON，可选）</label>
+              <el-input v-model="sampleInputsText" type="textarea" :rows="4" />
+            </div>
+          </div>
+        </details>
         <div class="validate-actions">
           <el-button size="small" type="primary" :loading="validating" @click="runValidate">
-            执行校验与试算
+            开始试算
           </el-button>
         </div>
 
@@ -735,6 +781,13 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
   font-size: 12px;
 }
 
+.rule-meta {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .status-pill,
 .scenario-pill,
 .source-pill,
@@ -826,6 +879,29 @@ async function handleArchive(rule: AdminRuleItem): Promise<void> {
   color: var(--ink-soft);
   font-size: 12.5px;
   font-weight: 600;
+}
+
+.advanced-panel {
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.advanced-panel summary {
+  padding: 10px 12px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 12px 12px;
+  border-top: 1px solid var(--line);
 }
 
 .dialog-error {

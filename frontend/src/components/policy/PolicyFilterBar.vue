@@ -28,9 +28,11 @@ withDefaults(
     total: number
     canReset: boolean
     comparePairCount?: number
+    isAdmin?: boolean
   }>(),
   {
     comparePairCount: 0,
+    isAdmin: false,
   },
 )
 
@@ -44,6 +46,7 @@ const emit = defineEmits<{
   'category-change': [value: string]
   reset: []
   'open-compare': []
+  upload: []
 }>()
 </script>
 
@@ -107,6 +110,14 @@ const emit = defineEmits<{
 
     <div class="toolbar-trailing">
       <span class="toolbar-count">{{ total }} 份</span>
+      <button
+        v-if="isAdmin"
+        type="button"
+        class="upload-entry-button"
+        @click="emit('upload')"
+      >
+        上传政策
+      </button>
       <button
         type="button"
         class="compare-entry-button"
@@ -184,6 +195,29 @@ const emit = defineEmits<{
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.upload-entry-button {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 13px;
+  color: #fff;
+  background: var(--indigo);
+  border: 1px solid var(--indigo);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.upload-entry-button:hover {
+  background: var(--indigo-deep);
+  border-color: var(--indigo-deep);
 }
 
 .compare-entry-button {

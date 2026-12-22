@@ -85,7 +85,7 @@ class CreateEvaluationRequest(BaseModel):
 
 class EvaluationSummaryItem(BaseModel):
     id: int
-    rule_id: int
+    rule_id: int | None = None
     rule_key: str
     revision: int
     title: str
@@ -102,7 +102,7 @@ class EvaluationSummaryItem(BaseModel):
 
 class EvaluationDetailResponse(BaseModel):
     id: int
-    rule_id: int
+    rule_id: int | None = None
     rule_key: str
     revision: int
     title: str

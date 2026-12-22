@@ -281,6 +281,20 @@ export function safeExternalUrl(raw?: string | null): string | null {
   return null
 }
 
+/**
+ * 管理端面向业务人员展示的提示清洗：把向量、切片、索引等内部术语转为可操作说明。
+ */
+export function sanitizeAdminWarning(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return ''
+  }
+  if (/向量|切片|索引|BM25|embedding/i.test(trimmed)) {
+    return '搜索数据暂未完全更新，请稍后在管理中心修复搜索索引。'
+  }
+  return trimmed
+}
+
 export function truncate(value: string, length: number): string {
   if (value.length <= length) {
     return value

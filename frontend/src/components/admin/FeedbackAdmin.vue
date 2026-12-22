@@ -37,6 +37,7 @@ const loadError = ref('')
 const statusFilter = ref<AdminStatus | ''>('pending')
 const busyId = ref<number | null>(null)
 const notes = reactive<Record<number, string>>({})
+const expandedAnswerIds = ref<number[]>([])
 
 onMounted(() => {
   void loadFeedbacks()
@@ -135,6 +136,20 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
     item.id === feedback.id ? feedback : item,
   )
 }
+
+function isLongAnswer(answer: string): boolean {
+  return answer.length > 220 || answer.split('\n').length > 6
+}
+
+function isAnswerExpanded(id: number): boolean {
+  return expandedAnswerIds.value.includes(id)
+}
+
+function toggleAnswer(id: number): void {
+  expandedAnswerIds.value = isAnswerExpanded(id)
+    ? expandedAnswerIds.value.filter((item) => item !== id)
+    : [...expandedAnswerIds.value, id]
+}
 </script>
 
 <template>
@@ -145,7 +160,13 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
     </div>
 
     <div class="list-toolbar">
-      <el-select v-model="statusFilter" class="status-select" @change="applyStatusFilter">
+      <el-select
+        v-model="statusFilter"
+        class="status-select"
+        placeholder="全部状态"
+        aria-label="反馈状态筛选"
+        @change="applyStatusFilter"
+      >
         <el-option
           v-for="option in statusOptions"
           :key="option.value"
@@ -182,13 +203,34 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
             {{ ADMIN_STATUS_LABELS[item.admin_status] ?? item.admin_status }}
           </span>
           <span class="feedback-time">
-            #{{ item.id }} · {{ formatDateTime(item.created_at) }}
+            {{ formatDateTime(item.created_at) }}
           </span>
         </header>
 
         <div class="question-block">
-          <span class="block-label">关联提问</span>
+          <span class="block-label">学生提问</span>
           <p>{{ item.question ?? '问答记录已不可用' }}</p>
+        </div>
+
+        <div class="answer-block">
+          <span class="block-label">AI 回答</span>
+          <template v-if="item.answer">
+            <p
+              class="answer-text"
+              :class="{ 'is-collapsed': isLongAnswer(item.answer) && !isAnswerExpanded(item.id) }"
+            >
+              {{ item.answer }}
+            </p>
+            <button
+              v-if="isLongAnswer(item.answer)"
+              type="button"
+              class="answer-toggle"
+              @click="toggleAnswer(item.id)"
+            >
+              {{ isAnswerExpanded(item.id) ? '收起回答' : '展开完整回答' }}
+            </button>
+          </template>
+          <p v-else class="answer-empty">回答记录已不可用</p>
         </div>
 
         <div v-if="item.comment" class="comment-block">
@@ -215,7 +257,7 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 
         <footer class="feedback-actions">
           <span class="meta-line">
-            用户 #{{ item.user_id ?? '匿名' }} · 问答记录 #{{ item.qa_record_id }}
+            提交人：{{ item.username || '匿名用户' }}
           </span>
           <div class="action-buttons">
             <el-button
@@ -349,11 +391,17 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 }
 
 .question-block,
+.answer-block,
 .comment-block {
   padding: 9px 11px;
   margin-top: 9px;
   background: rgba(15, 23, 42, 0.025);
   border-left: 2px solid var(--line-strong);
+}
+
+.answer-block {
+  background: rgba(30, 58, 95, 0.03);
+  border-left-color: rgba(30, 58, 95, 0.35);
 }
 
 .comment-block {
@@ -371,11 +419,45 @@ function replaceFeedback(feedback: AdminFeedbackItem): void {
 }
 
 .question-block p,
+.answer-block p,
 .comment-block p {
   margin: 0;
   color: var(--ink-soft);
   font-size: 14px;
   line-height: 1.75;
+}
+
+.answer-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.answer-text.is-collapsed {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+}
+
+.answer-empty {
+  color: var(--ink-muted);
+}
+
+.answer-toggle {
+  padding: 2px 0 0;
+  margin-top: 5px;
+  color: var(--indigo);
+  background: transparent;
+  border: 0;
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.answer-toggle:hover {
+  color: var(--indigo-deep);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .note-row {

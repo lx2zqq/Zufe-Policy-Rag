@@ -23,11 +23,8 @@ import type {
   NoticeSyncStatusResponse,
 } from '@/api/admin'
 import { ApiRequestError } from '@/api/http'
-import DocumentAdmin from '@/components/admin/DocumentAdmin.vue'
 import FeedbackAdmin from '@/components/admin/FeedbackAdmin.vue'
 import HealthDashboard from '@/components/admin/HealthDashboard.vue'
-import NoticeAdmin from '@/components/admin/NoticeAdmin.vue'
-import ProcessAdmin from '@/components/admin/ProcessAdmin.vue'
 import RelationAdmin from '@/components/admin/RelationAdmin.vue'
 import RuleAdmin from '@/components/admin/RuleAdmin.vue'
 import UserAdmin from '@/components/admin/UserAdmin.vue'
@@ -39,28 +36,20 @@ import { errorMessage } from '@/utils/display'
 
 defineOptions({ name: 'AdminView' })
 
-type TabKey =
-  | 'documents'
-  | 'relations'
-  | 'notices'
-  | 'feedbacks'
-  | 'processes'
-  | 'rules'
-  | 'users'
+type TabKey = 'feedbacks' | 'relations' | 'rules' | 'users'
 
 interface TabItem {
   key: TabKey
   label: string
 }
 
+const DEFAULT_TAB: TabKey = 'feedbacks'
+
 const tabs: TabItem[] = [
-  { key: 'documents', label: '文档' },
+  { key: 'feedbacks', label: '反馈审核' },
   { key: 'relations', label: '版本关系' },
-  { key: 'notices', label: '通知' },
-  { key: 'feedbacks', label: '反馈' },
-  { key: 'processes', label: '办事清单' },
   { key: 'rules', label: '核对规则' },
-  { key: 'users', label: '用户' },
+  { key: 'users', label: '用户管理' },
 ]
 
 const VALID_TAB_KEYS = new Set<TabKey>(tabs.map((tab) => tab.key))
@@ -76,8 +65,7 @@ const reportError = ref('')
 const syncStatus = ref<NoticeSyncStatusResponse | null>(null)
 const syncStatusError = ref('')
 const busyAction = ref<'rebuild' | 'sync' | null>(null)
-const activeTab = ref<TabKey>(readRouteTab() ?? 'documents')
-const noticeRefreshToken = ref(0)
+const activeTab = ref<TabKey>(readRouteTab() ?? DEFAULT_TAB)
 const authRetryLoading = ref(false)
 const authRetryError = ref('')
 
@@ -104,7 +92,7 @@ function syncTabQuery(tab: TabKey): void {
   if (route.name !== 'admin') {
     return
   }
-  const target = tab === 'documents' ? undefined : tab
+  const target = tab === DEFAULT_TAB ? undefined : tab
   const raw = route.query.tab
   const current = Array.isArray(raw) ? raw[0] : raw
   if (current === target || (!current && !target)) {
@@ -148,6 +136,9 @@ onMounted(() => {
   const tabFromRoute = readRouteTab()
   if (tabFromRoute) {
     activeTab.value = tabFromRoute
+  } else if (route.query.tab) {
+    // 旧版列表 Tab 链接已下线，清理失效参数并回到默认反馈审核。
+    syncTabQuery(DEFAULT_TAB)
   }
   if (!auth.isAdmin || auth.loggingOut) {
     return
@@ -161,7 +152,7 @@ onActivated(() => {
     const tabFromRoute = readRouteTab()
     if (tabFromRoute) {
       activeTab.value = tabFromRoute
-    } else if (activeTab.value !== 'documents') {
+    } else if (activeTab.value !== DEFAULT_TAB) {
       syncTabQuery(activeTab.value)
     }
   }
@@ -186,7 +177,7 @@ watch(
     if (!viewActive || route.name !== 'admin') {
       return
     }
-    const tabFromRoute = readRouteTab() ?? 'documents'
+    const tabFromRoute = readRouteTab() ?? DEFAULT_TAB
     if (activeTab.value !== tabFromRoute) {
       activeTab.value = tabFromRoute
     }
@@ -278,10 +269,10 @@ async function loadSyncStatus(options: { silent?: boolean } = {}): Promise<void>
     stopSyncPolling()
     if (wasSyncRunning) {
       wasSyncRunning = false
-      // 刷新后接管到后台同步完成的场景：自动刷新健康报告与通知管理列表。
+      // 刷新后接管到后台同步完成的场景：自动刷新健康报告与前台通知缓存。
       if (busyAction.value !== 'sync') {
         freshness.bumpNotices()
-        noticeRefreshToken.value += 1
+        freshness.bumpAssistanceRules()
         void loadReport()
       }
     }
@@ -297,30 +288,10 @@ async function handleRefresh(): Promise<void> {
   await Promise.all([loadReport(), loadSyncStatus()])
 }
 
-function handlePoliciesChanged(payload?: { notices?: boolean }): void {
+function handleRelationsChanged(): void {
   freshness.bumpPolicies()
-  // 政策变化会影响核对规则引用到的来源，需让前台核对页缓存失效。
+  // 版本关系会联动政策效力状态，并影响核对规则引用到的来源。
   freshness.bumpAssistanceRules()
-  // 政策转通知后通知库同样变化，需要让前台通知页静默刷新。
-  if (payload?.notices) {
-    freshness.bumpNotices()
-  }
-  void loadReport()
-}
-
-function handleNoticesChanged(payload?: { policies?: boolean }): void {
-  freshness.bumpNotices()
-  // 通知变化会影响核对规则引用到的来源，需让前台核对页缓存失效。
-  freshness.bumpAssistanceRules()
-  // 通知转政策后政策库同样变化。
-  if (payload?.policies) {
-    freshness.bumpPolicies()
-  }
-  void loadReport()
-}
-
-function handleProcessesChanged(): void {
-  freshness.bumpProcesses()
   void loadReport()
 }
 
@@ -331,10 +302,10 @@ function handleRulesChanged(): void {
 async function handleRebuild(): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      '补全缺失向量并重建 BM25 索引，期间检索可能短暂变慢。',
-      '重建索引',
+      '将重新整理政策与通知的搜索数据，期间检索可能短暂变慢。',
+      '修复搜索索引',
       {
-        confirmButtonText: '开始',
+        confirmButtonText: '开始修复',
         cancelButtonText: '取消',
         type: 'warning',
       },
@@ -345,18 +316,17 @@ async function handleRebuild(): Promise<void> {
   busyAction.value = 'rebuild'
   try {
     const result = await rebuildIndex({ batch_size: 16 })
-    const summary = `政策 ${result.embedded_policy_chunks} 条 · 通知切片 ${result.embedded_notices} 条 · 失败 ${result.failed} 条 · ${result.elapsed_seconds}s`
     if (result.failed > 0) {
-      ElMessage.warning(summary)
+      ElMessage.warning('搜索索引已更新，但部分内容暂未完成，请稍后重试。')
     } else {
-      ElMessage.success(summary)
+      ElMessage.success('搜索索引已更新')
     }
-    // 索引重建影响政策与通知的检索结果，两处前台数据都需要刷新。
+    // 搜索索引更新影响政策与通知的检索结果，两处前台数据都需要刷新。
     freshness.bumpPolicies()
     freshness.bumpNotices()
     await loadReport()
   } catch (error) {
-    ElMessage.error(errorMessage(error, '索引重建失败'))
+    ElMessage.error(errorMessage(error, '搜索索引修复失败'))
   } finally {
     busyAction.value = null
   }
@@ -366,11 +336,11 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
   try {
     await ElMessageBox.confirm(
       mode === 'incremental'
-        ? '抓取最近新增通知，并自动完成图片解析、向量化与索引刷新。'
-        : '按本学期全量同步，可能需要较长时间。',
+        ? '同步最近新增通知，并自动更新搜索与图片内容。'
+        : '按本学期全量同步通知，可能需要较长时间。',
       '同步通知',
       {
-        confirmButtonText: '开始',
+        confirmButtonText: '开始同步',
         cancelButtonText: '取消',
         type: 'warning',
       },
@@ -384,16 +354,15 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
       mode,
       since_days: mode === 'incremental' ? 2 : undefined,
     })
-    const summary = `新增 ${result.added_count} · 更新 ${result.updated_count} · ${result.last_elapsed_seconds.toFixed(1)}s`
+    const summary = `新增 ${result.added_count} 条，更新 ${result.updated_count} 条`
     if (result.last_error) {
       ElMessage.warning(`${summary}（${result.last_error}）`)
     } else {
-      ElMessage.success(summary)
+      ElMessage.success(`同步完成：${summary}`)
     }
     freshness.bumpNotices()
+    freshness.bumpAssistanceRules()
     await Promise.all([loadReport(), loadSyncStatus()])
-    // 通知快照已变化，联动通知管理列表重新拉取。
-    noticeRefreshToken.value += 1
   } catch (error) {
     ElMessage.error(errorMessage(error, '通知同步失败'))
     await loadSyncStatus()
@@ -442,26 +411,13 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
 
       <div class="admin-content">
         <KeepAlive>
-          <DocumentAdmin
-            v-if="activeTab === 'documents'"
-            @changed="handlePoliciesChanged"
+          <FeedbackAdmin
+            v-if="activeTab === 'feedbacks'"
+            @changed="loadReport"
           />
           <RelationAdmin
             v-else-if="activeTab === 'relations'"
-            @changed="handlePoliciesChanged"
-          />
-          <NoticeAdmin
-            v-else-if="activeTab === 'notices'"
-            :refresh-token="noticeRefreshToken"
-            @changed="handleNoticesChanged"
-          />
-          <FeedbackAdmin
-            v-else-if="activeTab === 'feedbacks'"
-            @changed="loadReport"
-          />
-          <ProcessAdmin
-            v-else-if="activeTab === 'processes'"
-            @changed="handleProcessesChanged"
+            @changed="handleRelationsChanged"
           />
           <RuleAdmin
             v-else-if="activeTab === 'rules'"

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
-from app.models.assistance import PolicyRule
+from app.models.assistance import PolicyEvaluation, PolicyRule
 from app.models.notice import ProcessChecklist
 from app.models.user import User
 from app.services.policy_assistance.rule_engine import evaluate_rule
@@ -205,7 +205,7 @@ async def update_admin_rule(
         raise AppError(
             409,
             "RULE_NOT_EDITABLE",
-            "仅草稿或待复核状态的规则允许编辑，已生效或已归档规则请先复制为新版本草稿",
+            "仅草稿或待复核状态的规则允许编辑，已生效或已停用规则请先复制为新版本草稿",
         )
 
     if "process_id" in updates:
@@ -329,7 +329,7 @@ async def publish_admin_rule(
         raise AppError(
             409,
             "RULE_ARCHIVED",
-            "已归档规则不能直接发布，请复制为新版本草稿后再发布",
+            "已停用规则不能直接发布，请复制为新版本草稿后再发布",
         )
 
     validate_rule_definition(
@@ -347,7 +347,7 @@ async def publish_admin_rule(
             detail={"reasons": source_check.reasons},
         )
 
-    # 先在同一事务内归档旧 active（以及同 key 遗留的 needs_review）再 flush，释放部分唯一索引后再激活新版。
+    # 先在同一事务内停用旧 active（以及同 key 遗留的 needs_review）再 flush，释放部分唯一索引后再激活新版。
     other_rules = list(
         await db.scalars(
             select(PolicyRule).where(
@@ -385,6 +385,26 @@ async def archive_admin_rule(
     await db.commit()
     await db.refresh(rule)
     return await _serialize_admin_rule(db, rule)
+
+
+async def delete_admin_rule(
+    db: AsyncSession,
+    *,
+    rule_id: int,
+) -> None:
+    """物理删除规则；历史核对报告保留快照，仅解除 rule_id 外键引用。"""
+
+    rule = await db.get(PolicyRule, rule_id)
+    if rule is None:
+        raise AppError(404, "RULE_NOT_FOUND", "核对规则不存在")
+    # 显式置空兼容未启用外键约束的 SQLite 环境，并确保报告快照仍可正常读取。
+    await db.execute(
+        update(PolicyEvaluation)
+        .where(PolicyEvaluation.rule_id == rule_id)
+        .values(rule_id=None)
+    )
+    await db.delete(rule)
+    await db.commit()
 
 
 async def recheck_admin_sources(db: AsyncSession) -> dict[str, Any]:

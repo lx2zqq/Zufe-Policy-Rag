@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_admin
@@ -21,6 +21,7 @@ from app.schemas.admin_assistance import (
 from app.services.policy_assistance.admin_service import (
     archive_admin_rule,
     create_or_clone_rule,
+    delete_admin_rule,
     list_admin_rules,
     publish_admin_rule,
     recheck_admin_sources,
@@ -131,7 +132,7 @@ async def post_validate_admin_rule(
 @router.post(
     "/rules/{rule_id}/publish",
     response_model=AdminRuleItem,
-    summary="同事务归档旧 active 版本并发布新版规则",
+    summary="同事务停用旧生效版本并发布新版规则",
 )
 async def post_publish_admin_rule(
     rule_id: int,
@@ -149,7 +150,7 @@ async def post_publish_admin_rule(
 @router.post(
     "/rules/{rule_id}/archive",
     response_model=AdminRuleItem,
-    summary="归档指定版本核对规则",
+    summary="停用指定版本核对规则",
 )
 async def post_archive_admin_rule(
     rule_id: int,
@@ -162,6 +163,20 @@ async def post_archive_admin_rule(
         rule_id=rule_id,
     )
     return AdminRuleItem.model_validate(data)
+
+
+@router.delete(
+    "/rules/{rule_id}",
+    status_code=204,
+    summary="物理删除核对规则并保留历史核对报告",
+)
+async def delete_admin_rule_endpoint(
+    rule_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> Response:
+    await delete_admin_rule(db, rule_id=rule_id)
+    return Response(status_code=204)
 
 
 @router.post(

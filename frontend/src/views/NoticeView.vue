@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   computed,
   nextTick,
@@ -12,16 +13,19 @@ import {
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { deleteNotice } from '@/api/admin'
 import { listNotices } from '@/api/notices'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
+import NoticeFormDialog from '@/components/notice/NoticeFormDialog.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
 import type {
   NoticeAttachmentLink,
   NoticeListItem,
   NoticeSourcePortal,
 } from '@/api/notices'
+import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import {
   NOTICE_SOURCE_PORTAL_LABELS,
@@ -43,10 +47,9 @@ const NARROW_MEDIA_QUERY = '(max-width: 960px)'
 
 const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = [
   { value: '', label: '全部来源' },
-  { value: 'open', label: NOTICE_SOURCE_PORTAL_LABELS.open },
-  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
-  { value: 'xsgl', label: NOTICE_SOURCE_PORTAL_LABELS.xsgl },
   { value: 'jwc', label: NOTICE_SOURCE_PORTAL_LABELS.jwc },
+  { value: 'xsgl', label: NOTICE_SOURCE_PORTAL_LABELS.xsgl },
+  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
 ]
 
 const filters = reactive<{
@@ -61,6 +64,7 @@ const filters = reactive<{
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 const freshness = useFreshnessStore()
 // 记录最近一次同步通知数据的版本，激活时据此判断是否需要静默刷新。
 const seenNoticesVersion = ref(freshness.noticesVersion)
@@ -77,12 +81,15 @@ const selectedNoticeId = ref<number | null>(null)
 const listRef = ref<HTMLElement | null>(null)
 const workspaceRef = ref<HTMLElement | null>(null)
 const readerBodyRef = ref<HTMLElement | null>(null)
+const noticeFormVisible = ref(false)
+const editingNotice = ref<NoticeListItem | null>(null)
+const deletingNotice = ref(false)
 let searchTimer: number | undefined
 let loadRequestSeq = 0
 let viewActive = true
 let activatedBefore = false
 
-const VALID_SOURCES = new Set<NoticeSourcePortal>(['open', 'zufe', 'xsgl', 'jwc'])
+const VALID_SOURCES = new Set<NoticeSourcePortal>(['zufe', 'xsgl', 'jwc'])
 
 const selectedNotice = computed<NoticeListItem | null>(() => {
   if (selectedNoticeId.value === null) {
@@ -560,6 +567,79 @@ function askAboutNotice(notice: NoticeListItem): void {
   })
 }
 
+function openCreateNotice(): void {
+  editingNotice.value = null
+  noticeFormVisible.value = true
+}
+
+function openEditNotice(): void {
+  if (!selectedNotice.value) {
+    return
+  }
+  editingNotice.value = selectedNotice.value
+  noticeFormVisible.value = true
+}
+
+async function handleNoticeSaved(
+  notice: NoticeListItem,
+  mode: 'create' | 'edit',
+): Promise<void> {
+  editingNotice.value = null
+  freshness.bumpNotices()
+  freshness.bumpAssistanceRules()
+  seenNoticesVersion.value = freshness.noticesVersion
+  if (mode === 'create') {
+    filters.keyword = ''
+    filters.source = ''
+    filters.semesterOnly = false
+    result.value.page = 1
+    selectedNoticeId.value = notice.id
+    syncRouteQuery()
+    await loadNotices({ locateNoticeId: notice.id, scrollSelected: true })
+    return
+  }
+  await loadNotices({ silent: true })
+}
+
+async function removeSelectedNotice(): Promise<void> {
+  const notice = selectedNotice.value
+  if (!notice || deletingNotice.value) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `删除通知「${notice.title}」后不可恢复，后续同步也不会再次添加该通知。`,
+      '删除通知',
+      {
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  deletingNotice.value = true
+  try {
+    await deleteNotice(notice.id)
+    ElMessage.success('通知已删除')
+    freshness.bumpNotices()
+    freshness.bumpAssistanceRules()
+    seenNoticesVersion.value = freshness.noticesVersion
+    if (result.value.items.length === 1 && result.value.page > 1) {
+      result.value.page -= 1
+    }
+    selectedNoticeId.value = null
+    syncSelectedQuery()
+    await loadNotices()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '通知删除失败'))
+  } finally {
+    deletingNotice.value = false
+  }
+}
+
 function selectNotice(id: number): void {
   if (selectedNoticeId.value === id) {
     return
@@ -789,6 +869,14 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
       </label>
 
       <button type="button" class="reset-button" @click="resetFilters">重置</button>
+      <el-button
+        v-if="auth.isAdmin"
+        type="primary"
+        size="small"
+        @click="openCreateNotice"
+      >
+        新建通知
+      </el-button>
       <span class="filter-count">{{ result.total }} 条</span>
     </div>
 
@@ -901,6 +989,18 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                     />
                   </svg>
                 </a>
+                <template v-if="auth.isAdmin">
+                  <el-button size="small" @click="openEditNotice">编辑</el-button>
+                  <el-button
+                    size="small"
+                    type="danger"
+                    plain
+                    :loading="deletingNotice"
+                    @click="removeSelectedNotice"
+                  >
+                    删除
+                  </el-button>
+                </template>
               </div>
             </header>
 
@@ -979,6 +1079,12 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
         </div>
       </section>
     </div>
+
+    <NoticeFormDialog
+      v-model="noticeFormVisible"
+      :notice="editingNotice"
+      @saved="handleNoticeSaved"
+    />
   </section>
 </template>
 

@@ -9,7 +9,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -60,6 +60,7 @@ from app.schemas.admin import (
     IndexRebuildRequest,
     IndexRebuildResponse,
     NoticeAuthSessionRequest,
+    NoticeCreateRequest,
     NoticeImageParseResponse,
     NoticeRefreshRequest,
     NoticeRefreshResponse,
@@ -239,11 +240,18 @@ async def _user_activity_counts(
     )
 
 
-def _feedback_item(feedback: Feedback, question: str | None) -> AdminFeedbackItem:
+def _feedback_item(
+    feedback: Feedback,
+    question: str | None,
+    *,
+    answer: str | None = None,
+    username: str | None = None,
+) -> AdminFeedbackItem:
     return AdminFeedbackItem(
         id=feedback.id,
         qa_record_id=feedback.qa_record_id,
         user_id=feedback.user_id,
+        username=username,
         rating=feedback.rating,
         issue_tag=feedback.issue_tag,
         comment=feedback.comment,
@@ -251,6 +259,7 @@ def _feedback_item(feedback: Feedback, question: str | None) -> AdminFeedbackIte
         admin_note=feedback.admin_note,
         created_at=feedback.created_at,
         question=question,
+        answer=answer,
     )
 
 
@@ -803,20 +812,48 @@ async def create_policy_relation(
 @router.get(
     "/policy-relations",
     response_model=PolicyRelationListResponse,
-    summary="查看全部政策版本关系",
+    summary="分页搜索政策版本关系",
 )
 async def list_policy_relations(
+    keyword: str | None = Query(default=None, max_length=200),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require_admin),
 ) -> PolicyRelationListResponse:
     new_document = aliased(PolicyDocument)
     old_document = aliased(PolicyDocument)
+    conditions = []
+    search_text = (keyword or "").strip()
+    if search_text:
+        pattern = f"%{search_text}%"
+        conditions.append(
+            or_(
+                new_document.title.ilike(pattern),
+                old_document.title.ilike(pattern),
+                PolicyRelation.evidence_clause.ilike(pattern),
+            )
+        )
+    count_statement = (
+        select(func.count(PolicyRelation.id))
+        .select_from(PolicyRelation)
+        .join(new_document, PolicyRelation.new_doc_id == new_document.id)
+        .join(old_document, PolicyRelation.old_doc_id == old_document.id)
+    )
+    statement = (
+        select(PolicyRelation, new_document, old_document)
+        .join(new_document, PolicyRelation.new_doc_id == new_document.id)
+        .join(old_document, PolicyRelation.old_doc_id == old_document.id)
+    )
+    if conditions:
+        count_statement = count_statement.where(*conditions)
+        statement = statement.where(*conditions)
+    total = int(await db.scalar(count_statement) or 0)
     rows = (
         await db.execute(
-            select(PolicyRelation, new_document, old_document)
-            .join(new_document, PolicyRelation.new_doc_id == new_document.id)
-            .join(old_document, PolicyRelation.old_doc_id == old_document.id)
-            .order_by(PolicyRelation.id)
+            statement.order_by(PolicyRelation.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
         )
     ).all()
     items = [
@@ -838,7 +875,13 @@ async def list_policy_relations(
         )
         for relation, new, old in rows
     ]
-    return PolicyRelationListResponse(items=items, total=len(items))
+    return PolicyRelationListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=math.ceil(total / page_size) if total else 0,
+    )
 
 
 @router.delete(
@@ -1066,6 +1109,96 @@ async def update_notice_auth_session(
     )
 
 
+async def _refresh_notice_search_data(
+    db: AsyncSession,
+    request: Request,
+    notice_id: int,
+) -> list[str]:
+    """通知写入后自动补齐新内容搜索向量；失败时保留已保存内容并返回提示。"""
+
+    clients = getattr(request.app.state, "llm_clients", None)
+    embedding = getattr(clients, "embedding", None)
+    if embedding is None or not getattr(embedding, "is_configured", False):
+        return ["通知已保存，但搜索数据暂未更新；请稍后在管理中心修复搜索索引。"]
+    try:
+        stats = await embed_notice_snapshots(
+            db,
+            client=embedding,
+            notice_ids=[notice_id],
+        )
+    except Exception:
+        await db.rollback()
+        logger.exception("通知保存后自动更新搜索数据失败 notice_id=%s", notice_id)
+        return ["通知已保存，但搜索数据暂未更新；请稍后在管理中心修复搜索索引。"]
+    if stats.failed:
+        return [
+            "通知已保存，但部分内容的搜索数据未能更新；"
+            "请稍后在管理中心修复搜索索引。"
+        ]
+    return []
+
+
+@router.post(
+    "/notices",
+    response_model=NoticeUpdateResponse,
+    summary="新建通知快照并自动更新搜索索引",
+)
+async def create_notice(
+    payload: NoticeCreateRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> NoticeUpdateResponse:
+    conflict = await db.scalar(
+        select(NoticeSnapshot.id)
+        .where(NoticeSnapshot.source_url == payload.source_url)
+        .limit(1)
+    )
+    if conflict is not None:
+        raise AppError(409, "NOTICE_URL_CONFLICT", "该来源 URL 已被其他通知使用")
+
+    attachment_links = [
+        link.model_dump() if isinstance(link, NoticeAttachmentInput) else link
+        for link in payload.attachment_links
+    ]
+    content = payload.content.strip() if payload.content else None
+    notice = NoticeSnapshot(
+        title=payload.title,
+        source_portal=payload.source_portal,
+        notice_type=payload.notice_type,
+        source_url=payload.source_url,
+        publish_date=payload.publish_date,
+        fetched_at=datetime.now(UTC),
+        content=content,
+        content_hash=compute_notice_content_hash(
+            payload.title,
+            content,
+            attachment_links,
+        ),
+        attachment_links=attachment_links,
+        is_expired=payload.is_expired,
+        is_expired_override=True if payload.is_expired else None,
+        is_pinned=payload.is_pinned,
+    )
+    db.add(notice)
+    await db.flush()
+    notice_id = notice.id
+    await replace_notice_chunks(db, notice)
+    await db.commit()
+
+    warnings = await _refresh_notice_search_data(db, request, notice_id)
+    await bm25_index.rebuild_from_db(db)
+    refreshed = await db.get(NoticeSnapshot, notice_id, populate_existing=True)
+    if refreshed is None:
+        raise AppError(500, "NOTICE_CREATE_FAILED", "通知保存后读取失败")
+    return NoticeUpdateResponse(
+        notice=_notice_item(refreshed),
+        embedding_cleared=False,
+        message="通知已新建",
+        warnings=warnings,
+    )
+
+
 @router.patch(
     "/notices/{notice_id}",
     response_model=NoticeUpdateResponse,
@@ -1074,6 +1207,7 @@ async def update_notice_auth_session(
 async def patch_notice(
     notice_id: int,
     payload: NoticeUpdateRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require_admin),
 ) -> NoticeUpdateResponse:
@@ -1143,12 +1277,21 @@ async def patch_notice(
         await replace_notice_chunks(db, notice)
         embedding_cleared = True
     await db.commit()
-    await db.refresh(notice)
+
+    warnings: list[str] = []
+    if chunks_need_rebuild:
+        # 先提交编辑结果，再同步搜索数据，避免外部服务失败导致管理员修改丢失。
+        warnings = await _refresh_notice_search_data(db, request, notice_id)
     await bm25_index.rebuild_from_db(db)
+    refreshed = await db.get(NoticeSnapshot, notice_id, populate_existing=True)
+    if refreshed is None:
+        raise AppError(500, "NOTICE_UPDATE_FAILED", "通知保存后读取失败")
+    success_message = "通知快照已更新" if not warnings else "通知已保存，搜索索引待更新"
     return NoticeUpdateResponse(
-        notice=_notice_item(notice),
+        notice=_notice_item(refreshed),
         embedding_cleared=embedding_cleared,
-        message="通知快照已更新",
+        message=success_message,
+        warnings=warnings,
     )
 
 
@@ -1355,9 +1498,15 @@ async def list_feedbacks(
     if conditions:
         count_statement = count_statement.where(*conditions)
     total = int(await db.scalar(count_statement) or 0)
-    statement = select(Feedback, QaRecord.question).outerjoin(
-        QaRecord,
-        QaRecord.id == Feedback.qa_record_id,
+    statement = (
+        select(
+            Feedback,
+            QaRecord.question,
+            QaRecord.answer,
+            User.username,
+        )
+        .outerjoin(QaRecord, QaRecord.id == Feedback.qa_record_id)
+        .outerjoin(User, User.id == Feedback.user_id)
     )
     if conditions:
         statement = statement.where(*conditions)
@@ -1368,7 +1517,15 @@ async def list_feedbacks(
     )
     rows = (await db.execute(statement)).all()
     return AdminFeedbackListResponse(
-        items=[_feedback_item(feedback, question) for feedback, question in rows],
+        items=[
+            _feedback_item(
+                feedback,
+                question,
+                answer=answer,
+                username=username,
+            )
+            for feedback, question, answer, username in rows
+        ],
         page=page,
         page_size=page_size,
         total=total,
@@ -1397,8 +1554,18 @@ async def update_feedback(
     await db.commit()
     await db.refresh(feedback)
     record = await db.get(QaRecord, feedback.qa_record_id)
+    username = (
+        await db.scalar(select(User.username).where(User.id == feedback.user_id))
+        if feedback.user_id is not None
+        else None
+    )
     return AdminFeedbackResponse(
-        feedback=_feedback_item(feedback, record.question if record else None),
+        feedback=_feedback_item(
+            feedback,
+            record.question if record else None,
+            answer=record.answer if record else None,
+            username=username,
+        ),
         message="反馈处理状态已更新",
     )
 

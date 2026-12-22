@@ -289,6 +289,7 @@ async function toggleActive(user: AdminUserItem): Promise<void> {
       <el-select
         v-model="filters.role"
         class="role-select"
+        placeholder="全部角色"
         aria-label="角色筛选"
         @change="applyFilters"
       >
@@ -394,6 +395,8 @@ async function toggleActive(user: AdminUserItem): Promise<void> {
         <span class="field-label">角色</span>
         <el-select
           v-model="editForm.role"
+          placeholder="请选择角色"
+          aria-label="用户角色"
           :disabled="editTarget ? isSelf(editTarget) : false"
         >
           <el-option label="学生" value="student" />
@@ -417,7 +420,11 @@ async function toggleActive(user: AdminUserItem): Promise<void> {
 
       <div class="form-field">
         <span class="field-label">学生类别</span>
-        <el-select v-model="editForm.student_type">
+        <el-select
+          v-model="editForm.student_type"
+          placeholder="请选择学生类别"
+          aria-label="学生类别"
+        >
           <el-option
             v-for="option in editStudentTypeOptions"
             :key="option"

@@ -264,6 +264,9 @@ class PolicyRelationAdminItem(BaseModel):
 class PolicyRelationListResponse(BaseModel):
     items: list[PolicyRelationAdminItem]
     total: int
+    page: int = 1
+    page_size: int = 20
+    pages: int = 0
 
 
 class IndexRebuildRequest(BaseModel):
@@ -382,6 +385,41 @@ class NoticeAuthSessionRequest(BaseModel):
         return self
 
 
+class NoticeCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: str = Field(min_length=1, max_length=500)
+    notice_type: Literal["notice", "calendar"] = "notice"
+    source_portal: Literal["zufe", "xsgl", "jwc"] = "zufe"
+    source_url: str = Field(min_length=1, max_length=2000)
+    publish_date: date | None = None
+    content: str | None = None
+    attachment_links: list[AttachmentInputLink] = Field(default_factory=list)
+    is_expired: bool = False
+    is_pinned: bool = False
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("source_url 必须以 http:// 或 https:// 开头")
+        return value
+
+    @field_validator("attachment_links")
+    @classmethod
+    def validate_attachment_links(
+        cls,
+        value: list[AttachmentInputLink],
+    ) -> list[AttachmentInputLink]:
+        normalized: list[AttachmentInputLink] = []
+        for link in value:
+            if isinstance(link, NoticeAttachmentInput):
+                normalized.append(link)
+            else:
+                normalized.append(validate_notice_attachment_url(link))
+        return normalized
+
+
 class NoticeUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -431,6 +469,7 @@ class NoticeUpdateResponse(BaseModel):
     notice: NoticeListItem
     embedding_cleared: bool
     message: str
+    warnings: list[str] = Field(default_factory=list)
 
 
 class NoticeImageParseResponse(BaseModel):
@@ -512,6 +551,7 @@ class AdminFeedbackItem(BaseModel):
     id: int
     qa_record_id: int
     user_id: int | None = None
+    username: str | None = None
     rating: Rating
     issue_tag: IssueTag | None = None
     comment: str | None = None
@@ -519,6 +559,7 @@ class AdminFeedbackItem(BaseModel):
     admin_note: str | None = None
     created_at: datetime
     question: str | None = None
+    answer: str | None = None
 
 
 class AdminFeedbackListResponse(BaseModel):

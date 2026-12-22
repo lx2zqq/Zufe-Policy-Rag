@@ -11,6 +11,7 @@ import {
 import type { PolicyRelationAdminItem, PolicyRelationResponse } from '@/api/admin'
 import { listPolicies } from '@/api/policies'
 import type { PolicyListItem, PolicyStatus, RelationType } from '@/api/policies'
+import PaginationBar from '@/components/common/PaginationBar.vue'
 import {
   POLICY_STATUS_LABELS,
   errorMessage,
@@ -82,6 +83,12 @@ const relations = ref<PolicyRelationAdminItem[]>([])
 const relationsLoading = ref(false)
 const relationsError = ref('')
 const deletingId = ref<number | null>(null)
+const relationPage = ref(1)
+const relationPageSize = 10
+const relationPages = ref(0)
+const relationTotal = ref(0)
+const relationKeyword = ref('')
+const relationKeywordInput = ref('')
 
 const newOptions = computed(() =>
   withSelectedPolicy(newPolicyOptions.value, form.new_doc_id).filter(
@@ -228,13 +235,41 @@ async function loadRelations(): Promise<void> {
   relationsLoading.value = true
   relationsError.value = ''
   try {
-    const response = await listPolicyRelations()
+    const response = await listPolicyRelations({
+      keyword: relationKeyword.value || undefined,
+      page: relationPage.value,
+      page_size: relationPageSize,
+    })
     relations.value = response.items
+    relationTotal.value = response.total
+    relationPage.value = response.page
+    relationPages.value = response.pages
   } catch (error) {
     relationsError.value = errorMessage(error, '版本关系加载失败')
   } finally {
     relationsLoading.value = false
   }
+}
+
+function applyRelationSearch(): void {
+  relationKeyword.value = relationKeywordInput.value.trim()
+  relationPage.value = 1
+  void loadRelations()
+}
+
+function resetRelationSearch(): void {
+  relationKeywordInput.value = ''
+  relationKeyword.value = ''
+  relationPage.value = 1
+  void loadRelations()
+}
+
+function goToRelationPage(page: number): void {
+  if (page < 1 || page > relationPages.value || page === relationPage.value) {
+    return
+  }
+  relationPage.value = page
+  void loadRelations()
 }
 
 function rememberPolicies(policies: PolicyListItem[]): void {
@@ -319,6 +354,9 @@ async function removeRelation(relation: PolicyRelationAdminItem): Promise<void> 
   try {
     await deletePolicyRelation(relation.id)
     ElMessage.success('版本关系已删除')
+    if (relations.value.length === 1 && relationPage.value > 1) {
+      relationPage.value -= 1
+    }
     await loadRelations()
     emit('changed')
   } catch (error) {
@@ -519,7 +557,21 @@ async function submit(): Promise<void> {
     <section class="relation-panel surface relation-registry">
       <div class="panel-heading">
         <h2>已登记版本关系</h2>
-        <span class="panel-kicker">共 {{ relations.length }} 条</span>
+        <span class="panel-kicker">共 {{ relationTotal }} 条</span>
+      </div>
+
+      <div class="registry-toolbar">
+        <el-input
+          v-model="relationKeywordInput"
+          class="registry-keyword"
+          clearable
+          maxlength="200"
+          placeholder="搜索政策名称或关系说明"
+          @keydown.enter="applyRelationSearch"
+          @clear="applyRelationSearch"
+        />
+        <el-button size="small" @click="applyRelationSearch">搜索</el-button>
+        <el-button size="small" @click="resetRelationSearch">重置</el-button>
       </div>
 
       <div class="registry-body">
@@ -534,8 +586,14 @@ async function submit(): Promise<void> {
 
         <div v-else-if="!relations.length" class="registry-empty">
           <div class="empty-mark" aria-hidden="true">版</div>
-          <strong>尚未登记版本关系</strong>
-          <p>在上方选择新旧版政策与关系类型后保存。</p>
+          <strong>{{ relationKeyword ? '没有匹配的版本关系' : '尚未登记版本关系' }}</strong>
+          <p>
+            {{
+              relationKeyword
+                ? '可调整搜索关键词后重试。'
+                : '在上方选择新旧版政策与关系类型后保存。'
+            }}
+          </p>
         </div>
 
         <div v-else class="relation-list">
@@ -600,6 +658,15 @@ async function submit(): Promise<void> {
           </article>
         </div>
       </div>
+
+      <PaginationBar
+        v-if="relationTotal > 0"
+        :page="relationPage"
+        :pages="relationPages"
+        prev-label="上一页"
+        next-label="下一页"
+        @change="goToRelationPage"
+      />
     </section>
   </div>
 </template>
@@ -859,6 +926,19 @@ async function submit(): Promise<void> {
   line-height: 1.75;
 }
 
+.registry-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.registry-keyword {
+  width: 240px;
+}
+
 .registry-body {
   padding: 0 16px 6px;
 }
@@ -1043,6 +1123,10 @@ async function submit(): Promise<void> {
   .relation-types,
   .document-pair {
     grid-template-columns: 1fr;
+  }
+
+  .registry-keyword {
+    width: 100%;
   }
 
   .swap-button {

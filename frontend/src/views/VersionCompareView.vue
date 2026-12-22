@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   computed,
   nextTick,
@@ -13,6 +14,7 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import type { LocationQuery } from 'vue-router'
 
+import { deletePolicy } from '@/api/admin'
 import {
   comparePolicies,
   getPolicy,
@@ -30,7 +32,9 @@ import type {
 import PolicyCatalogPanel from '@/components/policy/PolicyCatalogPanel.vue'
 import PolicyDetailPanel from '@/components/policy/PolicyDetailPanel.vue'
 import PolicyDiffPanel from '@/components/policy/PolicyDiffPanel.vue'
+import PolicyEditDialog from '@/components/policy/PolicyEditDialog.vue'
 import PolicyFilterBar from '@/components/policy/PolicyFilterBar.vue'
+import PolicyUploadDialog from '@/components/policy/PolicyUploadDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import {
@@ -97,6 +101,9 @@ const readerBodyRef = ref<HTMLElement | null>(null)
 const compareBodyRef = ref<HTMLElement | null>(null)
 const readerScrolled = ref(false)
 const loadingDocId = ref<number | null>(null)
+const uploadDialogVisible = ref(false)
+const editDialogVisible = ref(false)
+const editTarget = ref<PolicyListItem | null>(null)
 let searchTimer: number | undefined
 let locatingDocId: number | null = null
 // 递增请求序号：筛选与详情快速切换时，只接受最后一次请求的响应。
@@ -1234,6 +1241,127 @@ function askAboutPolicy(): void {
     },
   })
 }
+
+function replacePolicyInOptions(
+  options: PolicyListItem[],
+  document: PolicyListItem,
+): PolicyListItem[] {
+  const index = options.findIndex((item) => item.id === document.id)
+  if (index < 0) {
+    return options
+  }
+  const next = [...options]
+  next[index] = document
+  return next
+}
+
+function markLocalPolicyChange(): void {
+  freshness.bumpPolicies()
+  seenPoliciesVersion.value = freshness.policiesVersion
+}
+
+function openEditDialog(): void {
+  const document = detail.value?.document
+  if (!document) {
+    return
+  }
+  editTarget.value = document
+  editDialogVisible.value = true
+}
+
+function openRelationsManager(): void {
+  void router.push({ path: '/admin', query: { tab: 'relations' } })
+}
+
+async function handlePolicyUploaded(document: PolicyListItem): Promise<void> {
+  markLocalPolicyChange()
+  rememberPolicies([document])
+  clearFilterValues()
+  result.value.page = 1
+  patchRouteQuery(buildFilterQueryPatch())
+  await loadPolicyMeta()
+  await loadPolicies({ syncSelection: false })
+  hasAutoOpened = true
+  await openDetail(document.id, { scroll: false })
+}
+
+async function handlePolicyUpdated(document: PolicyListItem): Promise<void> {
+  markLocalPolicyChange()
+  rememberPolicies([document])
+  compareOldOptions.value = replacePolicyInOptions(compareOldOptions.value, document)
+  compareNewOptions.value = replacePolicyInOptions(compareNewOptions.value, document)
+  await loadPolicyMeta()
+  await loadPolicies({ silent: true })
+  if (detail.value?.document.id === document.id) {
+    try {
+      const response = await getPolicy(document.id)
+      if (detail.value?.document.id === document.id) {
+        detail.value = response
+        rememberPolicies([response.document])
+      }
+    } catch {
+      // 详情静默刷新失败时保留当前已更新的元数据。
+    }
+  }
+  if (
+    viewMode.value === 'compare' &&
+    (compareOldId.value === document.id || compareNewId.value === document.id)
+  ) {
+    await runCompare('replace')
+  }
+}
+
+async function handlePolicyDelete(): Promise<void> {
+  const document = detail.value?.document
+  if (!document) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `删除《${document.title}》后，其全部条款、版本关系与检索记录将一并清理，且不可恢复。`,
+      '删除政策',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deletePolicy(document.id)
+    ElMessage.success('政策已删除')
+    delete policyCache[document.id]
+    compareOldOptions.value = compareOldOptions.value.filter(
+      (item) => item.id !== document.id,
+    )
+    compareNewOptions.value = compareNewOptions.value.filter(
+      (item) => item.id !== document.id,
+    )
+    if (compareOldId.value === document.id) {
+      compareOldId.value = null
+    }
+    if (compareNewId.value === document.id) {
+      compareNewId.value = null
+    }
+    resetComparison()
+    detailRequestSeq += 1
+    loadingDocId.value = null
+    detailLoading.value = false
+    detailError.value = ''
+    detail.value = null
+    if (result.value.items.length === 1 && result.value.page > 1) {
+      result.value.page -= 1
+    }
+    markLocalPolicyChange()
+    await loadPolicyMeta()
+    await loadPolicies({ syncSelection: true, forceSelectFirst: true })
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '政策删除失败'))
+  }
+}
 </script>
 
 <template>
@@ -1256,6 +1384,8 @@ function askAboutPolicy(): void {
         @category-change="setCategory"
         @reset="resetFilters"
         @open-compare="openCompareMode"
+        :is-admin="auth.isAdmin"
+        @upload="uploadDialogVisible = true"
       />
 
       <div class="catalog-layout">
@@ -1295,6 +1425,9 @@ function askAboutPolicy(): void {
               @ask="askAboutPolicy"
               @open-document="openDetail"
               @compare-relation="compareFromRelation"
+              @edit="openEditDialog"
+              @manage-relations="openRelationsManager"
+              @delete="handlePolicyDelete"
             />
           </div>
         </section>
@@ -1345,6 +1478,16 @@ function askAboutPolicy(): void {
         />
       </div>
     </section>
+
+    <PolicyUploadDialog
+      v-model="uploadDialogVisible"
+      @uploaded="handlePolicyUploaded"
+    />
+    <PolicyEditDialog
+      v-model="editDialogVisible"
+      :policy="editTarget"
+      @updated="handlePolicyUpdated"
+    />
   </section>
 </template>
 

@@ -2,6 +2,7 @@ import {
   ElAlert,
   ElButton,
   ElCheckbox,
+  ElConfigProvider,
   ElDialog,
   ElDrawer,
   ElDropdown,
@@ -34,6 +35,7 @@ app.use(router)
 app.use(ElAlert)
 app.use(ElButton)
 app.use(ElCheckbox)
+app.use(ElConfigProvider)
 app.use(ElDialog)
 app.use(ElDrawer)
 app.use(ElDropdown)

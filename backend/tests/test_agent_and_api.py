@@ -2964,7 +2964,7 @@ def test_openapi_contains_all_68_operations() -> None:
         for path, methods in spec["paths"].items()
         for method in methods
     }
-    assert len(operations) == 68
+    assert len(operations) == 70
     expected = {
         ("PATCH", "/api/v1/auth/me"),
         ("POST", "/api/v1/auth/change-password"),
@@ -2999,6 +2999,7 @@ def test_openapi_contains_all_68_operations() -> None:
         ("GET", "/api/v1/admin/policy-relations"),
         ("DELETE", "/api/v1/admin/policy-relations/{relation_id}"),
         ("POST", "/api/v1/admin/index/rebuild"),
+        ("POST", "/api/v1/admin/notices"),
         ("POST", "/api/v1/admin/notices/refresh"),
         ("GET", "/api/v1/admin/notices/sync-status"),
         ("POST", "/api/v1/admin/notices/sync"),
@@ -3029,6 +3030,7 @@ def test_openapi_contains_all_68_operations() -> None:
         ("POST", "/api/v1/admin/assistance/rules/{rule_id}/validate"),
         ("POST", "/api/v1/admin/assistance/rules/{rule_id}/publish"),
         ("POST", "/api/v1/admin/assistance/rules/{rule_id}/archive"),
+        ("DELETE", "/api/v1/admin/assistance/rules/{rule_id}"),
         ("POST", "/api/v1/admin/assistance/recheck-sources"),
     }
     assert expected <= operations

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
+import { deleteProcess } from '@/api/admin'
 import { listAssistanceScenarios } from '@/api/assistance'
 import type { EvaluationDetailResponse, ScenarioCatalogItem } from '@/api/assistance'
 import { listProcesses } from '@/api/processes'
@@ -11,6 +12,7 @@ import type { ProcessChecklistItem } from '@/api/processes'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
+import ProcessFormDialog from '@/components/process/ProcessFormDialog.vue'
 import { useAssistanceStore } from '@/stores/assistance'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
@@ -40,6 +42,9 @@ const loadError = ref('')
 const activeCategory = ref('全部')
 const activeId = ref<number | null>(null)
 const detailRef = ref<HTMLElement | null>(null)
+const processDialogVisible = ref(false)
+const editingProcess = ref<ProcessChecklistItem | null>(null)
+const deletingProcess = ref(false)
 // 递增请求序号：静默刷新与用户切换并发时，只接受最后一次请求的响应。
 let loadRequestSeq = 0
 let tasksRequestSeq = 0
@@ -507,6 +512,77 @@ function askAboutProcess(): void {
   })
 }
 
+function openCreateProcess(): void {
+  editingProcess.value = null
+  processDialogVisible.value = true
+}
+
+function openEditProcess(): void {
+  if (!activeProcess.value) {
+    return
+  }
+  editingProcess.value = activeProcess.value
+  processDialogVisible.value = true
+}
+
+async function handleProcessSaved(
+  item: ProcessChecklistItem,
+  _mode: 'create' | 'edit',
+): Promise<void> {
+  editingProcess.value = null
+  freshness.bumpProcesses()
+  freshness.bumpAssistanceRules()
+  seenProcessesVersion.value = freshness.processesVersion
+  seenAssistanceVersion.value = freshness.assistanceRulesVersion
+  if (activeCategory.value !== '全部' && item.category !== activeCategory.value) {
+    activeCategory.value = '全部'
+  }
+  activeId.value = item.id
+  await loadProcesses({ silent: true, preserveSelection: true })
+  if (processes.value.some((process) => process.id === item.id)) {
+    activeId.value = item.id
+  }
+  syncRouteQuery()
+  void loadScenarios()
+}
+
+async function removeActiveProcess(): Promise<void> {
+  const process = activeProcess.value
+  if (!process || deletingProcess.value) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `删除办事清单「${process.process_name}」后不可恢复，相关来源关联也会一并移除。`,
+      '删除办事清单',
+      {
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  deletingProcess.value = true
+  try {
+    await deleteProcess(process.id)
+    ElMessage.success('办事清单已删除')
+    freshness.bumpProcesses()
+    freshness.bumpAssistanceRules()
+    seenProcessesVersion.value = freshness.processesVersion
+    seenAssistanceVersion.value = freshness.assistanceRulesVersion
+    activeId.value = null
+    await loadProcesses({ silent: true, preserveSelection: true })
+    void loadScenarios()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '办事清单删除失败'))
+  } finally {
+    deletingProcess.value = false
+  }
+}
+
 const matchedScenario = computed<ScenarioCatalogItem | null>(() => {
   const process = activeProcess.value
   if (!process || !scenarios.value.length) {
@@ -634,7 +710,17 @@ const missingNoticeSourceIds = computed(() => {
         aria-label="事项分类"
         @change="selectCategory"
       />
-      <span class="filter-count">{{ filteredProcesses.length }} 项</span>
+      <div class="filter-actions">
+        <span class="filter-count">{{ filteredProcesses.length }} 项</span>
+        <el-button
+          v-if="auth.isAdmin"
+          type="primary"
+          size="small"
+          @click="openCreateProcess"
+        >
+          新建办事清单
+        </el-button>
+      </div>
     </div>
 
     <div v-if="loading" class="loading-panel surface">
@@ -725,6 +811,18 @@ const missingNoticeSourceIds = computed(() => {
             <button type="button" class="ask-button" @click="askAboutProcess">
               在问答中咨询
             </button>
+            <template v-if="auth.isAdmin">
+              <el-button size="small" @click="openEditProcess">编辑</el-button>
+              <el-button
+                size="small"
+                type="danger"
+                plain
+                :loading="deletingProcess"
+                @click="removeActiveProcess"
+              >
+                删除
+              </el-button>
+            </template>
             <span
               v-if="auth.isAdmin"
               class="status-tag"
@@ -878,6 +976,12 @@ const missingNoticeSourceIds = computed(() => {
       @task-created="handleAssistanceTaskCreated"
       @navigate-source="handleAssistanceNavigateSource"
     />
+
+    <ProcessFormDialog
+      v-model="processDialogVisible"
+      :process-item="editingProcess"
+      @saved="handleProcessSaved"
+    />
   </section>
 </template>
 
@@ -900,6 +1004,12 @@ const missingNoticeSourceIds = computed(() => {
   font-family: var(--font-mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+.filter-actions {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
 }
 
 .loading-panel {
@@ -1454,7 +1564,7 @@ const missingNoticeSourceIds = computed(() => {
     max-width: 100%;
   }
 
-  .filter-count {
+  .filter-actions {
     align-self: flex-end;
   }
 

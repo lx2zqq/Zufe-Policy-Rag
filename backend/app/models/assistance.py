@@ -128,8 +128,8 @@ class PolicyEvaluation(Base, CreatedAtMixin):
     user_id: Mapped[int] = mapped_column(
         ID_TYPE, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    rule_id: Mapped[int] = mapped_column(
-        ID_TYPE, ForeignKey("policy_rules.id", ondelete="RESTRICT"), nullable=False
+    rule_id: Mapped[int | None] = mapped_column(
+        ID_TYPE, ForeignKey("policy_rules.id", ondelete="SET NULL"), nullable=True
     )
     qa_record_id: Mapped[int | None] = mapped_column(
         ID_TYPE, ForeignKey("qa_records.id", ondelete="SET NULL"), nullable=True

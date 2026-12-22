@@ -39,6 +39,9 @@ const emit = defineEmits<{
   ask: []
   'open-document': [docId: number]
   'compare-relation': [relation: PolicyRelationLink]
+  edit: []
+  'manage-relations': []
+  delete: []
 }>()
 
 interface ChunkGroup {
@@ -219,6 +222,25 @@ watch(
           >
             对比历史版本
           </button>
+          <template v-if="isAdmin">
+            <button type="button" class="reader-admin" @click="emit('edit')">
+              编辑
+            </button>
+            <button
+              type="button"
+              class="reader-admin"
+              @click="emit('manage-relations')"
+            >
+              管理版本关系
+            </button>
+            <button
+              type="button"
+              class="reader-admin is-danger"
+              @click="emit('delete')"
+            >
+              删除
+            </button>
+          </template>
         </div>
       </header>
 
@@ -445,6 +467,29 @@ watch(
   color: var(--indigo);
   background: var(--indigo-faint);
   border-color: rgba(30, 58, 95, 0.16);
+}
+
+.reader-admin {
+  color: var(--ink-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.reader-admin:hover {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.16);
+}
+
+.reader-admin.is-danger {
+  color: var(--cinnabar);
+  border-color: rgba(184, 59, 42, 0.2);
+}
+
+.reader-admin.is-danger:hover {
+  color: #fff;
+  background: var(--cinnabar);
+  border-color: var(--cinnabar);
 }
 
 .reader-section {

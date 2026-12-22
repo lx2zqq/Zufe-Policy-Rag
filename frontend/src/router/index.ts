@@ -20,8 +20,16 @@ function landingRoute() {
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
-  // 浏览器前进/后退时恢复原滚动位置，直接进入新页面时回到顶部。
-  scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 },
+  // 浏览器前进/后退时恢复原滚动位置；同路径仅 query 变化（如管理端切换 Tab）保持当前位置。
+  scrollBehavior: (to, from, savedPosition) => {
+    if (savedPosition) {
+      return savedPosition
+    }
+    if (to.path === from.path) {
+      return false
+    }
+    return { top: 0 }
+  },
   routes: [
     {
       path: '/welcome',
@@ -74,7 +82,7 @@ const router = createRouter({
           path: 'admin',
           name: 'admin',
           component: () => import('@/views/AdminView.vue'),
-          meta: { title: '管理', requiresAuth: true, adminOnly: true },
+          meta: { title: '管理中心', requiresAuth: true, adminOnly: true },
         },
       ],
     },
