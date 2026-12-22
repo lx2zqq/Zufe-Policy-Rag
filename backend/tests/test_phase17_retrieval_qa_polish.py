@@ -78,6 +78,28 @@ async def test_pure_cited_refusal_remains_abstention() -> None:
     assert abstained is True
 
 
+@pytest.mark.asyncio
+async def test_punctuated_refusal_without_citation_abstains_without_citation_warnings() -> None:
+    answer = (
+        "当前收录的学校政策与通知中，未找到关于“前年（2024年）”浙财大事件”"
+        "的公开记录，无法据此作答。"
+    )
+
+    assert _looks_like_abstention(answer) is True
+
+    _, citations, warnings, _, abstained = await finalize_generated_answer(
+        answer,
+        [_evidence()],
+        [],
+        hooks=None,
+        stream_tokens=False,
+    )
+    assert citations == []
+    assert abstained is True
+    assert "部分结论缺少原文引用，请以引用原文为准。" not in warnings
+    assert "回答未引用任何有效证据。" not in warnings
+
+
 def test_extract_entity_aliases_maps_xinzhi_college() -> None:
     aliases = extract_entity_aliases("信智学院转专业情况怎么样")
 
