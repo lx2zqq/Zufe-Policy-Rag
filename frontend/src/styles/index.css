@@ -165,6 +165,8 @@ html {
   min-width: 320px;
   color-scheme: light;
   background: var(--canvas);
+  /* 始终预留根滚动条槽位，避免满屏页与普通页之间切换时页面被横向挤压。 */
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -184,6 +186,11 @@ body {
   line-height: 1.8;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+/* 根滚动条槽位已由 scrollbar-gutter 预留，弹窗锁屏时不再二次扣除宽度导致页面左偏。 */
+body.el-popup-parent--hidden {
+  width: 100% !important;
 }
 
 button,
