@@ -61,6 +61,17 @@ COOKIE_ATTRIBUTE_NAMES = {
     "httponly",
 }
 SAME_SITE_VALUES = {"lax": "Lax", "strict": "Strict", "none": "None"}
+_CURL_HEADER_PATTERN = re.compile(
+    r"(?:-H|--header)\s+(?P<quote>['\"])(?P<value>.*?)(?P=quote)",
+    re.IGNORECASE | re.DOTALL,
+)
+_CURL_COOKIE_OPTION_PATTERN = re.compile(
+    r"(?:-b|--cookie)\s+(?P<quote>['\"])(?P<value>.*?)(?P=quote)",
+    re.IGNORECASE | re.DOTALL,
+)
+_COOKIE_LINE_PATTERN = re.compile(
+    r"(?im)(?:^|[;&\s])cookie\s*:\s*(?P<value>[^\r\n'\"]+)",
+)
 
 
 class ZufeAuthError(RuntimeError):
@@ -111,14 +122,42 @@ def _looks_like_cas_login_page(html: str) -> bool:
     return False
 
 
+def _extract_cookie_header_from_curl(raw: str) -> str | None:
+    """从浏览器「复制为 cURL」命令中提取 Cookie 请求头。"""
+
+    if "curl" not in raw.lower():
+        return None
+    # 兼容 bash 换行续行与 Windows cmd 的 ^" 转义引号。
+    normalized = re.sub(r"\\\r?\n", " ", raw).replace('^"', '"').replace("^'", "'")
+    for match in _CURL_HEADER_PATTERN.finditer(normalized):
+        header = match.group("value").strip()
+        if header.lower().startswith("cookie:"):
+            value = header[7:].strip()
+            if value:
+                return value
+    for match in _CURL_COOKIE_OPTION_PATTERN.finditer(normalized):
+        value = match.group("value").strip()
+        if value.lower().startswith("cookie:"):
+            value = value[7:].strip()
+        if value:
+            return value
+    line_match = _COOKIE_LINE_PATTERN.search(normalized)
+    if line_match:
+        return line_match.group("value").strip() or None
+    return None
+
+
 def parse_cookie_header(cookie_header: str) -> list[dict[str, Any]]:
     """把浏览器 Cookie 请求头解析为 Playwright cookies 列表。
 
     除标准 ``name=value`` 外，也兼容 ``path=/``、``domain=...``、
-    ``Secure``、``HttpOnly`` 等附加属性。
+    ``Secure``、``HttpOnly`` 等附加属性，并支持直接粘贴「复制为 cURL」文本。
     """
 
     raw = (cookie_header or "").strip()
+    extracted = _extract_cookie_header_from_curl(raw)
+    if extracted:
+        raw = extracted
     if raw.lower().startswith("cookie:"):
         raw = raw[7:].strip()
     if not raw:

@@ -52,7 +52,6 @@ const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = 
   { value: '', label: '全部来源' },
   { value: 'jwc', label: NOTICE_SOURCE_PORTAL_LABELS.jwc },
   { value: 'xsgl', label: NOTICE_SOURCE_PORTAL_LABELS.xsgl },
-  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
 ]
 
 const scopeOptions: Array<{ value: NoticeScope; label: string }> = [
@@ -107,7 +106,7 @@ let loadRequestSeq = 0
 let viewActive = true
 let activatedBefore = false
 
-const VALID_SOURCES = new Set<NoticeSourcePortal>(['zufe', 'xsgl', 'jwc'])
+const VALID_SOURCES = new Set<NoticeSourcePortal>(['xsgl', 'jwc'])
 
 // 筛选或翻页导致列表数据批次变化时，重新触发逐项淡入。
 watch(

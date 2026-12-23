@@ -59,6 +59,7 @@ Copy-Item .env.example .env
 | `NOTICE_SEMESTER_START_DATE` | 通知学期起始日期，默认 `2026-09-01`；`notice` 类型早于该日期的条目会被跳过，指南/校历不受影响 |
 | `NOTICE_SYNC_ENABLED` | 是否启用后端启动补抓与每日定时同步，默认 `true`；pytest 环境自动关闭 |
 | `NOTICE_SYNC_HOUR` | 每日定时同步的本地小时（0–23），默认 `2` |
+| `NOTICE_SYNC_ENABLED_PORTALS` | 通知同步来源，逗号分隔，仅支持 `jwc` / `xsgl`；`jwc` 始终保留，默认 `jwc`（学生处默认关闭，可在管理后台或状态文件中重新开启） |
 | `ZUFE_AUTH_STATE_PATH` | 教务处「校内通知」人工登录会话路径，默认 `data/auth/zufe_state.json` |
 
 > `.env` 已加入 `.gitignore`，请勿提交真实密钥。模板中的占位密码仅用于本地开发，请务必替换。Docker Compose 默认以 `APP_ENV=production` 启动后端，会校验占位 `JWT_SECRET`，未替换时容器不会通过启动检查。
@@ -245,7 +246,8 @@ python .\scripts\crawl_notices.py --full
 ```
 
 - `notice` 类型只保留 `NOTICE_SEMESTER_START_DATE` 之后的条目；列表页全部早于该日期时停止继续翻页，正文发布日期更早也会二次跳过。
-- 自动抓取学生处“学生资助 / 评奖评优 / 公示公告”及首页可发现的“资助育人”等公开新闻栏目，同时抓取学校官网 `www.zufe.edu.cn` 通知公告。
+- 默认仅抓取教务处通知公告、办事指南、校历与校内通知；学生处“学生资助 / 评奖评优 / 公示公告”及首页公开新闻栏目默认关闭，可在管理后台「同步源设置」重新开启，或通过 `--portals jwc,xsgl` 临时启用。
+- 同一域名连续连接超时或不可达达到阈值时，本次抓取会对该域名触发熔断并直接跳过后续请求，避免重复等待超时。
 - 教务处「校内通知」需要先人工登录并保存会话（见 6.4）；会话缺失或过期时只跳过该认证栏目，公开栏目继续同步。
 - 增量采集最近 2 天：
 
@@ -400,6 +402,7 @@ python -m app.cli login-zufe
 
 - 默认打开教务处「校内通知」列表并跳转统一身份认证。
 - 登录成功、页面回到学校域名后，自动保存到 `ZUFE_AUTH_STATE_PATH`（默认 `data/auth/zufe_state.json`）。
+- 也可在管理后台登录弹窗中安装 `browser-extension/zufe-auth-helper` 扩展后一键获取并保存浏览器中的教务处 Cookie，或粘贴浏览器「复制为 cURL」内容手动导入。
 - 可通过 `--state-path`、`--portal-url`、`--timeout 600` 覆盖默认值。
 - `data/auth/` 已加入 `.gitignore`，任何 Cookie/会话文件都不会被提交。
 

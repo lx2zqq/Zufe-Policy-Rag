@@ -314,6 +314,7 @@ class PoliteFetcher:
         *,
         timeout: float = 30.0,
         auth_state_path: Path | None = None,
+        breaker_threshold: int = 2,
     ) -> None:
         self.client = httpx.Client(
             headers={
@@ -326,12 +327,35 @@ class PoliteFetcher:
         self._last_request_monotonic: float | None = None
         self.request_count = 0
         self.auth_cookie_count = 0
+        self.breaker_threshold = max(1, int(breaker_threshold))
+        self._host_failures: dict[str, int] = {}
+        self._tripped_hosts: set[str] = set()
+        self._tripped_skip_logged: set[str] = set()
         if auth_state_path is not None:
             self._load_auth_cookies(auth_state_path)
 
     @property
     def has_auth_session(self) -> bool:
         return self.auth_cookie_count > 0
+
+    @property
+    def tripped_hosts(self) -> set[str]:
+        return set(self._tripped_hosts)
+
+    def _record_host_failure(self, host: str) -> None:
+        failures = self._host_failures.get(host, 0) + 1
+        self._host_failures[host] = failures
+        if failures >= self.breaker_threshold and host not in self._tripped_hosts:
+            self._tripped_hosts.add(host)
+            logging.getLogger(__name__).warning(
+                "域名 %s 连续 %s 次连接超时或不可达，本次抓取已熔断，后续该域名请求将直接跳过",
+                host,
+                failures,
+            )
+
+    @staticmethod
+    def _host_key(url: str) -> str:
+        return (urlparse(url).hostname or "").lower()
 
     def _load_auth_cookies(self, path: Path) -> None:
         """从 Playwright storage_state 读取 Cookie；文件不可用时仅记录日志。"""
@@ -375,6 +399,7 @@ class PoliteFetcher:
 
     def _get_once(self, url: str) -> httpx.Response:
         logger = logging.getLogger(__name__)
+        host = self._host_key(url)
         last_error: httpx.HTTPError | None = None
         for attempt in range(2):
             self._pause()
@@ -382,6 +407,10 @@ class PoliteFetcher:
                 response = self.client.get(url)
             except httpx.HTTPError as exc:
                 last_error = exc
+                if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError)):
+                    self._record_host_failure(host)
+                    if host in self._tripped_hosts:
+                        break
                 if attempt == 0:
                     logger.info("请求超时或连接异常，1 秒后重试：%s（%s）", url, exc)
                     time.sleep(1.0)
@@ -391,6 +420,7 @@ class PoliteFetcher:
                 self._last_request_monotonic = time.monotonic()
                 self.request_count += 1
 
+            self._host_failures[host] = 0
             if response.status_code in {429, 500, 502, 503, 504} and attempt == 0:
                 logger.info("HTTP %s，1 秒后重试：%s", response.status_code, url)
                 time.sleep(1.0)
@@ -407,6 +437,14 @@ class PoliteFetcher:
 
         current = url
         for _redirect in range(6):
+            host = self._host_key(current)
+            if host in self._tripped_hosts:
+                if host not in self._tripped_skip_logged:
+                    self._tripped_skip_logged.add(host)
+                    logging.getLogger(__name__).warning(
+                        "域名 %s 已熔断，本次跳过后续请求：%s", host, current
+                    )
+                raise CrawlSkipped(f"域名 {host} 连续超时或不可达，本次抓取已熔断")
             response = self._get_once(current)
             if response.status_code in {401, 403}:
                 raise CrawlAuthExpired(

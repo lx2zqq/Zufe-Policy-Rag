@@ -67,6 +67,7 @@ from app.schemas.admin import (
     NoticeSemesterRolloverRequest,
     NoticeSemesterRolloverResponse,
     NoticeSyncRequest,
+    NoticeSyncSourcesRequest,
     NoticeSyncStatusResponse,
     NoticeToPolicyRequest,
     NoticeUpdateRequest,
@@ -1060,6 +1061,21 @@ def _sync_status_response(
         message=message,
         warnings=warnings or [],
     )
+
+
+@router.patch(
+    "/notices/sync-sources",
+    response_model=NoticeSyncStatusResponse,
+    summary="切换通知同步来源（学生处）",
+)
+async def update_notice_sync_sources(
+    payload: NoticeSyncSourcesRequest,
+    service: NoticeSyncService = Depends(get_notice_sync_service),
+    _: User = Depends(require_admin),
+) -> NoticeSyncStatusResponse:
+    state = service.update_sync_sources(xsgl_enabled=payload.xsgl_enabled)
+    message = "已开启学生处通知同步" if payload.xsgl_enabled else "已关闭学生处通知同步"
+    return _sync_status_response(service, state, message=message)
 
 
 @router.post(

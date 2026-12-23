@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import { ElMessage } from 'element-plus'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
+import { updateNoticeSyncSources } from '@/api/admin'
 import type {
   HealthReportResponse,
   NoticeSyncChangeItem,
   NoticeSyncMode,
+  NoticeSyncPortal,
   NoticeSyncRunItem,
   NoticeSyncStatusResponse,
   NoticeSyncTrigger,
@@ -12,6 +15,7 @@ import type {
 import ZufeSessionDialog from '@/components/admin/ZufeSessionDialog.vue'
 import {
   SOURCE_PORTAL_LABELS,
+  errorMessage,
   formatDate,
   formatDateTime,
   safeExternalUrl,
@@ -39,8 +43,70 @@ const emit = defineEmits<{
 
 const sessionDialogVisible = ref(false)
 const runsOpen = ref(false)
+const updatingSources = ref(false)
+const localEnabledPortals = ref<NoticeSyncPortal[] | null>(null)
 const displayValues = ref<number[]>([])
 let cancelCountUp: (() => void) | undefined
+
+const enabledPortals = computed<NoticeSyncPortal[]>(() => {
+  const portals = localEnabledPortals.value ?? props.syncStatus?.enabled_portals
+  if (portals && portals.length) {
+    return portals
+  }
+  return ['jwc']
+})
+
+const xsglEnabled = computed(() => enabledPortals.value.includes('xsgl'))
+
+const authCredentialState = computed<{
+  label: string
+  tone: 'saved' | 'expired' | 'missing'
+  title: string
+}>(() => {
+  const status = props.syncStatus
+  if (status?.auth_expired) {
+    return {
+      label: '已过期',
+      tone: 'expired',
+      title: status.auth_message || '教务处登录凭证已过期，点击重新登录',
+    }
+  }
+  if (status?.auth_state_exists) {
+    return { label: '已保存', tone: 'saved', title: '教务处登录凭证已保存，点击可重新登录' }
+  }
+  return { label: '未登录', tone: 'missing', title: '尚未保存教务处登录凭证，点击前往登录' }
+})
+
+watch(
+  () => props.syncStatus?.enabled_portals,
+  () => {
+    localEnabledPortals.value = null
+  },
+)
+
+async function handleXsglToggle(value: string | number | boolean): Promise<void> {
+  if (updatingSources.value) {
+    return
+  }
+  const nextEnabled = Boolean(value)
+  updatingSources.value = true
+  try {
+    const status = await updateNoticeSyncSources({ xsgl_enabled: nextEnabled })
+    localEnabledPortals.value = status.enabled_portals?.length
+      ? status.enabled_portals
+      : nextEnabled
+        ? ['jwc', 'xsgl']
+        : ['jwc']
+    ElMessage.success(
+      status.message || (nextEnabled ? '已开启学生处通知同步' : '已关闭学生处通知同步'),
+    )
+    emit('sync-status-refresh')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '同步来源设置失败'))
+  } finally {
+    updatingSources.value = false
+  }
+}
 
 function toggleRuns(): void {
   runsOpen.value = !runsOpen.value
@@ -370,9 +436,51 @@ watch(
         'is-syncing': isSyncRunning,
       }"
     >
-      <p class="sync-scope">
-        同步范围：教务处 · 学生处 · 学校官网；同步教务处校内通知需登录校园账号。
-      </p>
+      <div class="sync-topbar">
+        <div class="sync-sources">
+          <span class="sync-sources-label">同步来源</span>
+          <template v-for="(portal, index) in enabledPortals" :key="portal">
+            <i v-if="index" class="sync-source-dot" aria-hidden="true">·</i>
+            <span class="sync-source-tag">{{ SOURCE_PORTAL_LABELS[portal] }}</span>
+          </template>
+          <el-popover
+            placement="bottom-start"
+            :width="264"
+            trigger="click"
+            popper-class="sync-sources-popover"
+          >
+            <template #reference>
+              <button type="button" class="source-settings-trigger">同步源设置</button>
+            </template>
+            <div class="source-settings">
+              <div class="source-setting-row">
+                <div class="source-setting-copy">
+                  <strong>学生处</strong>
+                  <span>学生资助、评奖评优与公示公告</span>
+                </div>
+                <el-switch
+                  :model-value="xsglEnabled"
+                  :loading="updatingSources"
+                  :disabled="updatingSources"
+                  aria-label="启用学生处同步"
+                  @change="handleXsglToggle"
+                />
+              </div>
+              <p class="source-setting-note">学生处官网恢复后可开启；教务处始终同步。</p>
+            </div>
+          </el-popover>
+        </div>
+        <button
+          type="button"
+          class="sync-auth-chip"
+          :class="`is-${authCredentialState.tone}`"
+          :title="authCredentialState.title"
+          @click="sessionDialogVisible = true"
+        >
+          <span class="sync-auth-label">教务处凭证</span>
+          <span class="sync-auth-state">{{ authCredentialState.label }}</span>
+        </button>
+      </div>
       <div class="sync-strip-head">
         <div class="sync-row">
           <span class="sync-item sync-schedule">
@@ -857,11 +965,176 @@ watch(
   animation: sync-dot-pulse 1.4s ease-out infinite;
 }
 
-.sync-scope {
-  margin: 0;
+.sync-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 9px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.sync-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  align-items: center;
+  min-width: 0;
+}
+
+.sync-sources-label {
+  color: var(--ink-faint);
+  font-size: 12px;
+  letter-spacing: 0.03em;
+}
+
+.sync-source-tag {
+  padding: 1px 8px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.1);
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.sync-source-dot {
+  color: var(--ink-faint);
+  font-style: normal;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.source-settings-trigger {
+  padding: 1px 2px;
+  margin-left: 2px;
   color: var(--ink-muted);
-  font-size: 12.5px;
-  line-height: 1.65;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dashed rgba(30, 58, 95, 0.28);
+  transition:
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.source-settings-trigger:hover {
+  color: var(--indigo);
+  border-color: var(--indigo);
+}
+
+.source-settings-trigger:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid rgba(30, 58, 95, 0.32);
+  outline-offset: 2px;
+}
+
+.source-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.source-setting-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.source-setting-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.source-setting-copy strong {
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.source-setting-copy span {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.source-setting-note {
+  padding-top: 8px;
+  margin: 0;
+  color: var(--ink-faint);
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sync-auth-chip {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  align-items: center;
+  padding: 3px 10px;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.sync-auth-chip:hover {
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.22);
+}
+
+.sync-auth-chip:focus-visible {
+  outline: 2px solid rgba(30, 58, 95, 0.32);
+  outline-offset: 2px;
+}
+
+.sync-auth-label {
+  color: var(--ink-faint);
+}
+
+.sync-auth-state {
+  font-weight: 600;
+}
+
+.sync-auth-chip.is-saved {
+  color: var(--success);
+  background: rgba(47, 125, 91, 0.07);
+  border-color: rgba(47, 125, 91, 0.16);
+}
+
+.sync-auth-chip.is-saved .sync-auth-label {
+  color: var(--success);
+  opacity: 0.8;
+}
+
+.sync-auth-chip.is-expired {
+  color: var(--cinnabar);
+  background: var(--cinnabar-faint);
+  border-color: rgba(184, 59, 42, 0.16);
+}
+
+.sync-auth-chip.is-expired .sync-auth-label {
+  color: var(--cinnabar);
+  opacity: 0.8;
+}
+
+.sync-auth-chip.is-missing .sync-auth-state {
+  color: var(--ink-soft);
 }
 
 .index-alert {

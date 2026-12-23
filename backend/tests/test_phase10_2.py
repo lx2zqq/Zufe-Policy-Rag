@@ -147,19 +147,34 @@ def test_semester_cutoff_stops_old_pagination() -> None:
     ]
 
 
-def test_seed_builder_covers_school_site_and_internal_notices() -> None:
+def test_seed_builder_covers_internal_notices_and_optional_xsgl() -> None:
     crawl = _crawl_module()
     fetcher = FakeFetcher(
         {
             crawl.XSGL_HOME: "<html><body>学生处</body></html>",
-            crawl.ZUFE_HOME: "<html><body>学校官网</body></html>",
         }
     )
-    seeds = crawl._build_seeds("full", fetcher, logging.getLogger("phase102"))
-    portals = {seed.portal for seed in seeds}
-    assert "zufe" in portals
-    assert any(seed.requires_auth for seed in seeds)
-    assert {"xsgl", "jwc", "zufe"} <= portals
+    default_seeds = crawl._build_seeds(
+        "full",
+        fetcher,
+        logging.getLogger("phase102"),
+        portals=["jwc"],
+    )
+    default_portals = {seed.portal for seed in default_seeds}
+    assert default_portals == {"jwc"}
+    assert any(seed.requires_auth for seed in default_seeds)
+    assert fetcher.requested == []
+
+    xsgl_seeds = crawl._build_seeds(
+        "full",
+        fetcher,
+        logging.getLogger("phase102"),
+        portals=["jwc", "xsgl"],
+    )
+    portals = {seed.portal for seed in xsgl_seeds}
+    assert {"xsgl", "jwc"} <= portals
+    assert "zufe" not in portals
+    assert crawl.XSGL_HOME in fetcher.requested
 
 
 def test_full_selection_has_no_total_quota() -> None:

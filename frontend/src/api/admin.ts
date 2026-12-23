@@ -190,10 +190,15 @@ export interface NoticeRefreshResponse {
 
 export type NoticeSyncMode = 'incremental' | 'full_semester'
 export type NoticeSyncTrigger = 'scheduled' | 'startup' | 'manual'
+export type NoticeSyncPortal = 'jwc' | 'xsgl'
 
 export interface NoticeSyncRequest {
   mode?: NoticeSyncMode
   since_days?: number
+}
+
+export interface NoticeSyncSourcesPayload {
+  xsgl_enabled: boolean
 }
 
 export interface NoticeSyncChangeItem {
@@ -236,6 +241,7 @@ export interface NoticeSyncStatusResponse {
   last_scheduled_at: string | null
   last_scheduled_status: 'success' | 'failed' | null
   last_scheduled_error: string | null
+  enabled_portals: NoticeSyncPortal[]
   recent_runs: NoticeSyncRunItem[]
   running: boolean
   auth_state_exists: boolean
@@ -537,6 +543,16 @@ export async function syncNotices(
   const { data } = await http.post<NoticeSyncStatusResponse>('/admin/notices/sync', payload, {
     timeout: 900_000,
   })
+  return data
+}
+
+export async function updateNoticeSyncSources(
+  payload: NoticeSyncSourcesPayload,
+): Promise<NoticeSyncStatusResponse> {
+  const { data } = await http.patch<NoticeSyncStatusResponse>(
+    '/admin/notices/sync-sources',
+    payload,
+  )
   return data
 }
 

@@ -28,7 +28,7 @@ const emit = defineEmits<{
 }>()
 
 type EditableNoticeType = Exclude<NoticeType, 'guide'>
-type EditablePortal = Exclude<NoticeSourcePortal, 'open'>
+type EditablePortal = Exclude<NoticeSourcePortal, 'open' | 'zufe'>
 
 const typeOptions: Array<{ value: EditableNoticeType; label: string }> = [
   { value: 'notice', label: NOTICE_TYPE_LABELS.notice },
@@ -38,7 +38,6 @@ const typeOptions: Array<{ value: EditableNoticeType; label: string }> = [
 const portalOptions: Array<{ value: EditablePortal; label: string }> = [
   { value: 'jwc', label: NOTICE_SOURCE_PORTAL_LABELS.jwc },
   { value: 'xsgl', label: NOTICE_SOURCE_PORTAL_LABELS.xsgl },
-  { value: 'zufe', label: NOTICE_SOURCE_PORTAL_LABELS.zufe },
 ]
 
 const saving = ref(false)
@@ -82,7 +81,9 @@ watch(
 )
 
 function normalizedTargetPortal(notice: NoticeListItem): EditablePortal {
-  return notice.source_portal === 'open' ? 'zufe' : notice.source_portal
+  // 历史 open/zufe 通知不再出现在来源选项中；表单回退展示为教务处，
+  // 未修改来源时 buildPatch 不会提交 source_portal，避免误改历史数据。
+  return notice.source_portal === 'xsgl' ? 'xsgl' : 'jwc'
 }
 
 function hydrateForm(): void {

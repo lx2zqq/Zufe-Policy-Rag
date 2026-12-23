@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import PROJECT_ROOT, settings
+from app.core.config import PROJECT_ROOT, normalize_notice_portals, settings
 from app.models.notice import NoticeSnapshot
 from app.services.embedding.service import EmbeddingStats, embed_notice_snapshots
 from app.services.ingestion import notice_blocklist
@@ -67,6 +67,31 @@ class NoticeSyncInProgressError(NoticeSyncError):
     """同一进程已有同步任务在执行。"""
 
 
+def _configured_enabled_portals() -> list[str]:
+    try:
+        return normalize_notice_portals(settings.notice_sync_enabled_portals)
+    except ValueError:
+        logger.warning("NOTICE_SYNC_ENABLED_PORTALS 配置非法，已回退为仅同步教务处")
+        return ["jwc"]
+
+
+def _enabled_portals(value: Any) -> list[str]:
+    """兼容旧状态文件缺失或畸形字段：回退到当前配置的同步来源。"""
+
+    if value is None:
+        return _configured_enabled_portals()
+    if isinstance(value, str):
+        raw: str | list[str] = value
+    elif isinstance(value, (list, tuple)):
+        raw = [str(item) for item in value]
+    else:
+        return _configured_enabled_portals()
+    try:
+        return normalize_notice_portals(raw)
+    except ValueError:
+        return _configured_enabled_portals()
+
+
 @dataclass(slots=True)
 class NoticeSyncState:
     last_sync_at: str | None = None
@@ -84,6 +109,7 @@ class NoticeSyncState:
     last_scheduled_at: str | None = None
     last_scheduled_status: str | None = None
     last_scheduled_error: str | None = None
+    enabled_portals: list[str] = field(default_factory=_configured_enabled_portals)
     # 最近执行记录按时间倒序保存，最多 RECENT_RUN_LIMIT 条。
     recent_runs: list[dict[str, Any]] = field(default_factory=list)
 
@@ -103,6 +129,7 @@ class NoticeSyncState:
             "last_scheduled_at": self.last_scheduled_at,
             "last_scheduled_status": self.last_scheduled_status,
             "last_scheduled_error": self.last_scheduled_error,
+            "enabled_portals": list(self.enabled_portals),
             "recent_runs": list(self.recent_runs),
         }
 
@@ -124,6 +151,7 @@ class NoticeSyncState:
             last_scheduled_at=_text(payload.get("last_scheduled_at")),
             last_scheduled_status=_status(payload.get("last_scheduled_status")),
             last_scheduled_error=_text(payload.get("last_scheduled_error")),
+            enabled_portals=_enabled_portals(payload.get("enabled_portals")),
             recent_runs=_recent_runs(payload.get("recent_runs")),
         )
 
@@ -449,6 +477,16 @@ class NoticeSyncService:
         self._write_state(state)
         return state
 
+    def update_sync_sources(self, *, xsgl_enabled: bool) -> NoticeSyncState:
+        """切换学生处来源并持久化；教务处始终保留为必选主源。"""
+
+        state = self.read_state()
+        state.enabled_portals = normalize_notice_portals(
+            "jwc,xsgl" if xsgl_enabled else "jwc"
+        )
+        self._write_state(state)
+        return state
+
     def _write_state(self, state: NoticeSyncState) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.state_path.with_name(f"{self.state_path.name}.tmp")
@@ -703,6 +741,7 @@ class NoticeSyncService:
                 last_scheduled_at=scheduled_at,
                 last_scheduled_status=scheduled_status,
                 last_scheduled_error=scheduled_error,
+                enabled_portals=list(previous.enabled_portals),
                 recent_runs=[record, *previous.recent_runs][:RECENT_RUN_LIMIT],
             )
             self._write_state(state)
@@ -756,6 +795,7 @@ class NoticeSyncService:
                 last_scheduled_at=scheduled_at,
                 last_scheduled_status=scheduled_status,
                 last_scheduled_error=scheduled_error,
+                enabled_portals=list(previous.enabled_portals),
                 recent_runs=[record, *previous.recent_runs][:RECENT_RUN_LIMIT],
             )
             self._write_state(state)
@@ -804,11 +844,13 @@ class NoticeSyncService:
         since_days: int | None,
         since_date: date | None = None,
     ) -> str | None:
+        portals = self.read_state().enabled_portals
         return await asyncio.to_thread(
             self._run_crawler_subprocess,
             mode,
             since_days,
             since_date,
+            portals,
         )
 
     def _run_crawler_subprocess(
@@ -816,10 +858,14 @@ class NoticeSyncService:
         mode: SyncMode,
         since_days: int | None,
         since_date: date | None = None,
+        portals: list[str] | None = None,
     ) -> str:
         script = self.project_root / "scripts" / "crawl_notices.py"
         if not script.exists():
             raise NoticeSyncError(f"未找到通知采集脚本：{script}")
+        active_portals = normalize_notice_portals(
+            portals if portals is not None else self.read_state().enabled_portals
+        )
         arguments = [sys.executable, str(script)]
         if mode == "full_semester":
             arguments.append("--semester")
@@ -827,6 +873,7 @@ class NoticeSyncService:
             arguments.extend(["--since-date", since_date.isoformat()])
         else:
             arguments.extend(["--since-days", str(since_days or DEFAULT_SINCE_DAYS)])
+        arguments.extend(["--portals", ",".join(active_portals)])
 
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"

@@ -34,7 +34,7 @@ from _crawl_common import (
     save_raw_file,
     setup_script_logging,
 )
-from app.core.config import settings
+from app.core.config import normalize_notice_portals, settings
 from app.services.ingestion.image_notices import (
     PLACEHOLDER_CONTENTS,
     image_attachment_urls,
@@ -80,8 +80,6 @@ JWC_CALENDAR_LIST = "https://jwc.zufe.edu.cn/jxap/xl.htm"
 JWC_INTERNAL_NOTICE_LIST = (
     "https://jwc.zufe.edu.cn/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1026"
 )
-ZUFE_HOME = "https://www.zufe.edu.cn/"
-ZUFE_NOTICE_LIST = "https://www.zufe.edu.cn/tzgg.htm"
 
 XSGL_NEWS_KEYWORDS = (
     "新闻速推",
@@ -92,7 +90,6 @@ XSGL_NEWS_KEYWORDS = (
     "招生工作",
     "就业工作",
 )
-ZUFE_NEWS_KEYWORDS = ("通知公告",)
 
 NOTICE_TITLE_KEYWORDS = (
     "通知",
@@ -208,7 +205,7 @@ def _is_detail_url(url: str, portal: str, notice_type: str | None = None) -> boo
     path = urlparse(url).path.lower()
     if Path(path).suffix in DETAIL_DOCUMENT_SUFFIXES:
         return True
-    if portal not in {"jwc", "zufe"}:
+    if portal != "jwc":
         return True
 
     # VSB CMS 的文章详情固定在 /info/，或通过 NewsContentUrl/content.jsp 输出。
@@ -741,16 +738,19 @@ def _discover_public_seeds(
     logger: logging.Logger,
     *,
     max_pages: int = 6,
+    portals: str | list[str] | None = None,
 ) -> list[ListingSeed]:
-    """从学生处/学校首页发现“资助育人”等公开新闻列表栏目。"""
+    """从已启用的学生处首页发现“资助育人”等公开新闻列表栏目。"""
 
-    specs = (
-        (XSGL_HOME, "xsgl", XSGL_NEWS_KEYWORDS),
-        (ZUFE_HOME, "zufe", ZUFE_NEWS_KEYWORDS),
+    active_portals = normalize_notice_portals(
+        portals if portals is not None else settings.notice_sync_enabled_portals
     )
+    specs = ((XSGL_HOME, "xsgl", XSGL_NEWS_KEYWORDS),)
     discovered: list[ListingSeed] = []
     seen: set[tuple[str, str]] = set()
     for homepage, portal, keywords in specs:
+        if portal not in active_portals:
+            continue
         try:
             result = fetcher.fetch(homepage)
         except CrawlSkipped as exc:
@@ -792,16 +792,6 @@ def _discover_public_seeds(
             )
             logger.info("发现公开新闻栏目：%s -> %s", title, absolute)
 
-    if not any(seed.portal == "zufe" for seed in discovered):
-        discovered.append(
-            ListingSeed(
-                "zufe",
-                "学校官网通知公告",
-                ZUFE_NOTICE_LIST,
-                notice_type="notice",
-                max_pages=max_pages,
-            )
-        )
     return discovered
 
 
@@ -821,8 +811,13 @@ def _build_seeds(
     mode: str,
     fetcher: PoliteFetcher,
     logger: logging.Logger,
+    *,
+    portals: str | list[str] | None = None,
 ) -> list[ListingSeed]:
     smoke = mode == "smoke"
+    active_portals = normalize_notice_portals(
+        portals if portals is not None else settings.notice_sync_enabled_portals
+    )
     # 日期截断会负责停止翻页，这里给出足够页数覆盖整个学期，避免提前漏抓。
     notice_pages = 1 if smoke else 12
     xsgl_pages = 1 if smoke else 6
@@ -850,34 +845,34 @@ def _build_seeds(
             notice_type="notice",
             max_pages=notice_pages,
         ),
-        ListingSeed(
-            "xsgl",
-            "学生资助",
-            XSGL_AID_LIST,
-            notice_type="notice",
-            max_pages=xsgl_pages,
-        ),
-        ListingSeed(
-            "xsgl",
-            "评奖评优",
-            XSGL_AWARD_LIST,
-            notice_type="notice",
-            max_pages=xsgl_pages,
-        ),
-        ListingSeed(
-            "xsgl",
-            "公示公告",
-            XSGL_NOTICE_HOME,
-            notice_type="notice",
-            max_pages=1,
-        ),
-        ListingSeed(
-            "zufe",
-            "学校官网通知公告",
-            ZUFE_NOTICE_LIST,
-            notice_type="notice",
-            max_pages=xsgl_pages,
-        ),
+    ]
+    if "xsgl" in active_portals:
+        notice_seeds.extend(
+            [
+                ListingSeed(
+                    "xsgl",
+                    "学生资助",
+                    XSGL_AID_LIST,
+                    notice_type="notice",
+                    max_pages=xsgl_pages,
+                ),
+                ListingSeed(
+                    "xsgl",
+                    "评奖评优",
+                    XSGL_AWARD_LIST,
+                    notice_type="notice",
+                    max_pages=xsgl_pages,
+                ),
+                ListingSeed(
+                    "xsgl",
+                    "公示公告",
+                    XSGL_NOTICE_HOME,
+                    notice_type="notice",
+                    max_pages=1,
+                ),
+            ]
+        )
+    notice_seeds.append(
         ListingSeed(
             "jwc",
             "校内通知",
@@ -885,13 +880,14 @@ def _build_seeds(
             notice_type="notice",
             max_pages=notice_pages,
             requires_auth=True,
-        ),
-    ]
+        )
+    )
     notice_seeds.extend(
         _discover_public_seeds(
             fetcher,
             logger,
             max_pages=1 if smoke else 6,
+            portals=active_portals,
         )
     )
     selected = notice_seeds if mode == "since" else [calendar_seed, guide_seed, *notice_seeds]
@@ -954,13 +950,19 @@ def run(
     mode: str,
     since_days: int | None = None,
     since_date: date | str | None = None,
+    *,
+    portals: str | list[str] | None = None,
 ) -> int:
     if since_days is not None and since_days < 1:
         raise ValueError("--since-days 必须大于 0")
     resolved_since_date = _coerce_since_date(since_date)
     incremental = since_days is not None or resolved_since_date is not None
+    active_portals = normalize_notice_portals(
+        portals if portals is not None else settings.notice_sync_enabled_portals
+    )
 
     logger = setup_script_logging("crawl_notices", LOG_PATH)
+    logger.info("本次抓取启用的通知来源：%s", "、".join(active_portals))
     auth_state = CrawlAuthState()
     auth_path = Path(settings.zufe_auth_state_path).expanduser()
     if not auth_path.is_absolute():
@@ -988,7 +990,7 @@ def run(
     changed_urls: set[str] = set()
 
     try:
-        seeds = _build_seeds(seed_mode, fetcher, logger)
+        seeds = _build_seeds(seed_mode, fetcher, logger, portals=active_portals)
         for seed in seeds:
             if seed.requires_auth and not fetcher.has_auth_session:
                 auth_state.mark_expired(
@@ -1164,7 +1166,12 @@ def run(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="学生处/教务处通知、指南与校历采集")
+    parser = argparse.ArgumentParser(description="教务处通知、指南与校历采集（可选学生处）")
+    parser.add_argument(
+        "--portals",
+        metavar="LIST",
+        help="启用的通知来源，逗号分隔（默认读取 NOTICE_SYNC_ENABLED_PORTALS，如 jwc 或 jwc,xsgl）",
+    )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--smoke", action="store_true", help="校历与近期核心通知")
     mode_group.add_argument(
@@ -1188,16 +1195,23 @@ def main() -> None:
     args = parser.parse_args()
     if args.since_days is not None and args.since_days < 1:
         parser.error("--since-days 必须大于 0")
+    if args.portals is not None:
+        try:
+            normalize_notice_portals(args.portals)
+        except ValueError as exc:
+            parser.error(f"--portals 无效：{exc}")
     if args.since_date is not None:
         try:
             since_date = date.fromisoformat(args.since_date)
         except ValueError:
             parser.error("--since-date 必须为 YYYY-MM-DD")
-        raise SystemExit(run("since", since_date=since_date))
+        raise SystemExit(run("since", since_date=since_date, portals=args.portals))
     if args.since_days is not None:
-        raise SystemExit(run("since", since_days=args.since_days))
+        raise SystemExit(
+            run("since", since_days=args.since_days, portals=args.portals)
+        )
     mode = "full" if args.full else "smoke"
-    raise SystemExit(run(mode))
+    raise SystemExit(run(mode, portals=args.portals))
 
 
 if __name__ == "__main__":

@@ -349,6 +349,7 @@ class NoticeSyncStatusResponse(BaseModel):
     last_scheduled_at: datetime | None = None
     last_scheduled_status: Literal["success", "failed"] | None = None
     last_scheduled_error: str | None = None
+    enabled_portals: list[Literal["jwc", "xsgl"]] = Field(default_factory=lambda: ["jwc"])
     recent_runs: list[NoticeSyncRunItem] = Field(default_factory=list)
     running: bool = False
     auth_state_exists: bool = False
@@ -356,6 +357,12 @@ class NoticeSyncStatusResponse(BaseModel):
     sync_enabled: bool = True
     message: str | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+class NoticeSyncSourcesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    xsgl_enabled: bool
 
 
 class NoticeAuthSessionRequest(BaseModel):
@@ -391,7 +398,7 @@ class NoticeCreateRequest(BaseModel):
 
     title: str = Field(min_length=1, max_length=500)
     notice_type: Literal["notice", "calendar"] = "notice"
-    source_portal: Literal["zufe", "xsgl", "jwc"] = "zufe"
+    source_portal: Literal["jwc", "xsgl"] = "jwc"
     source_url: str = Field(min_length=1, max_length=2000)
     publish_date: date | None = None
     content: str | None = None
