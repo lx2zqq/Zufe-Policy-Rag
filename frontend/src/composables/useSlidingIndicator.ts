@@ -12,7 +12,7 @@ import type { ComputedRef, CSSProperties, Ref, WatchSource } from 'vue'
 import { prefersReducedMotion } from '@/utils/motion'
 
 const DEFAULT_ACTIVE_SELECTOR = '.is-active, .active, [aria-selected="true"]'
-const INDICATOR_SELECTOR = '[data-sliding-indicator]'
+const INDICATOR_SELECTOR = '.sliding-indicator, [data-sliding-indicator]'
 
 export interface UseSlidingIndicatorOptions {
   activeSelector?: string

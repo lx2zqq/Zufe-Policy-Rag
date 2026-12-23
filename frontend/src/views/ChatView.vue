@@ -680,16 +680,12 @@ function handleCiteHover(
   if (!message.citations.some((citation) => citation.index === payload.index)) {
     return
   }
+  // 原文面板未打开时悬停不主动弹出，避免打断阅读；点击角标仍可主动展开。
+  if (!sourcePanelOpen.value) {
+    return
+  }
   selectMessage(message)
   activateCitation(message.citations, payload.index)
-  // 桌面端面板已开或可并排展示时，悬停即联动；窄屏不主动弹出遮罩抽屉，避免打断阅读。
-  if (!sourcePanelOpen.value) {
-    if (!window.matchMedia('(min-width: 1101px)').matches) {
-      return
-    }
-    sourcePanelDismissed.value = false
-    sourcePanelOpen.value = true
-  }
   citationPulse.value += 1
 }
 

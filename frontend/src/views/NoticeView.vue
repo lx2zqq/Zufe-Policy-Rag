@@ -73,6 +73,7 @@ const filters = reactive<{
 
 const scopeSwitchRef = ref<HTMLElement | null>(null)
 const noticeRevealKey = ref(0)
+let lastNoticeRevealIds = ''
 const { indicatorStyle: scopeIndicatorStyle } = useSlidingIndicator(
   scopeSwitchRef,
   () => [filters.scope, scopeOptions.length],
@@ -111,13 +112,17 @@ const VALID_SOURCES = new Set<NoticeSourcePortal>(['zufe', 'xsgl', 'jwc'])
 // 筛选或翻页导致列表数据批次变化时，重新触发逐项淡入。
 watch(
   () => [loading.value, result.value.items] as const,
-  ([isLoading, items], previous) => {
+  ([isLoading, items]) => {
     if (isLoading || !items.length) {
       return
     }
-    if (!previous || previous[0] !== isLoading || previous[1] !== items) {
-      noticeRevealKey.value += 1
+    // 仅列表 ID 序列变化时重播入场动画，原地编辑刷新不销毁重建整列 DOM。
+    const idSignature = items.map((item) => item.id).join(',')
+    if (idSignature === lastNoticeRevealIds) {
+      return
     }
+    lastNoticeRevealIds = idSignature
+    noticeRevealKey.value += 1
   },
   { immediate: true },
 )

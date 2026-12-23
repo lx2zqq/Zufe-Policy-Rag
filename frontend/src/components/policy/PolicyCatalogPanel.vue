@@ -35,16 +35,21 @@ const emit = defineEmits<{
 const listRef = ref<HTMLElement | null>(null)
 // 列表数据批次变化时刷新 v-for key，让筛选/翻页后的交错淡入动画重新触发。
 const revealKey = ref(0)
+let lastRevealIds = ''
 
 watch(
   () => [props.loading, props.items] as const,
-  ([loading, items], previous) => {
+  ([loading, items]) => {
     if (loading || !items.length) {
       return
     }
-    if (!previous || previous[0] !== loading || previous[1] !== items) {
-      revealKey.value += 1
+    // 仅列表 ID 序列变化时重播入场动画，原地编辑刷新不销毁重建整列 DOM。
+    const idSignature = items.map((item) => item.id).join(',')
+    if (idSignature === lastRevealIds) {
+      return
     }
+    lastRevealIds = idSignature
+    revealKey.value += 1
   },
   { immediate: true },
 )

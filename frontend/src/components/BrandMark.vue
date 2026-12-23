@@ -97,7 +97,7 @@ const gradientFill = `url(#${gradientId})`
     <!-- 斜向卷轴折带：以靛蓝底衬切出穿插层次，路径本身构成隐含的 Z 字 -->
     <path
       class="seal-ribbon-cut"
-      d="M27 15.6H16.4l9.8 9.8H14.2"
+      d="M14.2 15.6H26.2L15.4 25.4H26.8"
       fill="none"
       stroke="#142b48"
       stroke-width="4.4"
@@ -106,7 +106,7 @@ const gradientFill = `url(#${gradientId})`
     />
     <path
       class="seal-ribbon"
-      d="M27 15.6H16.4l9.8 9.8H14.2"
+      d="M14.2 15.6H26.2L15.4 25.4H26.8"
       fill="none"
       stroke="#f7f4ec"
       stroke-width="2.1"

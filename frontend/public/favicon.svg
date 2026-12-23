@@ -14,7 +14,7 @@
     <rect x="25.6" y="14.6" width="2.25" height="15.1" rx="1.12" />
   </g>
   <path d="M8.8 11.1c2 1.8 4 2.4 6.2 2.4h10c2.2 0 4.2-.6 6.2-2.4" fill="none" stroke="#f7f4ec" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M27 15.6H16.4l9.8 9.8H14.2" fill="none" stroke="#142b48" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M27 15.6H16.4l9.8 9.8H14.2" fill="none" stroke="#f7f4ec" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M14.2 15.6H26.2L15.4 25.4H26.8" fill="none" stroke="#142b48" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M14.2 15.6H26.2L15.4 25.4H26.8" fill="none" stroke="#f7f4ec" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
   <rect x="28.3" y="8.1" width="2.6" height="2.6" rx="0.82" fill="#b23a2b" />
 </svg>

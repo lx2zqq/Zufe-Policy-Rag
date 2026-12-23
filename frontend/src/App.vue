@@ -4,7 +4,7 @@ import { RouterView } from 'vue-router'
 </script>
 
 <template>
-  <el-config-provider :locale="zhCn">
+  <el-config-provider :locale="zhCn" :message="{ offset: 72 }">
     <RouterView />
   </el-config-provider>
 </template>

@@ -92,7 +92,7 @@
   --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei',
     -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', 'SFMono-Regular', 'Cascadia Code', Consolas,
-    monospace;
+    'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', monospace;
   --font-display: var(--font-serif);
 
   /* 形状与动效 */

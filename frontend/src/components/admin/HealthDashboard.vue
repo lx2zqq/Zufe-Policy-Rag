@@ -1038,8 +1038,9 @@ watch(
 
 .sync-runs-count {
   color: var(--ink-faint);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .run-list {
@@ -1051,10 +1052,10 @@ watch(
 }
 
 .run-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 14px;
-  align-items: baseline;
+  display: grid;
+  grid-template-columns: 124px 112px 96px minmax(128px, 1fr) 56px 48px auto;
+  gap: 4px 12px;
+  align-items: center;
   padding: 6px 8px;
   border-top: 1px solid var(--line);
   color: var(--ink-faint);
@@ -1063,15 +1064,21 @@ watch(
 }
 
 .run-time,
-.run-counts,
 .run-elapsed {
   color: var(--ink-soft);
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
 
-.run-time {
-  min-width: 116px;
+.run-counts {
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-elapsed {
+  text-align: right;
 }
 
 .run-mode,
@@ -1096,6 +1103,7 @@ watch(
 }
 
 .run-error {
+  grid-column: 1 / -1;
   flex-basis: 100%;
   min-width: 0;
   overflow: hidden;
@@ -1126,6 +1134,7 @@ watch(
 
 .run-changes {
   display: flex;
+  grid-column: 1 / -1;
   flex-basis: 100%;
   flex-direction: column;
   gap: 0;
@@ -1326,6 +1335,13 @@ a.change-title:hover {
 
   .kpi-actions {
     width: 100%;
+  }
+
+  .run-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    align-items: baseline;
   }
 
   .kpi-card {
