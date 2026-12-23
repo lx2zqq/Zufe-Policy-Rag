@@ -1053,7 +1053,7 @@ def _sync_status_response(
     return NoticeSyncStatusResponse(
         **state.to_payload(),
         sync_hour=settings.notice_sync_hour,
-        next_scheduled_at=next_scheduled_at(),
+        next_scheduled_at=next_scheduled_at() if state.enabled_portals else None,
         running=service.is_running,
         auth_state_exists=service.auth_state_exists(),
         semester_start_date=settings.notice_semester_start_date,
@@ -1063,18 +1063,31 @@ def _sync_status_response(
     )
 
 
+_PORTAL_SYNC_MESSAGES = {
+    ("jwc",): "已启用教务处通知同步",
+    ("xsgl",): "已启用学生处通知同步",
+    ("jwc", "xsgl"): "已启用教务处与学生处通知同步",
+}
+
+
+def _sync_sources_message(portals: list[str]) -> str:
+    if not portals:
+        return "已暂停通知同步：未启用任何同步来源"
+    return _PORTAL_SYNC_MESSAGES.get(tuple(portals), "通知同步来源已更新")
+
+
 @router.patch(
     "/notices/sync-sources",
     response_model=NoticeSyncStatusResponse,
-    summary="切换通知同步来源（学生处）",
+    summary="切换通知同步来源（教务处/学生处）",
 )
 async def update_notice_sync_sources(
     payload: NoticeSyncSourcesRequest,
     service: NoticeSyncService = Depends(get_notice_sync_service),
     _: User = Depends(require_admin),
 ) -> NoticeSyncStatusResponse:
-    state = service.update_sync_sources(xsgl_enabled=payload.xsgl_enabled)
-    message = "已开启学生处通知同步" if payload.xsgl_enabled else "已关闭学生处通知同步"
+    state = service.update_sync_sources(enabled_portals=list(payload.enabled_portals))
+    message = _sync_sources_message(state.enabled_portals)
     return _sync_status_response(service, state, message=message)
 
 

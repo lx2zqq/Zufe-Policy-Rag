@@ -362,7 +362,7 @@ class NoticeSyncStatusResponse(BaseModel):
 class NoticeSyncSourcesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    xsgl_enabled: bool
+    enabled_portals: list[Literal["jwc", "xsgl"]]
 
 
 class NoticeAuthSessionRequest(BaseModel):

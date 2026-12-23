@@ -49,14 +49,15 @@ const displayValues = ref<number[]>([])
 let cancelCountUp: (() => void) | undefined
 
 const enabledPortals = computed<NoticeSyncPortal[]>(() => {
-  const portals = localEnabledPortals.value ?? props.syncStatus?.enabled_portals
-  if (portals && portals.length) {
-    return portals
+  if (localEnabledPortals.value !== null) {
+    return localEnabledPortals.value
   }
-  return ['jwc']
+  return props.syncStatus?.enabled_portals ?? []
 })
 
+const jwcEnabled = computed(() => enabledPortals.value.includes('jwc'))
 const xsglEnabled = computed(() => enabledPortals.value.includes('xsgl'))
+const hasEnabledPortals = computed(() => enabledPortals.value.length > 0)
 
 const authCredentialState = computed<{
   label: string
@@ -84,28 +85,41 @@ watch(
   },
 )
 
-async function handleXsglToggle(value: string | number | boolean): Promise<void> {
+const PORTAL_ORDER: NoticeSyncPortal[] = ['jwc', 'xsgl']
+
+async function handlePortalToggle(
+  portal: NoticeSyncPortal,
+  value: string | number | boolean,
+): Promise<void> {
   if (updatingSources.value) {
     return
   }
-  const nextEnabled = Boolean(value)
+  const next = new Set(enabledPortals.value)
+  if (Boolean(value)) {
+    next.add(portal)
+  } else {
+    next.delete(portal)
+  }
+  const nextPortals = PORTAL_ORDER.filter((item) => next.has(item))
   updatingSources.value = true
   try {
-    const status = await updateNoticeSyncSources({ xsgl_enabled: nextEnabled })
-    localEnabledPortals.value = status.enabled_portals?.length
-      ? status.enabled_portals
-      : nextEnabled
-        ? ['jwc', 'xsgl']
-        : ['jwc']
-    ElMessage.success(
-      status.message || (nextEnabled ? '已开启学生处通知同步' : '已关闭学生处通知同步'),
-    )
+    const status = await updateNoticeSyncSources({ enabled_portals: nextPortals })
+    localEnabledPortals.value = status.enabled_portals ?? nextPortals
+    ElMessage.success(status.message || '同步来源设置已更新')
     emit('sync-status-refresh')
   } catch (error) {
     ElMessage.error(errorMessage(error, '同步来源设置失败'))
   } finally {
     updatingSources.value = false
   }
+}
+
+function handleJwcToggle(value: string | number | boolean): Promise<void> {
+  return handlePortalToggle('jwc', value)
+}
+
+function handleXsglToggle(value: string | number | boolean): Promise<void> {
+  return handlePortalToggle('xsgl', value)
 }
 
 function toggleRuns(): void {
@@ -134,16 +148,15 @@ const isSyncRunning = computed(
   () => props.busy === 'sync' || Boolean(props.syncStatus?.running),
 )
 const syncDisabled = computed(
-  () => Boolean(props.busy) || Boolean(props.syncStatus?.running),
+  () =>
+    Boolean(props.busy) ||
+    Boolean(props.syncStatus?.running) ||
+    !hasEnabledPortals.value,
 )
 
 function handleSyncCommand(command: string | number | object): void {
   if (command === 'full_semester') {
     emit('sync-notices', 'full_semester')
-    return
-  }
-  if (command === 'auth_session') {
-    sessionDialogVisible.value = true
   }
 }
 
@@ -199,6 +212,13 @@ const todaySchedule = computed<{
   tone: 'success' | 'failed' | 'idle'
   title: string
 }>(() => {
+  if (!hasEnabledPortals.value) {
+    return {
+      label: '已暂停',
+      tone: 'idle',
+      title: '未启用任何通知同步来源，自动定时同步已暂停',
+    }
+  }
   const status = props.syncStatus
   if (!status || !isToday(status.last_scheduled_at)) {
     return { label: '今日未执行', tone: 'idle', title: '今日尚无定时同步记录' }
@@ -439,10 +459,13 @@ watch(
       <div class="sync-topbar">
         <div class="sync-sources">
           <span class="sync-sources-label">同步来源</span>
-          <template v-for="(portal, index) in enabledPortals" :key="portal">
-            <i v-if="index" class="sync-source-dot" aria-hidden="true">·</i>
-            <span class="sync-source-tag">{{ SOURCE_PORTAL_LABELS[portal] }}</span>
+          <template v-if="hasEnabledPortals">
+            <template v-for="(portal, index) in enabledPortals" :key="portal">
+              <i v-if="index" class="sync-source-dot" aria-hidden="true">·</i>
+              <span class="sync-source-tag">{{ SOURCE_PORTAL_LABELS[portal] }}</span>
+            </template>
           </template>
+          <span v-else class="sync-source-tag is-paused">已暂停</span>
           <el-popover
             placement="bottom-start"
             :width="264"
@@ -455,6 +478,19 @@ watch(
             <div class="source-settings">
               <div class="source-setting-row">
                 <div class="source-setting-copy">
+                  <strong>教务处</strong>
+                  <span>通知公告、校内通知与校历</span>
+                </div>
+                <el-switch
+                  :model-value="jwcEnabled"
+                  :loading="updatingSources"
+                  :disabled="updatingSources"
+                  aria-label="启用教务处同步"
+                  @change="handleJwcToggle"
+                />
+              </div>
+              <div class="source-setting-row is-divided">
+                <div class="source-setting-copy">
                   <strong>学生处</strong>
                   <span>学生资助、评奖评优与公示公告</span>
                 </div>
@@ -466,7 +502,6 @@ watch(
                   @change="handleXsglToggle"
                 />
               </div>
-              <p class="source-setting-note">学生处官网恢复后可开启；教务处始终同步。</p>
             </div>
           </el-popover>
         </div>
@@ -502,7 +537,11 @@ watch(
           </span>
           <span class="sync-item">
             <span>下次定时</span>
-            <strong>{{ formatDateTime(syncStatus.next_scheduled_at) }}</strong>
+            <strong>{{
+              syncStatus.next_scheduled_at
+                ? formatDateTime(syncStatus.next_scheduled_at)
+                : '—'
+            }}</strong>
           </span>
           <span class="sync-item">
             <span>成功日期</span>
@@ -535,11 +574,8 @@ watch(
             </span>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="full_semester">
+                <el-dropdown-item command="full_semester" :disabled="syncDisabled">
                   本学期全量同步（耗时较长）
-                </el-dropdown-item>
-                <el-dropdown-item command="auth_session" divided>
-                  登录教务处账号
                 </el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -557,7 +593,6 @@ watch(
           去登录教务处
         </button>
       </p>
-      <p v-else-if="syncStatus.auth_message" class="sync-hint">{{ syncStatus.auth_message }}</p>
       <p v-if="syncStatus.last_error" class="sync-error">
         上次同步未能完成，请稍后重试或确认教务处账号登录状态。
       </p>
@@ -999,6 +1034,12 @@ watch(
   line-height: 1.7;
 }
 
+.sync-source-tag.is-paused {
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+
 .sync-source-dot {
   color: var(--ink-faint);
   font-style: normal;
@@ -1045,6 +1086,11 @@ watch(
   justify-content: space-between;
 }
 
+.source-setting-row.is-divided {
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
 .source-setting-copy {
   display: flex;
   flex-direction: column;
@@ -1062,15 +1108,6 @@ watch(
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.source-setting-note {
-  padding-top: 8px;
-  margin: 0;
-  color: var(--ink-faint);
-  border-top: 1px dashed var(--line);
-  font-size: 12px;
-  line-height: 1.6;
 }
 
 .sync-auth-chip {

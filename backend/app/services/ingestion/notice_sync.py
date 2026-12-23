@@ -477,13 +477,11 @@ class NoticeSyncService:
         self._write_state(state)
         return state
 
-    def update_sync_sources(self, *, xsgl_enabled: bool) -> NoticeSyncState:
-        """切换学生处来源并持久化；教务处始终保留为必选主源。"""
+    def update_sync_sources(self, *, enabled_portals: list[str]) -> NoticeSyncState:
+        """持久化通知同步来源；允许为空列表表示暂停全部来源。"""
 
         state = self.read_state()
-        state.enabled_portals = normalize_notice_portals(
-            "jwc,xsgl" if xsgl_enabled else "jwc"
-        )
+        state.enabled_portals = normalize_notice_portals(enabled_portals)
         self._write_state(state)
         return state
 
@@ -563,6 +561,8 @@ class NoticeSyncService:
         if since_days is not None and since_days < 1:
             raise NoticeSyncError("since_days 必须大于 0")
         explicit_since_date = _coerce_since_date(since_date)
+        if not self.read_state().enabled_portals:
+            raise NoticeSyncError("未启用任何通知同步来源，请先开启至少一个同步源")
         if not try_acquire_notice_operation():
             raise NoticeSyncInProgressError("已有通知同步任务正在执行，请稍后重试")
         try:
@@ -585,8 +585,10 @@ class NoticeSyncService:
         since_date: date | None,
         trigger: SyncTrigger,
     ) -> NoticeSyncResult:
-        started = time.perf_counter()
         previous = self.read_state()
+        if not previous.enabled_portals:
+            raise NoticeSyncError("未启用任何通知同步来源，请先开启至少一个同步源")
+        started = time.perf_counter()
         auth_expired = previous.auth_expired
         auth_message = previous.auth_message
         warnings: list[str] = []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -22,8 +23,15 @@ if str(SCRIPTS_DIR) not in sys.path:
 import _crawl_common  # noqa: E402
 import crawl_notices  # noqa: E402
 
+from app import main as main_module  # noqa: E402
 from app.api.deps import get_current_user, get_notice_sync_service  # noqa: E402
-from app.core.config import Settings, normalize_notice_portals, settings  # noqa: E402
+from app.core.config import (  # noqa: E402
+    DEFAULT_NOTICE_SYNC_ENABLED_PORTALS,
+    Settings,
+    normalize_notice_portals,
+    settings,
+)
+from app.core.database import get_db  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.services.ingestion import notice_sync as notice_sync_module  # noqa: E402
@@ -75,17 +83,31 @@ class _FakeHomeFetcher:
         )
 
 
-def test_portal_config_normalizes_and_requires_jwc() -> None:
-    assert normalize_notice_portals(None) == ["jwc"]
-    assert normalize_notice_portals("") == ["jwc"]
-    assert normalize_notice_portals("xsgl") == ["jwc", "xsgl"]
+def test_portal_config_allows_independent_switches_and_rejects_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("NOTICE_SYNC_ENABLED_PORTALS", raising=False)
+    assert DEFAULT_NOTICE_SYNC_ENABLED_PORTALS == "jwc"
+    assert normalize_notice_portals(None) == []
+    assert normalize_notice_portals("") == []
+    assert normalize_notice_portals([]) == []
+    assert normalize_notice_portals("jwc") == ["jwc"]
+    assert normalize_notice_portals("xsgl") == ["xsgl"]
     assert normalize_notice_portals("JWC, xsgl") == ["jwc", "xsgl"]
+    assert normalize_notice_portals("xsgl,jwc,xsgl") == ["jwc", "xsgl"]
 
     config = Settings(_env_file=None, notice_sync_enabled_portals="xsgl")
-    assert config.notice_sync_enabled_portals == "jwc,xsgl"
-    assert config.notice_sync_enabled_portal_list == ["jwc", "xsgl"]
-    default_config = Settings(_env_file=None, notice_sync_enabled_portals="jwc")
+    assert config.notice_sync_enabled_portals == "xsgl"
+    assert config.notice_sync_enabled_portal_list == ["xsgl"]
+    both_config = Settings(_env_file=None, notice_sync_enabled_portals="xsgl,jwc")
+    assert both_config.notice_sync_enabled_portals == "jwc,xsgl"
+    assert both_config.notice_sync_enabled_portal_list == ["jwc", "xsgl"]
+    empty_config = Settings(_env_file=None, notice_sync_enabled_portals="")
+    assert empty_config.notice_sync_enabled_portals == ""
+    assert empty_config.notice_sync_enabled_portal_list == []
+    default_config = Settings(_env_file=None)
     assert default_config.notice_sync_enabled_portals == "jwc"
+    assert default_config.notice_sync_enabled_portal_list == ["jwc"]
 
     with pytest.raises(ValueError):
         normalize_notice_portals("jwc,zufe")
@@ -93,7 +115,7 @@ def test_portal_config_normalizes_and_requires_jwc() -> None:
         Settings(_env_file=None, notice_sync_enabled_portals="zufe")
 
 
-def test_build_seeds_skips_xsgl_by_default_and_never_includes_zufe(
+def test_build_seeds_respects_enabled_portals_and_never_includes_zufe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     logger = logging.getLogger("crawl_notices")
@@ -107,6 +129,29 @@ def test_build_seeds_skips_xsgl_by_default_and_never_includes_zufe(
     assert not any("xsgl" in seed.url or "www.zufe.edu.cn" in seed.url for seed in seeds)
     # 默认只同步教务处时，不发起任何首页栏目发现请求。
     assert fetcher.urls == []
+
+    empty_fetcher = _FakeHomeFetcher()
+    assert (
+        crawl_notices._build_seeds(
+            "full",
+            empty_fetcher,  # type: ignore[arg-type]
+            logger,
+            portals=[],
+        )
+        == []
+    )
+    assert empty_fetcher.urls == []
+
+    xsgl_only_fetcher = _FakeHomeFetcher()
+    xsgl_only_seeds = crawl_notices._build_seeds(
+        "full",
+        xsgl_only_fetcher,  # type: ignore[arg-type]
+        logger,
+        portals=["xsgl"],
+    )
+    assert xsgl_only_seeds
+    assert {seed.portal for seed in xsgl_only_seeds} == {"xsgl"}
+    assert xsgl_only_fetcher.urls == [XSGL_HOME]
 
     fetcher_with_xsgl = _FakeHomeFetcher()
     seeds_with_xsgl = crawl_notices._build_seeds(
@@ -149,7 +194,12 @@ def test_sync_service_passes_enabled_portals_to_crawler_subprocess(
     service._run_crawler_subprocess("incremental", 2)
     assert captured[-1][captured[-1].index("--portals") + 1] == "jwc"
 
-    service.update_sync_sources(xsgl_enabled=True)
+    service.update_sync_sources(enabled_portals=["xsgl"])
+    assert json.loads(state_path.read_text(encoding="utf-8"))["enabled_portals"] == ["xsgl"]
+    service._run_crawler_subprocess("incremental", 2)
+    assert captured[-1][captured[-1].index("--portals") + 1] == "xsgl"
+
+    service.update_sync_sources(enabled_portals=["xsgl", "jwc", "xsgl"])
     assert json.loads(state_path.read_text(encoding="utf-8"))["enabled_portals"] == [
         "jwc",
         "xsgl",
@@ -157,13 +207,22 @@ def test_sync_service_passes_enabled_portals_to_crawler_subprocess(
     service._run_crawler_subprocess("incremental", 2)
     assert captured[-1][captured[-1].index("--portals") + 1] == "jwc,xsgl"
 
-    state_path.write_text(json.dumps({"last_success_date": "2026-12-01"}), encoding="utf-8")
+    service.update_sync_sources(enabled_portals=[])
+    assert service.read_state().enabled_portals == []
+
+    state_path.write_text(
+        json.dumps({"last_success_date": "2026-12-01", "enabled_portals": []}),
+        encoding="utf-8",
+    )
     legacy = NoticeSyncService(
         state_path=state_path,
         manifest_path=tmp_path / "manifest.json",
         crawl_status_path=tmp_path / "crawl.json",
         project_root=tmp_path,
     )
+    assert legacy.read_state().enabled_portals == []
+
+    state_path.write_text(json.dumps({"last_success_date": "2026-12-01"}), encoding="utf-8")
     assert legacy.read_state().enabled_portals == ["jwc"]
 
 
@@ -235,38 +294,85 @@ async def test_sync_sources_endpoint_toggles_and_persists(tmp_path: Path) -> Non
         project_root=tmp_path,
     )
     app = create_app()
+
+    async def override_get_db() -> Any:
+        yield _DummySession()
+
     app.dependency_overrides[get_current_user] = _admin
     app.dependency_overrides[get_notice_sync_service] = lambda: service
+    app.dependency_overrides[get_db] = override_get_db
     transport = ASGITransport(app=app)
 
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         status = await client.get("/api/v1/admin/notices/sync-status")
         assert status.status_code == 200
         assert status.json()["enabled_portals"] == ["jwc"]
+        assert status.json()["next_scheduled_at"] is not None
 
-        enabled = await client.patch(
+        xsgl_only = await client.patch(
             "/api/v1/admin/notices/sync-sources",
-            json={"xsgl_enabled": True},
+            json={"enabled_portals": ["xsgl"]},
         )
-        assert enabled.status_code == 200, enabled.text
-        assert enabled.json()["enabled_portals"] == ["jwc", "xsgl"]
-        assert enabled.json()["message"] == "已开启学生处通知同步"
+        assert xsgl_only.status_code == 200, xsgl_only.text
+        assert xsgl_only.json()["enabled_portals"] == ["xsgl"]
+        assert xsgl_only.json()["message"] == "已启用学生处通知同步"
+        assert xsgl_only.json()["next_scheduled_at"] is not None
         persisted = json.loads(state_path.read_text(encoding="utf-8"))
-        assert persisted["enabled_portals"] == ["jwc", "xsgl"]
+        assert persisted["enabled_portals"] == ["xsgl"]
 
-        disabled = await client.patch(
+        both = await client.patch(
             "/api/v1/admin/notices/sync-sources",
-            json={"xsgl_enabled": False},
+            json={"enabled_portals": ["xsgl", "jwc"]},
         )
-        assert disabled.status_code == 200, disabled.text
-        assert disabled.json()["enabled_portals"] == ["jwc"]
-        assert disabled.json()["message"] == "已关闭学生处通知同步"
+        assert both.status_code == 200, both.text
+        assert both.json()["enabled_portals"] == ["jwc", "xsgl"]
+        assert both.json()["message"] == "已启用教务处与学生处通知同步"
+
+        jwc_only = await client.patch(
+            "/api/v1/admin/notices/sync-sources",
+            json={"enabled_portals": ["jwc"]},
+        )
+        assert jwc_only.status_code == 200, jwc_only.text
+        assert jwc_only.json()["enabled_portals"] == ["jwc"]
+        assert jwc_only.json()["message"] == "已启用教务处通知同步"
+
+        paused = await client.patch(
+            "/api/v1/admin/notices/sync-sources",
+            json={"enabled_portals": []},
+        )
+        assert paused.status_code == 200, paused.text
+        assert paused.json()["enabled_portals"] == []
+        assert paused.json()["next_scheduled_at"] is None
+        assert paused.json()["message"] == "已暂停通知同步：未启用任何同步来源"
+        persisted = json.loads(state_path.read_text(encoding="utf-8"))
+        assert persisted["enabled_portals"] == []
+
+        paused_status = await client.get("/api/v1/admin/notices/sync-status")
+        assert paused_status.status_code == 200
+        assert paused_status.json()["enabled_portals"] == []
+        assert paused_status.json()["next_scheduled_at"] is None
+
+        blocked_sync = await client.post(
+            "/api/v1/admin/notices/sync",
+            json={"mode": "incremental", "since_days": 2},
+        )
+        assert blocked_sync.status_code == 502
+        assert "未启用任何通知同步来源" in blocked_sync.json()["message"]
+
+        invalid = await client.patch(
+            "/api/v1/admin/notices/sync-sources",
+            json={"enabled_portals": ["zufe"]},
+        )
+        assert invalid.status_code == 422
 
     app.dependency_overrides.clear()
 
 
 class _DummySession:
     async def commit(self) -> None:
+        return None
+
+    async def rollback(self) -> None:
         return None
 
 
@@ -304,7 +410,7 @@ async def test_sync_success_keeps_concurrent_enabled_portals_toggle(
 
     async def runner(_mode: str, _since_days: int | None) -> str:
         # 模拟同步执行期间管理员切换学生处来源。
-        service.update_sync_sources(xsgl_enabled=True)
+        service.update_sync_sources(enabled_portals=["jwc", "xsgl"])
         return "fake crawl output"
 
     service = _make_sync_service(tmp_path, runner)
@@ -325,7 +431,7 @@ async def test_sync_failure_keeps_concurrent_enabled_portals_toggle(
     service: NoticeSyncService
 
     async def runner(_mode: str, _since_days: int | None) -> str:
-        service.update_sync_sources(xsgl_enabled=True)
+        service.update_sync_sources(enabled_portals=["jwc", "xsgl"])
         raise NoticeSyncError("模拟采集失败")
 
     service = _make_sync_service(tmp_path, runner)
@@ -339,3 +445,153 @@ async def test_sync_failure_keeps_concurrent_enabled_portals_toggle(
     persisted = service.read_state()
     assert persisted.enabled_portals == ["jwc", "xsgl"]
     assert persisted.last_error == "模拟采集失败"
+
+
+@pytest.mark.asyncio
+async def test_sync_rejects_when_all_sources_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text("{}", encoding="utf-8")
+    state_path = tmp_path / "notice_sync_state.json"
+    state_path.write_text(json.dumps({"enabled_portals": []}), encoding="utf-8")
+    subprocess_calls: list[Any] = []
+
+    def fail_subprocess(*args: Any, **_kwargs: Any) -> Any:
+        subprocess_calls.append(args)
+        raise AssertionError("不应启动爬虫子进程")
+
+    monkeypatch.setattr(notice_sync_module.subprocess, "run", fail_subprocess)
+    service = NoticeSyncService(
+        state_path=state_path,
+        manifest_path=manifest_path,
+        crawl_status_path=tmp_path / "crawl_status.json",
+        project_root=tmp_path,
+    )
+
+    with pytest.raises(
+        NoticeSyncError,
+        match="未启用任何通知同步来源，请先开启至少一个同步源",
+    ):
+        await service.run(  # type: ignore[arg-type]
+            _DummySession(),
+            mode="incremental",
+            since_days=2,
+            trigger="manual",
+        )
+    with pytest.raises(
+        NoticeSyncError,
+        match="未启用任何通知同步来源，请先开启至少一个同步源",
+    ):
+        await service._run_locked(  # type: ignore[arg-type]
+            _DummySession(),
+            mode="incremental",
+            since_days=2,
+            since_date=None,
+            trigger="manual",
+        )
+
+    assert subprocess_calls == []
+    persisted = service.read_state()
+    assert persisted.enabled_portals == []
+    assert persisted.last_error is None
+    assert persisted.recent_runs == []
+
+
+@pytest.mark.asyncio
+async def test_run_notice_sync_skips_when_all_sources_disabled(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[Any] = []
+
+    async def fake_runner(*_args: Any, **_kwargs: Any) -> str:
+        calls.append(True)
+        raise AssertionError("不应启动通知同步")
+
+    service = _make_sync_service(tmp_path, fake_runner)
+    service.update_sync_sources(enabled_portals=[])
+    service.run = fake_runner  # type: ignore[method-assign]
+    app = SimpleNamespace(state=SimpleNamespace(notice_sync_service=service))
+
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        assert (
+            await main_module._run_notice_sync(app, trigger="startup")  # type: ignore[arg-type]
+            is True
+        )
+        assert (
+            await main_module._run_notice_sync(app, trigger="scheduled")  # type: ignore[arg-type]
+            is True
+        )
+
+    assert calls == []
+    assert any(
+        "未启用任何通知同步来源" in record.getMessage() for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_notice_sync_loop_does_not_retry_when_all_sources_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[Any] = []
+
+    async def fake_runner(*_args: Any, **_kwargs: Any) -> str:
+        calls.append(True)
+        raise AssertionError("不应启动通知同步")
+
+    service = _make_sync_service(tmp_path, fake_runner)
+    service.update_sync_sources(enabled_portals=[])
+    service.run = fake_runner  # type: ignore[method-assign]
+    app = SimpleNamespace(state=SimpleNamespace(notice_sync_service=service))
+
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        if len(sleep_calls) >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(main_module, "NOTICE_SYNC_STARTUP_DELAY_SECONDS", 0)
+    monkeypatch.setattr(main_module, "asyncio", SimpleNamespace(sleep=fake_sleep))
+
+    with pytest.raises(asyncio.CancelledError):
+        await main_module._notice_sync_loop(app)  # type: ignore[arg-type]
+
+    assert calls == []
+    # 仅启动延迟与下一次定时等待，没有 600s 重试等待。
+    assert len(sleep_calls) == 2
+    assert sleep_calls[0] == 0
+    assert sleep_calls[1] >= 60
+
+
+def test_crawl_run_with_empty_portals_exits_without_fetching(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(crawl_notices, "LOG_PATH", tmp_path / "crawl_notices.log")
+
+    def fail_fetcher(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("空来源不应创建抓取器")
+
+    monkeypatch.setattr(crawl_notices, "PoliteFetcher", fail_fetcher)
+    assert crawl_notices.run("smoke", portals=[]) == 0
+    assert crawl_notices.run("since", since_days=2, portals="") == 0
+
+
+def test_crawl_cli_accepts_empty_portals(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(crawl_notices, "LOG_PATH", tmp_path / "crawl_notices.log")
+
+    def fail_fetcher(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("空来源不应创建抓取器")
+
+    monkeypatch.setattr(crawl_notices, "PoliteFetcher", fail_fetcher)
+    monkeypatch.setattr(sys, "argv", ["crawl_notices.py", "--portals", ""])
+    with pytest.raises(SystemExit) as exc_info:
+        crawl_notices.main()
+    assert exc_info.value.code == 0

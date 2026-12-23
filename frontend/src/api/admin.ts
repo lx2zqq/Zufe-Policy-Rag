@@ -198,7 +198,7 @@ export interface NoticeSyncRequest {
 }
 
 export interface NoticeSyncSourcesPayload {
-  xsgl_enabled: boolean
+  enabled_portals: NoticeSyncPortal[]
 }
 
 export interface NoticeSyncChangeItem {

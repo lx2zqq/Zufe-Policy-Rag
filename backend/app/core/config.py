@@ -30,7 +30,7 @@ DEFAULT_NOTICE_SYNC_ENABLED_PORTALS = "jwc"
 
 
 def normalize_notice_portals(value: str | list[str] | tuple[str, ...] | None) -> list[str]:
-    """规范化通知同步来源：仅允许 jwc/xsgl，且 jwc 始终作为必选主源保留。"""
+    """规范化通知同步来源：仅允许 jwc/xsgl，固定 jwc 在前、xsgl 在后；允许为空。"""
 
     if value is None:
         tokens: list[str] = []
@@ -38,7 +38,7 @@ def normalize_notice_portals(value: str | list[str] | tuple[str, ...] | None) ->
         tokens = [part.strip().lower() for part in value.split(",")]
     else:
         tokens = [str(part).strip().lower() for part in value]
-    normalized: list[str] = ["jwc"]
+    selected: set[str] = set()
     for token in tokens:
         if not token:
             continue
@@ -46,9 +46,8 @@ def normalize_notice_portals(value: str | list[str] | tuple[str, ...] | None) ->
             raise ValueError(
                 f"通知同步来源仅支持 {', '.join(NOTICE_SYNC_ALLOWED_PORTALS)}，收到：{token}"
             )
-        if token not in normalized:
-            normalized.append(token)
-    return normalized
+        selected.add(token)
+    return [portal for portal in NOTICE_SYNC_ALLOWED_PORTALS if portal in selected]
 
 
 def jwt_secret_problem(config: Settings) -> str | None:
@@ -131,7 +130,7 @@ class Settings(BaseSettings):
     notice_semester_start_date: date = date(2026, 9, 1)
     notice_sync_enabled: bool = True
     notice_sync_hour: int = Field(default=2, ge=0, le=23)
-    # 逗号分隔的同步来源；仅允许 jwc/xsgl，jwc 始终保留。默认仅同步教务处。
+    # 逗号分隔的同步来源；仅允许 jwc/xsgl，可为空表示暂停全部来源。默认仅同步教务处。
     notice_sync_enabled_portals: str = DEFAULT_NOTICE_SYNC_ENABLED_PORTALS
     zufe_auth_state_path: str = "data/auth/zufe_state.json"
     # 可选覆盖黑名单与通知核验清单路径；留空时跟随 APP_DATA_DIR。

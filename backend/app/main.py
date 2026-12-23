@@ -45,6 +45,9 @@ def _background_sync_allowed() -> bool:
 
 async def _run_notice_sync(app: FastAPI, *, trigger: SyncTrigger) -> bool:
     service: NoticeSyncService = app.state.notice_sync_service
+    if not service.read_state().enabled_portals:
+        logger.info("后台通知同步跳过（%s）：未启用任何通知同步来源", trigger)
+        return True
     try:
         async with AsyncSessionLocal() as session:
             result = await service.run(

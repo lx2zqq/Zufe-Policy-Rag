@@ -818,10 +818,13 @@ def _build_seeds(
     active_portals = normalize_notice_portals(
         portals if portals is not None else settings.notice_sync_enabled_portals
     )
+    if not active_portals:
+        return []
     # 日期截断会负责停止翻页，这里给出足够页数覆盖整个学期，避免提前漏抓。
     notice_pages = 1 if smoke else 12
     xsgl_pages = 1 if smoke else 6
     guide_pages = 1 if smoke else 6
+    jwc_enabled = "jwc" in active_portals
     calendar_seed = ListingSeed(
         "jwc",
         "校历",
@@ -837,15 +840,17 @@ def _build_seeds(
         notice_type="guide",
         max_pages=guide_pages,
     )
-    notice_seeds = [
-        ListingSeed(
-            "jwc",
-            "通知公告",
-            JWC_NOTICE_LIST,
-            notice_type="notice",
-            max_pages=notice_pages,
-        ),
-    ]
+    notice_seeds: list[ListingSeed] = []
+    if jwc_enabled:
+        notice_seeds.append(
+            ListingSeed(
+                "jwc",
+                "通知公告",
+                JWC_NOTICE_LIST,
+                notice_type="notice",
+                max_pages=notice_pages,
+            )
+        )
     if "xsgl" in active_portals:
         notice_seeds.extend(
             [
@@ -872,16 +877,17 @@ def _build_seeds(
                 ),
             ]
         )
-    notice_seeds.append(
-        ListingSeed(
-            "jwc",
-            "校内通知",
-            JWC_INTERNAL_NOTICE_LIST,
-            notice_type="notice",
-            max_pages=notice_pages,
-            requires_auth=True,
+    if jwc_enabled:
+        notice_seeds.append(
+            ListingSeed(
+                "jwc",
+                "校内通知",
+                JWC_INTERNAL_NOTICE_LIST,
+                notice_type="notice",
+                max_pages=notice_pages,
+                requires_auth=True,
+            )
         )
-    )
     notice_seeds.extend(
         _discover_public_seeds(
             fetcher,
@@ -890,7 +896,8 @@ def _build_seeds(
             portals=active_portals,
         )
     )
-    selected = notice_seeds if mode == "since" else [calendar_seed, guide_seed, *notice_seeds]
+    leading_seeds = [calendar_seed, guide_seed] if jwc_enabled else []
+    selected = notice_seeds if mode == "since" else [*leading_seeds, *notice_seeds]
     return _merge_seeds(selected)
 
 
@@ -962,6 +969,9 @@ def run(
     )
 
     logger = setup_script_logging("crawl_notices", LOG_PATH)
+    if not active_portals:
+        logger.info("未启用任何通知同步来源，跳过本次通知采集")
+        return 0
     logger.info("本次抓取启用的通知来源：%s", "、".join(active_portals))
     auth_state = CrawlAuthState()
     auth_path = Path(settings.zufe_auth_state_path).expanduser()
