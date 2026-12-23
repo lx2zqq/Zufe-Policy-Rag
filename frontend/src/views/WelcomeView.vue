@@ -251,6 +251,12 @@ onBeforeUnmount(() => {
                 官网实时检索
               </span>
             </div>
+            <div class="hero-badge badge-d">
+              <span class="hero-badge-inner">
+                <span class="badge-mark is-indigo"></span>
+                我的事项闭环
+              </span>
+            </div>
           </div>
 
           <div class="hero-actions">
@@ -504,21 +510,27 @@ onBeforeUnmount(() => {
 }
 
 .badge-a {
-  top: 23%;
-  left: -144px;
+  top: 21%;
+  left: -78px;
   --depth: 0.8;
 }
 
 .badge-b {
-  top: 12%;
-  right: -128px;
+  top: 9%;
+  right: -70px;
   --depth: 1.15;
 }
 
 .badge-c {
-  top: 46%;
-  right: -152px;
+  top: 41%;
+  right: -112px;
   --depth: 0.55;
+}
+
+.badge-d {
+  top: 49%;
+  left: -112px;
+  --depth: 0.62;
 }
 
 .hero-badge-inner {
@@ -546,6 +558,10 @@ onBeforeUnmount(() => {
   animation-delay: -4.6s;
 }
 
+.badge-d .hero-badge-inner {
+  animation-delay: -1.8s;
+}
+
 .badge-mark {
   width: 5px;
   height: 5px;
@@ -558,6 +574,10 @@ onBeforeUnmount(() => {
 
 .badge-mark.is-web {
   background: #0f766e;
+}
+
+.badge-mark.is-indigo {
+  background: var(--indigo);
 }
 
 .badge-cite {
@@ -910,6 +930,13 @@ onBeforeUnmount(() => {
   .stats-bar {
     gap: 14px 12px;
     padding: 16px;
+  }
+
+  .hero-badges {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    gap: 8px 10px;
+    justify-content: center;
   }
 }
 

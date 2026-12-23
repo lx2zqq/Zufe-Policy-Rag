@@ -24,7 +24,7 @@ export interface ExcludedDoc {
 
 export interface WebSearchSpec {
   domains: string[]
-  matchedDomain: string
+  matchedDomains: string[]
 }
 
 export interface DemoStep {
@@ -199,7 +199,7 @@ export const demoCases: DemoCase[] = [
   {
     key: 'web',
     tab: '官网实时兜底',
-    question: '今年转专业或招生补充通知在官网发了吗？',
+    question: '本学期转专业补充通知和奖助学金评定安排更新了吗？',
     identity: '在校本科生',
     steps: [
       {
@@ -212,13 +212,13 @@ export const demoCases: DemoCase[] = [
       },
       {
         title: '官网实时检索补充',
-        detail: '命中 jwc.zufe.edu.cn 公开页面 · 2 条来源',
+        detail: '命中 jwc.zufe.edu.cn / xsgl.zufe.edu.cn 公开页面 · 2 条来源',
       },
     ],
     excludedDocs: [],
     webSearch: {
       domains: OFFICIAL_DOMAINS,
-      matchedDomain: 'jwc.zufe.edu.cn',
+      matchedDomains: ['jwc.zufe.edu.cn', 'xsgl.zufe.edu.cn'],
     },
     sources: [
       {
@@ -234,25 +234,25 @@ export const demoCases: DemoCase[] = [
       },
       {
         id: 2,
-        title: '浙江财经大学 2026 年本科招生补充通知',
+        title: '关于 2026—2027 学年本科生奖助学金评定安排的补充通知',
         edition: '官网实时抓取 · 2026 年 12 月',
-        clause: '招生补充',
+        clause: '奖助评定',
         excerpt:
-          '部分专业招生计划调整以学校本科招生网最新公告为准，考生须以官网发布版本核对。',
+          '本学期本科生国家助学金与校内奖学金评定材料提交截止时间调整为 12 月 20 日，具体名额与评审流程以学生处网站通知为准。',
         tag: '官网实时检索',
         kind: 'web',
-        domain: 'www.zufe.edu.cn',
+        domain: 'xsgl.zufe.edu.cn',
       },
     ],
     answer: [
       {
         kind: 'text',
-        text: '政策库暂未收录今年的最新补充通知，已转查校内官网：教务处网站显示，2026 年转专业申请时间为 12 月 15 日至 12 月 24 日，各学院接收计划与考核安排同步公布。',
+        text: '政策库暂未收录本学期的最新补充通知，已转查校内官网：教务处网站显示，2026 年转专业申请时间为 12 月 15 日至 12 月 24 日，各学院接收计划与考核安排同步公布。',
       },
       { kind: 'cite', id: 1 },
       {
         kind: 'text',
-        text: '学校本科招生网也已发布 2026 年招生补充通知，部分专业计划调整以官网最新公告为准。',
+        text: '学生处网站也已发布本科生奖助学金评定补充通知，本学期国家助学金与校内奖学金材料提交截止时间调整为 12 月 20 日。',
       },
       { kind: 'cite', id: 2 },
       {

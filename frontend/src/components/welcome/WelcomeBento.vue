@@ -32,7 +32,7 @@ const compareStateLabel = computed(() => {
 
 const processSteps = reactive<ProcessStep[]>([
   { id: 'qualify', label: '核对转专业申请资格', done: true },
-  { id: 'transcript', label: '准备成绩单与申请表', done: false },
+  { id: 'transcript', label: '准备成绩单与申请表', done: true },
   { id: 'college', label: '提交接收学院审核', done: false },
   { id: 'confirm', label: '确认录取结果并办理转入', done: false },
 ])
@@ -594,11 +594,12 @@ onBeforeUnmount(() => {
   font-size: 10px;
   line-height: 1.65;
   letter-spacing: 0.08em;
-  opacity: 0;
-  transform: translateY(-50%) rotate(-8deg) scale(1.3);
+  opacity: 0.65;
+  transform: translateY(-50%) rotate(-8deg) scale(0.96);
   transition:
     opacity 0.26s var(--ease) 0.1s,
-    transform 0.3s var(--ease) 0.1s;
+    transform 0.3s var(--ease) 0.1s,
+    box-shadow 0.3s var(--ease) 0.1s;
 }
 
 .version-head {
@@ -663,7 +664,8 @@ onBeforeUnmount(() => {
 .version-visual:hover .version-stamp,
 .version-visual.is-adjudicated .version-stamp {
   opacity: 1;
-  transform: translateY(-50%) rotate(-8deg) scale(1);
+  box-shadow: 0 4px 10px -6px rgba(178, 58, 43, 0.55);
+  transform: translateY(-50%) rotate(-8deg) scale(1.06);
 }
 
 .version-visual:hover .version-new,

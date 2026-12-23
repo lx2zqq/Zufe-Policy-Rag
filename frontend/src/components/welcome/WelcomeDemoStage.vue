@@ -43,6 +43,7 @@ let typeTimer: number | undefined
 let pulseTimer: number | undefined
 let taskTimer: number | undefined
 let beamFrame: number | undefined
+let beamResizeObserver: ResizeObserver | null = null
 let runToken = 0
 let disposed = false
 
@@ -55,6 +56,12 @@ const isWebCase = computed(() => Boolean(webSearch.value))
 const showWebScanner = computed(() => isWebCase.value && currentStep.value >= 1)
 const sourcesReady = computed(() =>
   isWebCase.value ? webHit.value || currentStep.value >= 2 : currentStep.value >= 1,
+)
+const showExcludedCard = computed(
+  () =>
+    !isWebCase.value &&
+    currentStep.value === 1 &&
+    activeCase.value.excludedDocs.length > 0,
 )
 
 // 打字机按字符预算截断：角标需等它之前的文字全部输出后才出现。
@@ -434,6 +441,15 @@ watch(visibleParts, (parts) => {
 
 onMounted(() => {
   window.addEventListener('resize', handleResize, { passive: true })
+  if (typeof ResizeObserver !== 'undefined' && bodyRef.value) {
+    // 回答流式换行或「我的事项」展开会改变容器尺寸，光束可见时同步重算端点。
+    beamResizeObserver = new ResizeObserver(() => {
+      if (focusedCiteId.value !== null) {
+        scheduleBeam()
+      }
+    })
+    beamResizeObserver.observe(bodyRef.value)
+  }
   play(0)
 })
 
@@ -441,6 +457,8 @@ onBeforeUnmount(() => {
   disposed = true
   clearTimers()
   window.removeEventListener('resize', handleResize)
+  beamResizeObserver?.disconnect()
+  beamResizeObserver = null
   citeRefs.clear()
   sourceRefs.clear()
   beam.value = null
@@ -678,13 +696,13 @@ onBeforeUnmount(() => {
                 :class="{
                   'is-scanning': webScanIndex === index && !webHit,
                   'is-scanned': webScanIndex > index || webHit,
-                  'is-hit': webHit && domain === webSearch?.matchedDomain,
+                  'is-hit': webHit && (webSearch?.matchedDomains.includes(domain) ?? false),
                 }"
               >
                 <span class="web-domain-dot" aria-hidden="true"></span>
                 <span class="web-domain-name">{{ domain }}</span>
                 <span
-                  v-if="webHit && domain === webSearch?.matchedDomain"
+                  v-if="webHit && (webSearch?.matchedDomains.includes(domain) ?? false)"
                   class="web-domain-hit"
                 >
                   命中
@@ -695,7 +713,7 @@ onBeforeUnmount(() => {
               政策库暂未收录最新通知，正在转查校内官网…
             </p>
             <p v-else class="web-kb-miss is-hit">
-              已命中 {{ webSearch?.matchedDomain }} 公开页面，仅采用校内官网原文
+              已命中 {{ webSearch?.matchedDomains.join(' / ') }} 公开页面，仅采用校内官网原文
             </p>
           </div>
 
@@ -711,26 +729,32 @@ onBeforeUnmount(() => {
             class="source-list"
             :class="{ 'is-adjudicating': currentStep === 1 && !isWebCase }"
           >
-            <template v-if="currentStep === 1 && !isWebCase">
-              <article
-                v-for="doc in activeCase.excludedDocs"
-                :key="`excluded-${doc.title}`"
-                class="source-card excluded-card"
-                :class="doc.reason === '已废止' ? 'is-reason-repealed' : 'is-reason-filtered'"
-              >
-                <header>
-                  <span class="source-index excluded-index">
-                    {{ doc.reason === '已废止' ? '旧版' : '不适用' }}
-                  </span>
-                  <span class="source-clause">{{ doc.edition }}</span>
-                </header>
-                <h3>
-                  <span class="excluded-strike">{{ doc.title }}</span>
-                </h3>
-                <p class="excluded-note">{{ doc.note }}</p>
-                <span class="excluded-stamp">{{ doc.reason }}</span>
-              </article>
-            </template>
+            <Transition name="excluded-collapse">
+              <div v-if="showExcludedCard" class="excluded-stack">
+                <div class="excluded-stack-inner">
+                  <article
+                    v-for="doc in activeCase.excludedDocs"
+                    :key="`excluded-${doc.title}`"
+                    class="source-card excluded-card"
+                    :class="
+                      doc.reason === '已废止' ? 'is-reason-repealed' : 'is-reason-filtered'
+                    "
+                  >
+                    <header>
+                      <span class="source-index excluded-index">
+                        {{ doc.reason === '已废止' ? '旧版' : '不适用' }}
+                      </span>
+                      <span class="source-clause">{{ doc.edition }}</span>
+                    </header>
+                    <h3>
+                      <span class="excluded-strike">{{ doc.title }}</span>
+                    </h3>
+                    <p class="excluded-note">{{ doc.note }}</p>
+                    <span class="excluded-stamp">{{ doc.reason }}</span>
+                  </article>
+                </div>
+              </div>
+            </Transition>
 
             <article
               v-for="source in activeCase.sources"
@@ -774,13 +798,15 @@ onBeforeUnmount(() => {
               <blockquote>{{ source.excerpt }}</blockquote>
             </article>
 
-            <p
-              v-if="currentStep >= 2 && activeCase.excludedDocs.length"
-              class="source-excluded"
-            >
-              <span class="excluded-mark">{{ excludedLabel }}</span>
-              {{ excludedPrefix }}{{ excludedSummary }}
-            </p>
+            <Transition name="excluded-summary">
+              <p
+                v-if="currentStep >= 2 && activeCase.excludedDocs.length"
+                class="source-excluded"
+              >
+                <span class="excluded-mark">{{ excludedLabel }}</span>
+                {{ excludedPrefix }}{{ excludedSummary }}
+              </p>
+            </Transition>
           </div>
         </template>
       </aside>
@@ -1790,14 +1816,42 @@ onBeforeUnmount(() => {
   line-height: 1.8;
 }
 
-.excluded-card {
-  max-height: 200px;
-  padding: 11px 13px 11px;
+.excluded-stack {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.excluded-stack-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
   overflow: hidden;
+  animation: source-in 0.36s var(--ease) both;
+}
+
+.excluded-collapse-leave-active {
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.42s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.32s var(--ease),
+    transform 0.42s cubic-bezier(0.4, 0, 0.2, 1),
+    margin-bottom 0.42s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.excluded-collapse-leave-to {
+  grid-template-rows: 0fr;
+  margin-bottom: -10px;
+  opacity: 0;
+  transform: translateY(8px) scale(0.97);
+}
+
+.excluded-card {
+  padding: 11px 13px 11px;
   cursor: default;
   background: #fbf9f5;
   border-style: dashed;
-  animation: excluded-lifecycle 1.3s var(--ease) both;
 }
 
 .excluded-card:hover {
@@ -1874,11 +1928,26 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  max-height: 120px;
   margin: 2px 2px 0;
+  overflow: hidden;
   color: var(--ink-muted);
   font-size: 11px;
   line-height: 1.7;
-  animation: detail-in 0.35s var(--ease) both;
+}
+
+.excluded-summary-enter-active {
+  overflow: hidden;
+  transition:
+    max-height 0.34s cubic-bezier(0.4, 0, 0.2, 1) 0.14s,
+    margin-top 0.34s cubic-bezier(0.4, 0, 0.2, 1) 0.14s,
+    opacity 0.28s var(--ease) 0.14s;
+}
+
+.excluded-summary-enter-from {
+  max-height: 0;
+  margin-top: 0;
+  opacity: 0;
 }
 
 .excluded-mark {
@@ -2004,32 +2073,6 @@ onBeforeUnmount(() => {
   }
   to {
     transform: translateX(310%) skewX(-8deg);
-  }
-}
-
-@keyframes excluded-lifecycle {
-  0% {
-    max-height: 200px;
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-  16% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  58% {
-    max-height: 200px;
-    opacity: 1;
-    transform: translateY(0) scale(0.99);
-  }
-  100% {
-    max-height: 0;
-    padding-top: 0;
-    padding-bottom: 0;
-    margin-bottom: -10px;
-    border-width: 0;
-    opacity: 0;
-    transform: translateY(10px) scale(0.95);
   }
 }
 
@@ -2240,6 +2283,8 @@ onBeforeUnmount(() => {
   .task-action-btn,
   .task-reveal-enter-active,
   .task-reveal-leave-active,
+  .excluded-collapse-leave-active,
+  .excluded-summary-enter-active,
   .demo-tab {
     transition: none !important;
   }
@@ -2248,8 +2293,8 @@ onBeforeUnmount(() => {
   .typing-caret,
   .answer-verified,
   .step-detail,
-  .source-excluded,
   .task-action-bar,
+  .excluded-stack-inner,
   .source-card.is-entering,
   .source-card.is-fresh,
   .source-card.is-pulsing,
