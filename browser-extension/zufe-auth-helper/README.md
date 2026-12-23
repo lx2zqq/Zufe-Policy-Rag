@@ -17,6 +17,8 @@
 
 如果尚未在教务处完成登录，扩展会提示「请先在浏览器中登录教务处网页」。
 
+> 部署到线上域名时，需要在 `manifest.json` 的 `content_scripts.matches` 中显式添加对应域名（例如 `https://your-domain.example.com/*`），否则内容脚本不会在管理后台页面运行，弹窗将无法检测到扩展。
+
 ## 权限与安全说明
 
 - 仅申请 `cookies` 权限与 `https://*.zufe.edu.cn/*` 主机权限，只读取教务处 `jwc.zufe.edu.cn` 与 `.zufe.edu.cn` 下的有效 Cookie。

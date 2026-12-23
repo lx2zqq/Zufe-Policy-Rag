@@ -14,6 +14,7 @@ import {
   ElOption,
   ElPopover,
   ElSelect,
+  ElSwitch,
   ElTooltip,
 } from 'element-plus'
 import 'element-plus/dist/index.css'
@@ -46,6 +47,7 @@ app.use(ElInput)
 app.use(ElOption)
 app.use(ElPopover)
 app.use(ElSelect)
+app.use(ElSwitch)
 app.use(ElTooltip)
 
 // JWT 失效时由 axios/SSE 广播事件：并发 401 只处理一次，统一清理登录态与对话状态。

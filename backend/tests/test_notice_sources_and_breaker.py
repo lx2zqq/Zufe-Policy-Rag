@@ -27,7 +27,11 @@ from app.core.config import Settings, normalize_notice_portals, settings  # noqa
 from app.main import create_app  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.services.ingestion import notice_sync as notice_sync_module  # noqa: E402
-from app.services.ingestion.notice_sync import NoticeSyncService  # noqa: E402
+from app.services.ingestion.notice_sync import (  # noqa: E402
+    NoticeSyncError,
+    NoticeSyncService,
+)
+from app.services.ingestion.types import IngestionStats  # noqa: E402
 from app.services.ingestion.zufe_auth import parse_cookie_header  # noqa: E402
 
 XSGL_HOME = "https://xsgl.zufe.edu.cn/"
@@ -259,3 +263,79 @@ async def test_sync_sources_endpoint_toggles_and_persists(tmp_path: Path) -> Non
         assert disabled.json()["message"] == "已关闭学生处通知同步"
 
     app.dependency_overrides.clear()
+
+
+class _DummySession:
+    async def commit(self) -> None:
+        return None
+
+
+def _make_sync_service(
+    tmp_path: Path,
+    runner: Any,
+) -> NoticeSyncService:
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text("{}", encoding="utf-8")
+    return NoticeSyncService(
+        runner=runner,
+        state_path=tmp_path / "notice_sync_state.json",
+        manifest_path=manifest_path,
+        crawl_status_path=tmp_path / "crawl_status.json",
+        project_root=tmp_path,
+    )
+
+
+@pytest.mark.asyncio
+async def test_sync_success_keeps_concurrent_enabled_portals_toggle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_ingest_corpus(*_args: Any, **_kwargs: Any) -> IngestionStats:
+        return IngestionStats()
+
+    class _NoopBM25:
+        async def rebuild_from_db(self, _session: Any) -> None:
+            return None
+
+    monkeypatch.setattr(notice_sync_module, "ingest_corpus", fake_ingest_corpus)
+    monkeypatch.setattr(notice_sync_module, "bm25_index", _NoopBM25())
+
+    service: NoticeSyncService
+
+    async def runner(_mode: str, _since_days: int | None) -> str:
+        # 模拟同步执行期间管理员切换学生处来源。
+        service.update_sync_sources(xsgl_enabled=True)
+        return "fake crawl output"
+
+    service = _make_sync_service(tmp_path, runner)
+    result = await service.run(  # type: ignore[arg-type]
+        _DummySession(),
+        mode="incremental",
+        since_days=2,
+    )
+
+    assert result.state.enabled_portals == ["jwc", "xsgl"]
+    assert service.read_state().enabled_portals == ["jwc", "xsgl"]
+
+
+@pytest.mark.asyncio
+async def test_sync_failure_keeps_concurrent_enabled_portals_toggle(
+    tmp_path: Path,
+) -> None:
+    service: NoticeSyncService
+
+    async def runner(_mode: str, _since_days: int | None) -> str:
+        service.update_sync_sources(xsgl_enabled=True)
+        raise NoticeSyncError("模拟采集失败")
+
+    service = _make_sync_service(tmp_path, runner)
+    with pytest.raises(NoticeSyncError, match="模拟采集失败"):
+        await service.run(  # type: ignore[arg-type]
+            _DummySession(),
+            mode="incremental",
+            since_days=2,
+        )
+
+    persisted = service.read_state()
+    assert persisted.enabled_portals == ["jwc", "xsgl"]
+    assert persisted.last_error == "模拟采集失败"

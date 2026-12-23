@@ -741,7 +741,8 @@ class NoticeSyncService:
                 last_scheduled_at=scheduled_at,
                 last_scheduled_status=scheduled_status,
                 last_scheduled_error=scheduled_error,
-                enabled_portals=list(previous.enabled_portals),
+                # 同步期间管理员可能切换同步来源，写回前读取最新值避免覆盖并发修改。
+                enabled_portals=list(self.read_state().enabled_portals),
                 recent_runs=[record, *previous.recent_runs][:RECENT_RUN_LIMIT],
             )
             self._write_state(state)
@@ -795,7 +796,8 @@ class NoticeSyncService:
                 last_scheduled_at=scheduled_at,
                 last_scheduled_status=scheduled_status,
                 last_scheduled_error=scheduled_error,
-                enabled_portals=list(previous.enabled_portals),
+                # 同步期间管理员可能切换同步来源，写回前读取最新值避免覆盖并发修改。
+                enabled_portals=list(self.read_state().enabled_portals),
                 recent_runs=[record, *previous.recent_runs][:RECENT_RUN_LIMIT],
             )
             self._write_state(state)

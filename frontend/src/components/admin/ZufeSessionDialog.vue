@@ -82,6 +82,10 @@ function handleExtensionMessage(event: MessageEvent): void {
   if (data.channel !== EXTENSION_CHANNEL || typeof data.requestId !== 'string') {
     return
   }
+  // 页面自身发出的请求消息同样会命中 window message 事件，仅扩展响应才结算。
+  if (data.type !== 'PONG' && data.type !== 'ZUFE_COOKIES_RESULT') {
+    return
+  }
   settlePendingRequest(data.requestId, data)
 }
 
