@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import BrandMark from '@/components/BrandMark.vue'
+import LoginTheater from '@/components/login/LoginTheater.vue'
 import { useAuthStore } from '@/stores/auth'
 
 type AuthMode = 'login' | 'register'
@@ -30,6 +31,20 @@ const registerForm = reactive({
 })
 
 const studentTypes = ['本科生', '硕士研究生', '博士研究生']
+
+const activeForm = computed(() => (mode.value === 'login' ? loginForm : registerForm))
+const username = computed({
+  get: () => activeForm.value.username,
+  set: (value: string) => {
+    activeForm.value.username = value
+  },
+})
+const password = computed({
+  get: () => activeForm.value.password,
+  set: (value: string) => {
+    activeForm.value.password = value
+  },
+})
 
 const redirectHint = computed(() => {
   const target = route.query.redirect
@@ -58,6 +73,9 @@ const redirectHint = computed(() => {
 })
 
 function switchMode(nextMode: AuthMode): void {
+  if (mode.value === nextMode) {
+    return
+  }
   mode.value = nextMode
   errorMessage.value = ''
   const nextQuery = { ...route.query }
@@ -83,6 +101,17 @@ function resolveError(error: unknown, fallback: string): string {
 
 function passwordTooLong(value: string): boolean {
   return new TextEncoder().encode(value).length > 72
+}
+
+function handleSubmit(): void {
+  if (submitting.value) {
+    return
+  }
+  if (mode.value === 'login') {
+    void submitLogin()
+  } else {
+    void submitRegister()
+  }
 }
 
 async function submitLogin(): Promise<void> {
@@ -117,10 +146,10 @@ async function submitLogin(): Promise<void> {
 
 async function submitRegister(): Promise<void> {
   errorMessage.value = ''
-  const username = registerForm.username.trim()
+  const registerUsername = registerForm.username.trim()
   const grade = registerForm.grade.trim()
 
-  if (!/^[a-zA-Z0-9_]{3,50}$/.test(username)) {
+  if (!/^[a-zA-Z0-9_]{3,50}$/.test(registerUsername)) {
     errorMessage.value = '用户名需为 3–50 位字母、数字或下划线'
     return
   }
@@ -140,7 +169,7 @@ async function submitRegister(): Promise<void> {
   submitting.value = true
   try {
     await auth.register({
-      username,
+      username: registerUsername,
       password: registerForm.password,
       student_type: registerForm.studentType,
       ...(grade ? { grade } : {}),
@@ -153,12 +182,70 @@ async function submitRegister(): Promise<void> {
     submitting.value = false
   }
 }
+
+const asideRef = ref<HTMLElement | null>(null)
+let spotFrame: number | undefined
+let pendingSpot: { x: number; y: number } | null = null
+
+function canTrackPointer(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.matchMedia('(hover: hover) and (pointer: fine)').matches
+  )
+}
+
+function onAsidePointerMove(event: PointerEvent): void {
+  if (event.pointerType !== 'mouse' || !canTrackPointer()) {
+    return
+  }
+  pendingSpot = { x: event.clientX, y: event.clientY }
+  if (spotFrame !== undefined) {
+    return
+  }
+  spotFrame = window.requestAnimationFrame(() => {
+    spotFrame = undefined
+    const el = asideRef.value
+    if (!el || !pendingSpot) {
+      return
+    }
+    const rect = el.getBoundingClientRect()
+    el.style.setProperty('--spot-x', `${pendingSpot.x - rect.left}px`)
+    el.style.setProperty('--spot-y', `${pendingSpot.y - rect.top}px`)
+    el.style.setProperty('--spot-o', '1')
+    pendingSpot = null
+  })
+}
+
+function onAsidePointerLeave(): void {
+  pendingSpot = null
+  if (spotFrame !== undefined) {
+    window.cancelAnimationFrame(spotFrame)
+    spotFrame = undefined
+  }
+  asideRef.value?.style.setProperty('--spot-o', '0')
+}
+
+onBeforeUnmount(() => {
+  if (spotFrame !== undefined) {
+    window.cancelAnimationFrame(spotFrame)
+    spotFrame = undefined
+  }
+})
 </script>
 
 <template>
   <div class="login-page">
     <div class="login-shell">
-      <aside class="login-aside">
+      <aside
+        ref="asideRef"
+        class="login-aside"
+        @pointermove="onAsidePointerMove"
+        @pointerleave="onAsidePointerLeave"
+      >
+        <span class="aside-aurora aside-aurora-a" aria-hidden="true"></span>
+        <span class="aside-aurora aside-aurora-b" aria-hidden="true"></span>
+        <span class="aside-spotlight" aria-hidden="true"></span>
+
         <div class="aside-brand">
           <BrandMark :size="34" inverse />
           <span class="aside-brand-name">浙财政策</span>
@@ -167,22 +254,38 @@ async function submitRegister(): Promise<void> {
         <div class="aside-copy">
           <p class="aside-eyebrow">浙江财经大学</p>
           <h1>政策有据，<br />一问即达。</h1>
-          <p class="aside-desc">版本感知的政策检索，逐条回到公开原文。</p>
+          <p class="aside-desc">版本裁决、逐条溯源与官网实时补充，让每个结论都回到公开原文。</p>
         </div>
 
-        <ul class="aside-points">
-          <li>版本沿革与效力状态</li>
-          <li>原文条款逐条溯源</li>
-          <li>通知与校历同步</li>
-        </ul>
+        <LoginTheater class="aside-theater" />
+
+        <div class="aside-footer">
+          <ul class="aside-points">
+            <li>版本沿革与效力裁决</li>
+            <li>原文条款与官网溯源</li>
+            <li>办事清单与事项跟踪</li>
+          </ul>
+
+          <RouterLink class="aside-demo-link" to="/welcome">
+            <span>先看一场真实溯源</span>
+            <span class="demo-arrow" aria-hidden="true">→</span>
+          </RouterLink>
+        </div>
       </aside>
 
       <main class="login-main">
         <div class="login-form-wrap">
-          <div class="mode-tabs" role="tablist" aria-label="登录或注册">
+          <div
+            class="mode-tabs"
+            :class="{ 'is-register': mode === 'register' }"
+            role="tablist"
+            aria-label="登录或注册"
+          >
+            <span class="mode-pill" aria-hidden="true"></span>
             <button
               type="button"
               role="tab"
+              aria-controls="auth-panel"
               :aria-selected="mode === 'login'"
               :class="{ active: mode === 'login' }"
               @click="switchMode('login')"
@@ -192,6 +295,7 @@ async function submitRegister(): Promise<void> {
             <button
               type="button"
               role="tab"
+              aria-controls="auth-panel"
               :aria-selected="mode === 'register'"
               :class="{ active: mode === 'register' }"
               @click="switchMode('register')"
@@ -203,107 +307,71 @@ async function submitRegister(): Promise<void> {
           <p v-if="redirectHint" class="redirect-hint">{{ redirectHint }}</p>
 
           <form
-            v-if="mode === 'login'"
+            id="auth-panel"
             class="auth-form"
             novalidate
-            @submit.prevent="submitLogin"
+            role="tabpanel"
+            @submit.prevent="handleSubmit"
           >
             <label class="field">
               <span>用户名</span>
               <el-input
-                v-model="loginForm.username"
+                v-model="username"
                 size="large"
                 autocomplete="username"
-                placeholder="用户名"
+                :placeholder="
+                  mode === 'login' ? '用户名' : '3–50 位字母、数字或下划线'
+                "
               />
             </label>
 
             <label class="field">
               <span>密码</span>
               <el-input
-                v-model="loginForm.password"
+                v-model="password"
                 type="password"
                 size="large"
-                autocomplete="current-password"
-                placeholder="密码"
+                :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+                :placeholder="mode === 'login' ? '密码' : '至少 8 位'"
                 show-password
               />
             </label>
 
-            <el-alert
-              v-if="errorMessage"
-              :title="errorMessage"
-              type="error"
-              :closable="false"
-              show-icon
-            />
-
-            <el-button
-              class="submit-button"
-              type="primary"
-              size="large"
-              native-type="submit"
-              :loading="submitting"
+            <div
+              class="field-collapse"
+              :class="{ 'is-open': mode === 'register' }"
+              :aria-hidden="mode !== 'register'"
             >
-              登录
-            </el-button>
-          </form>
+              <div class="field-collapse-inner">
+                <div class="field-row">
+                  <label class="field">
+                    <span>年级</span>
+                    <el-input
+                      v-model="registerForm.grade"
+                      size="large"
+                      maxlength="4"
+                      inputmode="numeric"
+                      placeholder="可留空"
+                    />
+                  </label>
 
-          <form
-            v-else
-            class="auth-form"
-            novalidate
-            @submit.prevent="submitRegister"
-          >
-            <label class="field">
-              <span>用户名</span>
-              <el-input
-                v-model="registerForm.username"
-                size="large"
-                autocomplete="username"
-                placeholder="3–50 位字母、数字或下划线"
-              />
-            </label>
-
-            <label class="field">
-              <span>密码</span>
-              <el-input
-                v-model="registerForm.password"
-                type="password"
-                size="large"
-                autocomplete="new-password"
-                placeholder="至少 8 位"
-                show-password
-              />
-            </label>
-
-            <div class="field-row">
-              <label class="field">
-                <span>年级</span>
-                <el-input
-                  v-model="registerForm.grade"
-                  size="large"
-                  maxlength="4"
-                  inputmode="numeric"
-                  placeholder="可留空"
-                />
-              </label>
-
-              <label class="field">
-                <span>类别</span>
-                <el-select
-                  v-model="registerForm.studentType"
-                  size="large"
-                  class="full-width"
-                >
-                  <el-option
-                    v-for="studentType in studentTypes"
-                    :key="studentType"
-                    :label="studentType"
-                    :value="studentType"
-                  />
-                </el-select>
-              </label>
+                  <label class="field">
+                    <span>类别</span>
+                    <el-select
+                      v-model="registerForm.studentType"
+                      size="large"
+                      class="full-width"
+                    >
+                      <el-option
+                        v-for="studentType in studentTypes"
+                        :key="studentType"
+                        :label="studentType"
+                        :value="studentType"
+                      />
+                    </el-select>
+                  </label>
+                </div>
+              </div>
             </div>
 
             <el-alert
@@ -321,13 +389,9 @@ async function submitRegister(): Promise<void> {
               native-type="submit"
               :loading="submitting"
             >
-              创建账号
+              {{ mode === 'login' ? '登录' : '创建账号' }}
             </el-button>
           </form>
-
-          <div class="guest-entry">
-            <RouterLink to="/welcome">查看产品演示（无需登录）</RouterLink>
-          </div>
         </div>
       </main>
     </div>
@@ -339,7 +403,7 @@ async function submitRegister(): Promise<void> {
   position: relative;
   display: grid;
   min-height: 100vh;
-  padding: clamp(18px, 4vw, 52px);
+  padding: clamp(14px, 3vh, 40px) clamp(18px, 4vw, 48px);
   overflow: hidden;
   background:
     radial-gradient(880px 600px at 50% -10%, rgba(30, 58, 95, 0.11), transparent 62%),
@@ -363,9 +427,9 @@ async function submitRegister(): Promise<void> {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+  grid-template-columns: minmax(0, 1.03fr) minmax(0, 0.97fr);
   width: min(100%, 980px);
-  min-height: 580px;
+  min-height: 620px;
   overflow: hidden;
   background: var(--surface);
   border: 1px solid rgba(16, 24, 40, 0.08);
@@ -377,18 +441,16 @@ async function submitRegister(): Promise<void> {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 38px 40px 34px;
+  padding: 30px 36px 28px;
   overflow: hidden;
   color: #fff;
-  background:
-    radial-gradient(420px 340px at 14% -6%, rgba(214, 178, 122, 0.2), transparent 64%),
-    radial-gradient(440px 420px at 100% 92%, rgba(255, 255, 255, 0.1), transparent 66%),
-    linear-gradient(152deg, #264a71 0%, #1c3859 46%, #122740 100%);
+  background: linear-gradient(152deg, #264a71 0%, #1c3859 46%, #122740 100%);
 }
 
 .login-aside::before {
   position: absolute;
   inset: 0;
+  z-index: 0;
   pointer-events: none;
   content: '';
   background-image: radial-gradient(rgba(255, 255, 255, 0.26) 0.65px, transparent 0.8px);
@@ -397,21 +459,55 @@ async function submitRegister(): Promise<void> {
   mask-image: radial-gradient(ellipse 72% 72% at 50% 42%, #000 0%, transparent 76%);
 }
 
-.login-aside::after {
+.aside-aurora {
   position: absolute;
-  right: -120px;
-  bottom: -140px;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 50%;
+  will-change: transform;
+}
+
+.aside-aurora-a {
+  top: -130px;
+  left: -110px;
   width: 380px;
   height: 380px;
+  background: radial-gradient(circle, rgba(214, 178, 122, 0.22), transparent 66%);
+  animation: aurora-a 16s ease-in-out infinite alternate;
+}
+
+.aside-aurora-b {
+  right: -130px;
+  bottom: -150px;
+  width: 440px;
+  height: 440px;
+  background: radial-gradient(circle, rgba(96, 140, 196, 0.26), transparent 68%);
+  animation: aurora-b 18s ease-in-out infinite alternate;
+}
+
+.aside-spotlight {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
   pointer-events: none;
-  content: '';
-  background: radial-gradient(circle, rgba(214, 178, 122, 0.16), transparent 65%);
-  border-radius: 50%;
+  background: radial-gradient(
+    280px circle at var(--spot-x, 30%) var(--spot-y, 20%),
+    rgba(255, 255, 255, 0.13),
+    transparent 68%
+  );
+  opacity: var(--spot-o, 0);
+  transition: opacity 0.35s var(--ease);
+}
+
+.aside-brand,
+.aside-copy,
+.aside-theater,
+.aside-footer {
+  position: relative;
+  z-index: 1;
 }
 
 .aside-brand {
-  position: relative;
-  z-index: 1;
   display: flex;
   gap: 11px;
   align-items: center;
@@ -426,16 +522,14 @@ async function submitRegister(): Promise<void> {
 }
 
 .aside-copy {
-  position: relative;
-  z-index: 1;
-  margin-top: clamp(46px, 9vh, 86px);
+  margin-top: clamp(22px, 4.5vh, 46px);
 }
 
 .aside-eyebrow {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   color: rgba(255, 255, 255, 0.58);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   letter-spacing: 0.18em;
 }
 
@@ -443,28 +537,39 @@ async function submitRegister(): Promise<void> {
   margin: 0;
   color: #fff;
   font-family: var(--font-serif);
-  font-size: clamp(32px, 3.2vw, 44px);
+  font-size: clamp(30px, 2.9vw, 40px);
   font-weight: 600;
-  line-height: 1.38;
+  line-height: 1.34;
   letter-spacing: 0.01em;
 }
 
 .aside-desc {
-  max-width: 300px;
-  margin: 16px 0 0;
+  max-width: 330px;
+  margin: 12px 0 0;
   color: rgba(255, 255, 255, 0.68);
-  font-size: 13px;
-  line-height: 1.9;
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+
+.aside-theater {
+  margin-top: clamp(16px, 2.4vh, 24px);
+}
+
+.aside-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: flex-start;
+  padding-top: 18px;
+  margin-top: auto;
 }
 
 .aside-points {
-  position: relative;
-  z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
   padding: 0;
-  margin: auto 0 0;
+  margin: 0;
   list-style: none;
 }
 
@@ -472,8 +577,9 @@ async function submitRegister(): Promise<void> {
   display: flex;
   gap: 9px;
   align-items: center;
-  color: rgba(255, 255, 255, 0.72);
-  font-size: 13px;
+  color: rgba(255, 255, 255, 0.74);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .aside-points li::before {
@@ -485,24 +591,59 @@ async function submitRegister(): Promise<void> {
   transform: rotate(45deg);
 }
 
+.aside-demo-link {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  padding: 8px 15px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.085);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+  transition:
+    background-color 0.24s var(--ease),
+    border-color 0.24s var(--ease),
+    box-shadow 0.24s var(--ease);
+}
+
+.aside-demo-link:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 10px 24px -16px rgba(0, 0, 0, 0.6);
+}
+
+.demo-arrow {
+  transition: transform 0.24s var(--ease);
+}
+
+.aside-demo-link:hover .demo-arrow {
+  transform: translateX(3px);
+}
+
 .login-main {
   display: flex;
   align-items: center;
-  padding: clamp(30px, 4vw, 48px) clamp(26px, 3.6vw, 44px);
+  padding: clamp(28px, 4vw, 46px) clamp(24px, 3.4vw, 42px);
   background: linear-gradient(180deg, #fff, #fdfcf9);
 }
 
 .login-form-wrap {
   width: 100%;
-  max-width: 360px;
+  max-width: 352px;
   margin: 0 auto;
 }
 
 .mode-tabs {
+  position: relative;
   display: flex;
-  gap: 2px;
   padding: 3px;
-  margin-bottom: 26px;
+  margin-bottom: 24px;
   background: #f2f0ea;
   border-radius: 999px;
   box-shadow:
@@ -510,7 +651,29 @@ async function submitRegister(): Promise<void> {
     inset 0 0 0 1px rgba(16, 24, 40, 0.03);
 }
 
+.mode-pill {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  z-index: 0;
+  width: calc(50% - 3px);
+  background: var(--surface);
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  transition: transform var(--dur-slow) var(--ease);
+}
+
+.mode-tabs.is-register .mode-pill {
+  transform: translateX(100%);
+}
+
 .mode-tabs button {
+  position: relative;
+  z-index: 1;
   flex: 1;
   padding: 8px 0;
   color: var(--ink-faint);
@@ -519,10 +682,7 @@ async function submitRegister(): Promise<void> {
   border-radius: 999px;
   font-size: 12.5px;
   cursor: pointer;
-  transition:
-    color var(--dur) var(--ease),
-    background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
+  transition: color var(--dur) var(--ease);
 }
 
 .mode-tabs button:hover {
@@ -531,17 +691,12 @@ async function submitRegister(): Promise<void> {
 
 .mode-tabs button.active {
   color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 9px -5px rgba(30, 58, 95, 0.24);
   font-weight: 600;
 }
 
 .redirect-hint {
-  margin: -12px 0 18px;
   padding: 7px 12px;
+  margin: -10px 0 16px;
   color: var(--indigo);
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.1);
@@ -554,8 +709,7 @@ async function submitRegister(): Promise<void> {
 .auth-form {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  animation: form-in var(--dur-slow) var(--ease) both;
+  gap: 15px;
 }
 
 .field {
@@ -592,6 +746,37 @@ async function submitRegister(): Promise<void> {
   gap: 10px;
 }
 
+.field-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-top: -15px;
+  overflow: hidden;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.38s var(--ease),
+    opacity 0.26s var(--ease),
+    margin-top 0.38s var(--ease),
+    visibility 0s linear 0.38s;
+}
+
+.field-collapse.is-open {
+  grid-template-rows: 1fr;
+  margin-top: 0;
+  visibility: visible;
+  opacity: 1;
+  transition:
+    grid-template-rows 0.38s var(--ease),
+    opacity 0.3s var(--ease) 0.06s,
+    margin-top 0.38s var(--ease),
+    visibility 0s;
+}
+
+.field-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .full-width {
   width: 100%;
 }
@@ -599,7 +784,7 @@ async function submitRegister(): Promise<void> {
 .submit-button {
   width: 100%;
   height: 46px;
-  margin-top: 6px;
+  margin-top: 2px;
   border-radius: 11px;
   font-size: 14px;
   letter-spacing: 0.02em;
@@ -609,32 +794,21 @@ async function submitRegister(): Promise<void> {
   border-radius: 10px;
 }
 
-.guest-entry {
-  margin-top: 18px;
-  text-align: center;
-}
-
-.guest-entry a {
-  color: var(--ink-muted);
-  font-size: 13px;
-  text-decoration: none;
-  transition: color var(--dur-fast) var(--ease);
-}
-
-.guest-entry a:hover {
-  color: var(--indigo);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-@keyframes form-in {
+@keyframes aurora-a {
   from {
-    opacity: 0;
-    transform: translateY(6px);
+    transform: translate3d(0, 0, 0) scale(1);
   }
   to {
-    opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(58px, 42px, 0) scale(1.12);
+  }
+}
+
+@keyframes aurora-b {
+  from {
+    transform: translate3d(0, 0, 0) scale(1.06);
+  }
+  to {
+    transform: translate3d(-52px, -38px, 0) scale(1);
   }
 }
 
@@ -650,28 +824,33 @@ async function submitRegister(): Promise<void> {
   }
 
   .login-aside {
-    padding: 26px 26px 24px;
+    padding: 24px 24px 22px;
   }
 
   .aside-copy {
-    margin-top: 24px;
+    margin-top: 20px;
   }
 
   .aside-copy h1 {
-    font-size: 28px;
+    font-size: 27px;
   }
 
   .aside-desc {
     max-width: none;
-    margin-top: 10px;
+    margin-top: 8px;
   }
 
+  .aside-theater,
   .aside-points {
     display: none;
   }
 
+  .aside-footer {
+    padding-top: 14px;
+  }
+
   .login-main {
-    padding: 26px 24px 30px;
+    padding: 24px 22px 28px;
   }
 
   .login-form-wrap {
@@ -689,7 +868,7 @@ async function submitRegister(): Promise<void> {
   }
 
   .login-aside {
-    padding: 22px 20px 20px;
+    padding: 20px 18px 18px;
   }
 
   .aside-brand-name {
@@ -697,29 +876,44 @@ async function submitRegister(): Promise<void> {
   }
 
   .aside-eyebrow {
-    margin-bottom: 8px;
-    font-size: 12px;
+    margin-bottom: 7px;
+    font-size: 11px;
   }
 
   .aside-copy h1 {
-    font-size: 25px;
+    font-size: 24px;
   }
 
   .aside-desc {
-    font-size: 13px;
-    line-height: 1.8;
+    font-size: 12.5px;
+    line-height: 1.75;
   }
 
   .login-main {
-    padding: 22px 18px 24px;
+    padding: 20px 16px 24px;
   }
 
   .mode-tabs {
-    margin-bottom: 20px;
+    margin-bottom: 18px;
   }
 
   .field-row {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aside-aurora {
+    animation: none !important;
+  }
+
+  .aside-spotlight,
+  .aside-demo-link,
+  .demo-arrow,
+  .mode-pill,
+  .mode-tabs button,
+  .field-collapse {
+    transition: none !important;
   }
 }
 </style>
