@@ -674,18 +674,18 @@ onBeforeUnmount(() => {
 
 @keyframes source-pulse {
   0% {
-    background: #fffaf8;
-    border-color: rgba(178, 58, 43, 0.68);
+    background: #f6f9fd;
+    border-color: rgba(30, 58, 95, 0.62);
     box-shadow:
-      0 0 0 0 rgba(178, 58, 43, 0.24),
-      0 10px 26px -16px rgba(30, 58, 95, 0.25);
+      0 0 0 0 rgba(30, 58, 95, 0.2),
+      0 10px 26px -16px rgba(30, 58, 95, 0.28);
   }
   55% {
-    background: #fffcfb;
-    border-color: rgba(178, 58, 43, 0.34);
+    background: #f8fbfe;
+    border-color: rgba(30, 58, 95, 0.32);
     box-shadow:
-      0 0 0 7px rgba(178, 58, 43, 0),
-      0 10px 26px -16px rgba(30, 58, 95, 0.2);
+      0 0 0 7px rgba(30, 58, 95, 0),
+      0 10px 26px -16px rgba(30, 58, 95, 0.22);
   }
   100% {
     background: #fdfcf9;
@@ -693,6 +693,16 @@ onBeforeUnmount(() => {
     box-shadow:
       0 0 0 1px rgba(30, 58, 95, 0.04),
       var(--shadow-card);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .source-card.is-pulsing {
+    animation: none;
+  }
+
+  .source-card:hover {
+    transform: none;
   }
 }
 </style>

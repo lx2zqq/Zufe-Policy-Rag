@@ -33,6 +33,21 @@ const emit = defineEmits<{
 }>()
 
 const listRef = ref<HTMLElement | null>(null)
+// 列表数据批次变化时刷新 v-for key，让筛选/翻页后的交错淡入动画重新触发。
+const revealKey = ref(0)
+
+watch(
+  () => [props.loading, props.items] as const,
+  ([loading, items], previous) => {
+    if (loading || !items.length) {
+      return
+    }
+    if (!previous || previous[0] !== loading || previous[1] !== items) {
+      revealKey.value += 1
+    }
+  },
+  { immediate: true },
+)
 
 watch(
   () => [props.selectedId, props.items, props.loading] as const,
@@ -102,10 +117,11 @@ defineExpose({ scrollToTop, scrollSelectedIntoView })
 
     <div v-else ref="listRef" class="policy-list">
       <article
-        v-for="policy in items"
-        :key="policy.id"
+        v-for="(policy, index) in items"
+        :key="`${revealKey}-${policy.id}`"
         class="policy-row"
         :class="{ 'is-selected': selectedId === policy.id, active: selectedId === policy.id }"
+        :style="{ '--stagger-delay': `${Math.min(index * 30, 180)}ms` }"
         role="button"
         tabindex="0"
         :aria-label="`阅读政策：${policy.title}`"
@@ -200,15 +216,35 @@ defineExpose({ scrollToTop, scrollSelectedIntoView })
 }
 
 .policy-row {
+  position: relative;
   display: flex;
   gap: 10px;
   align-items: flex-start;
   padding: 13px 14px;
   border-radius: 14px;
   cursor: pointer;
+  animation: policy-row-in 260ms var(--ease) backwards;
+  animation-delay: var(--stagger-delay, 0ms);
   transition:
     background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.policy-row::before {
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: 3px;
+  width: 3px;
+  content: '';
+  background: var(--indigo);
+  border-radius: 999px;
+  opacity: 0;
+  transform: scaleY(0.35);
+  transition:
+    opacity var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 
 .policy-row:hover,
@@ -229,6 +265,12 @@ defineExpose({ scrollToTop, scrollSelectedIntoView })
   box-shadow:
     inset 0 0 0 1px rgba(30, 58, 95, 0.2),
     0 5px 14px -12px rgba(30, 58, 95, 0.35);
+  transform: translateY(-1px);
+}
+
+.policy-row.is-selected::before {
+  opacity: 1;
+  transform: scaleY(1);
 }
 
 .policy-main {
@@ -281,9 +323,30 @@ defineExpose({ scrollToTop, scrollSelectedIntoView })
   content: '·';
 }
 
+@keyframes policy-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (max-width: 1100px) {
   .policy-panel {
     max-height: 52vh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .policy-row {
+    animation: none;
+  }
+
+  .policy-row.is-selected {
+    transform: none;
   }
 }
 </style>

@@ -31,6 +31,7 @@ import RuleAdmin from '@/components/admin/RuleAdmin.vue'
 import UserAdmin from '@/components/admin/UserAdmin.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import { useBeforeUnloadGuard } from '@/composables/useBeforeUnloadGuard'
+import { useSlidingIndicator } from '@/composables/useSlidingIndicator'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import { errorMessage } from '@/utils/display'
@@ -67,14 +68,35 @@ const syncStatus = ref<NoticeSyncStatusResponse | null>(null)
 const syncStatusError = ref('')
 const busyAction = ref<'rebuild' | 'sync' | null>(null)
 const activeTab = ref<TabKey>(readRouteTab() ?? DEFAULT_TAB)
-const feedbackAdminRef = ref<InstanceType<typeof FeedbackAdmin> | null>(null)
 const adminTabsRef = ref<HTMLElement | null>(null)
+type AdminTabInstance =
+  | InstanceType<typeof FeedbackAdmin>
+  | InstanceType<typeof RelationAdmin>
+  | InstanceType<typeof RuleAdmin>
+  | InstanceType<typeof UserAdmin>
+const activeAdminRef = ref<AdminTabInstance | null>(null)
 const authRetryLoading = ref(false)
 const authRetryError = ref('')
+
+const ADMIN_PANEL_COMPONENTS = {
+  feedbacks: FeedbackAdmin,
+  relations: RelationAdmin,
+  rules: RuleAdmin,
+  users: UserAdmin,
+} satisfies Record<TabKey, unknown>
+
+const activeAdminComponent = computed(() => ADMIN_PANEL_COMPONENTS[activeTab.value])
+
+const { indicatorStyle: adminTabIndicatorStyle } = useSlidingIndicator(
+  adminTabsRef,
+  () => [activeTab.value, tabs.length],
+  { scrollIntoView: true },
+)
 
 let syncPollTimer: number | undefined
 let wasSyncRunning = false
 let viewActive = true
+let pendingFeedbackFocus = false
 
 const needsUserRetry = computed(
   () => auth.isAuthenticated && !auth.user && !auth.loggingOut,
@@ -111,6 +133,9 @@ function syncTabQuery(tab: TabKey): void {
 }
 
 function selectTab(tab: TabKey): void {
+  if (tab !== 'feedbacks') {
+    pendingFeedbackFocus = false
+  }
   activeTab.value = tab
   syncTabQuery(tab)
 }
@@ -302,6 +327,40 @@ function handleRulesChanged(): void {
   freshness.bumpAssistanceRules()
 }
 
+function handleAdminTabChanged(): void {
+  if (activeTab.value === 'relations') {
+    handleRelationsChanged()
+    return
+  }
+  if (activeTab.value === 'rules') {
+    handleRulesChanged()
+    return
+  }
+  void loadReport()
+}
+
+function focusPendingFeedback(): void {
+  const instance = activeAdminRef.value
+  if (instance && 'focusPending' in instance && typeof instance.focusPending === 'function') {
+    pendingFeedbackFocus = false
+    instance.focusPending()
+    return
+  }
+  if (activeTab.value === 'feedbacks') {
+    pendingFeedbackFocus = true
+  }
+}
+
+function handleAdminPanelAfterEnter(): void {
+  if (activeTab.value !== 'feedbacks') {
+    pendingFeedbackFocus = false
+    return
+  }
+  if (pendingFeedbackFocus) {
+    focusPendingFeedback()
+  }
+}
+
 type HealthKpiKey = 'pending' | 'repealed' | 'expired' | 'feedback' | 'notices' | 'users'
 
 async function handleKpiClick(key: HealthKpiKey): Promise<void> {
@@ -322,9 +381,14 @@ async function handleKpiClick(key: HealthKpiKey): Promise<void> {
     return
   }
   if (key === 'feedback') {
+    const switchingPanel = activeTab.value !== 'feedbacks'
     selectTab('feedbacks')
+    if (switchingPanel) {
+      // out-in 过渡期间新面板尚未挂载，待 after-enter 后再调用 focusPending。
+      pendingFeedbackFocus = true
+    }
     await nextTick()
-    feedbackAdminRef.value?.focusPending()
+    focusPendingFeedback()
     adminTabsRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     return
   }
@@ -433,11 +497,17 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
       />
 
       <nav ref="adminTabsRef" class="admin-tabs" aria-label="管理模块">
+        <span
+          class="sliding-indicator admin-tab-indicator"
+          :style="adminTabIndicatorStyle"
+          aria-hidden="true"
+        ></span>
         <button
           v-for="tab in tabs"
           :key="tab.key"
           type="button"
           :class="{ active: activeTab === tab.key }"
+          :aria-current="activeTab === tab.key ? 'page' : undefined"
           @click="selectTab(tab.key)"
         >
           {{ tab.label }}
@@ -445,22 +515,20 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
       </nav>
 
       <div class="admin-content">
-        <KeepAlive>
-          <FeedbackAdmin
-            v-if="activeTab === 'feedbacks'"
-            ref="feedbackAdminRef"
-            @changed="loadReport"
-          />
-          <RelationAdmin
-            v-else-if="activeTab === 'relations'"
-            @changed="handleRelationsChanged"
-          />
-          <RuleAdmin
-            v-else-if="activeTab === 'rules'"
-            @changed="handleRulesChanged"
-          />
-          <UserAdmin v-else @changed="loadReport" />
-        </KeepAlive>
+        <Transition
+          name="admin-panel"
+          mode="out-in"
+          @after-enter="handleAdminPanelAfterEnter"
+        >
+          <KeepAlive>
+            <component
+              :is="activeAdminComponent"
+              :key="activeTab"
+              ref="activeAdminRef"
+              @changed="handleAdminTabChanged"
+            />
+          </KeepAlive>
+        </Transition>
       </div>
     </template>
   </section>
@@ -472,6 +540,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
 }
 
 .admin-tabs {
+  position: relative;
   display: flex;
   gap: 2px;
   width: fit-content;
@@ -493,6 +562,9 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
 }
 
 .admin-tabs button {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
   padding: 6px 17px;
   color: var(--ink-faint);
   white-space: nowrap;
@@ -501,10 +573,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
   border-radius: 999px;
   font-size: 12.5px;
   cursor: pointer;
-  transition:
-    color var(--dur) var(--ease),
-    background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
+  transition: color var(--dur) var(--ease);
 }
 
 .admin-tabs button:hover {
@@ -513,16 +582,32 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
 
 .admin-tabs button.active {
   color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  background: transparent;
+  box-shadow: none;
   font-weight: 600;
 }
 
 .admin-content {
-  animation: admin-fade var(--dur) var(--ease);
+  position: relative;
+}
+
+.admin-panel-enter-active {
+  transition:
+    opacity 180ms var(--ease),
+    transform 180ms var(--ease);
+}
+
+.admin-panel-leave-active {
+  transition: opacity 90ms var(--ease);
+}
+
+.admin-panel-enter-from {
+  opacity: 0;
+  transform: translateY(3px);
+}
+
+.admin-panel-leave-to {
+  opacity: 0;
 }
 
 .auth-retry-card {
@@ -534,14 +619,10 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
   margin-top: 8px;
 }
 
-@keyframes admin-fade {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+@media (prefers-reduced-motion: reduce) {
+  .admin-panel-enter-active,
+  .admin-panel-leave-active {
+    transition: none !important;
   }
 }
 </style>

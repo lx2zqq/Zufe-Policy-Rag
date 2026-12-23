@@ -18,6 +18,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   cite: [index: number]
+  'cite-hover': [payload: { index: number; pointerType: string }]
 }>()
 
 const MAX_CITATION_RANGE = 50
@@ -126,6 +127,13 @@ function parseMarkdownLink(raw: string): InlineToken | null {
   return { kind: 'link', text: match[1], url }
 }
 
+function handlePointerEnter(event: PointerEvent, index: number): void {
+  emit('cite-hover', {
+    index,
+    pointerType: event.pointerType || 'mouse',
+  })
+}
+
 function pushBareUrl(result: InlineToken[], raw: string): void {
   const cleaned = raw.replace(URL_TRAILING_RE, '')
   const url = safeExternalUrl(cleaned)
@@ -149,6 +157,7 @@ function pushBareUrl(result: InlineToken[], raw: string): void {
         :text="token.text"
         :known-indices="knownIndices"
         @cite="emit('cite', $event)"
+        @cite-hover="emit('cite-hover', $event)"
       />
     </strong>
     <em v-else-if="token.kind === 'italic'">
@@ -156,6 +165,7 @@ function pushBareUrl(result: InlineToken[], raw: string): void {
         :text="token.text"
         :known-indices="knownIndices"
         @cite="emit('cite', $event)"
+        @cite-hover="emit('cite-hover', $event)"
       />
     </em>
     <code v-else-if="token.kind === 'code'" class="inline-code">{{ token.text }}</code>
@@ -164,6 +174,7 @@ function pushBareUrl(result: InlineToken[], raw: string): void {
       type="button"
       class="cite-badge"
       :aria-label="`定位第 ${token.index} 条原文证据`"
+      @pointerenter="handlePointerEnter($event, token.index)"
       @click.stop="emit('cite', token.index)"
     >
       {{ token.text }}

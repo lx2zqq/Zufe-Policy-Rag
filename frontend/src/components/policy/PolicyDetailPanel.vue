@@ -154,7 +154,7 @@ watch(
       {{ hasResults ? '选择左侧政策查看条款' : '当前筛选条件下暂无政策' }}
     </div>
 
-    <article v-else class="reader">
+    <article v-else :key="detail.document.id" class="reader">
       <header class="reader-head">
         <div class="reader-eyebrow">
           <span class="reader-doc">{{ detail.document.doc_number ?? '未标注文号' }}</span>
@@ -335,6 +335,7 @@ watch(
   max-width: 860px;
   padding: 30px 34px 42px;
   margin: 0 auto;
+  animation: reader-enter 160ms var(--ease) both;
 }
 
 .reader-head {
@@ -380,6 +381,11 @@ watch(
 .reader-source-link svg {
   width: 9px;
   height: 9px;
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.reader-source-link:hover svg {
+  transform: translate(1.5px, -1.5px);
 }
 
 .reader-source-link:hover {
@@ -442,7 +448,19 @@ watch(
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.reader-actions button:hover {
+  box-shadow: 0 4px 10px -8px rgba(30, 58, 95, 0.35);
+  transform: translateY(-1px);
+}
+
+.reader-actions button:active {
+  box-shadow: none;
+  transform: translateY(0) scale(0.98);
 }
 
 .reader-ask {
@@ -573,17 +591,27 @@ watch(
   display: grid;
   grid-template-columns: 84px minmax(0, 1fr);
   gap: 14px;
-  padding: 13px 0;
+  padding: 13px 10px 13px 7px;
+  margin: 0 -10px;
   border-bottom: 1px solid var(--line);
-  transition: background-color var(--dur) var(--ease);
+  border-left: 3px solid transparent;
+  border-radius: 8px;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+
+.clause-row:hover {
+  background: #fbf9f4;
 }
 
 .clause-row.is-highlighted {
-  padding: 13px 10px;
-  margin: 0 -10px;
   background: var(--indigo-faint);
-  border-left: 3px solid var(--indigo);
-  border-radius: 8px;
+  border-left-color: var(--indigo);
+}
+
+.clause-row.is-highlighted:hover {
+  background: var(--indigo-faint);
 }
 
 .clause-row > span {
@@ -654,6 +682,17 @@ watch(
   border-color: rgba(30, 58, 95, 0.24);
 }
 
+@keyframes reader-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (max-width: 760px) {
   .reader {
     padding: 20px 16px 28px;
@@ -666,6 +705,16 @@ watch(
   .clause-row {
     grid-template-columns: 74px minmax(0, 1fr);
     gap: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader {
+    animation: none;
+  }
+
+  .reader-actions button:hover {
+    transform: none;
   }
 }
 </style>

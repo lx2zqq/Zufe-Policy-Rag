@@ -6,6 +6,7 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import BrandMark from '@/components/BrandMark.vue'
 import CalendarDialog from '@/components/CalendarDialog.vue'
 import ProfileDialog from '@/components/ProfileDialog.vue'
+import { useSlidingIndicator } from '@/composables/useSlidingIndicator'
 import { useAuthStore } from '@/stores/auth'
 
 interface NavItem {
@@ -20,6 +21,7 @@ const route = useRoute()
 const auth = useAuthStore()
 const profileVisible = ref(false)
 const calendarVisible = ref(false)
+const navCapsuleRef = ref<HTMLElement | null>(null)
 
 const navItems: NavItem[] = [
   { path: '/chat', title: '问答' },
@@ -54,6 +56,13 @@ const visibleNav = computed(() =>
 )
 const userInitial = computed(() =>
   auth.user?.username.slice(0, 1).toUpperCase() ?? (auth.isAuthenticated ? '…' : '访'),
+)
+
+// 路由与可见导航项共同决定滑块位置；登录态/管理员身份切换后可见项变化会自动重测。
+const { indicatorStyle: navIndicatorStyle } = useSlidingIndicator(
+  navCapsuleRef,
+  () => [route.path, visibleNav.value.map((item) => item.path).join('|')],
+  { scrollIntoView: true },
 )
 const userMeta = computed(() => {
   if (auth.isAuthenticated && !auth.user) {
@@ -105,7 +114,12 @@ function goLogin(): void {
       </div>
 
       <nav class="nav-center" aria-label="主导航">
-        <div class="nav-capsule">
+        <div ref="navCapsuleRef" class="nav-capsule">
+          <span
+            class="sliding-indicator nav-pill-indicator"
+            :style="navIndicatorStyle"
+            aria-hidden="true"
+          ></span>
           <RouterLink
             v-for="item in visibleNav"
             :key="item.path"
@@ -131,7 +145,9 @@ function goLogin(): void {
           <button
             type="button"
             class="calendar-entry"
+            :class="{ 'is-open': calendarVisible }"
             aria-label="打开校历"
+            :aria-expanded="calendarVisible"
             @click="openCalendar"
           >
             <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -193,10 +209,12 @@ function goLogin(): void {
     </header>
 
     <main class="app-main">
-      <RouterView v-if="!auth.loggingOut" v-slot="{ Component }">
-        <KeepAlive :include="cachedViews" :key="keepAliveKey">
-          <component :is="Component" />
-        </KeepAlive>
+      <RouterView v-if="!auth.loggingOut" v-slot="{ Component, route: currentRoute }">
+        <Transition name="page-fade" mode="out-in">
+          <KeepAlive :include="cachedViews" :key="keepAliveKey">
+            <component :is="Component" :key="currentRoute.path" />
+          </KeepAlive>
+        </Transition>
       </RouterView>
     </main>
 
@@ -254,6 +272,19 @@ function goLogin(): void {
   border-radius: 10px;
 }
 
+.brand :deep(.brand-seal) {
+  transition:
+    transform var(--dur) var(--ease),
+    filter var(--dur) var(--ease);
+}
+
+.brand:hover :deep(.brand-seal) {
+  filter:
+    drop-shadow(0 5px 10px rgba(20, 43, 72, 0.3))
+    drop-shadow(0 0 6px rgba(214, 178, 122, 0.26));
+  transform: translateY(-1px);
+}
+
 .brand-text {
   overflow: hidden;
   color: var(--ink);
@@ -266,6 +297,7 @@ function goLogin(): void {
 }
 
 .nav-capsule {
+  position: relative;
   display: flex;
   gap: 2px;
   align-items: center;
@@ -278,30 +310,26 @@ function goLogin(): void {
 }
 
 .nav-pill {
+  position: relative;
+  z-index: 1;
   padding: 6px 17px;
   color: var(--ink-faint);
   border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
-  transition:
-    color var(--dur) var(--ease),
-    background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
+  transition: color var(--dur) var(--ease);
 }
 
-.nav-pill:hover {
+.nav-pill:hover:not(.is-active) {
   color: var(--ink-soft);
   background: rgba(255, 255, 255, 0.42);
 }
 
 .nav-pill.is-active {
   color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 10px -4px rgba(30, 58, 95, 0.22);
+  background: transparent;
+  box-shadow: none;
   font-weight: 600;
 }
 
@@ -354,6 +382,11 @@ function goLogin(): void {
   width: 14px;
   height: 14px;
   color: var(--indigo);
+  transform-origin: 50% 20%;
+}
+
+.calendar-entry.is-open svg {
+  animation: calendar-nudge 420ms var(--ease);
 }
 
 .calendar-entry:hover {
@@ -392,8 +425,47 @@ function goLogin(): void {
     0 6px 14px -6px rgba(30, 58, 95, 0.45);
 }
 
+.user-avatar:active {
+  transform: scale(0.95);
+}
+
 .app-main {
+  position: relative;
   min-height: calc(100vh - var(--nav-height));
+}
+
+.page-fade-enter-active {
+  transition:
+    opacity 180ms var(--ease),
+    transform 180ms var(--ease);
+}
+
+.page-fade-leave-active {
+  transition: opacity 100ms var(--ease);
+}
+
+.page-fade-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.page-fade-leave-to {
+  opacity: 0;
+}
+
+@keyframes calendar-nudge {
+  0% {
+    transform: rotate(0);
+  }
+  30% {
+    transform: rotate(-9deg) translateY(-1px);
+  }
+  65% {
+    transform: rotate(7deg);
+  }
+  100% {
+    transform: rotate(0);
+  }
 }
 
 @media (max-width: 760px) {
@@ -422,7 +494,8 @@ function goLogin(): void {
   }
 
   .nav-capsule {
-    justify-content: center;
+    --sliding-indicator-inset: 2px;
+    justify-content: flex-start;
     max-width: 100%;
     padding: 2px;
     overflow-x: auto;
@@ -455,6 +528,13 @@ function goLogin(): void {
   .nav-pill {
     padding: 6px 6.5px;
     font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade-enter-active,
+  .page-fade-leave-active {
+    transition: none !important;
   }
 }
 </style>

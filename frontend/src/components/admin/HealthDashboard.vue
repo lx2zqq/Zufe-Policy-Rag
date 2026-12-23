@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import type {
   HealthReportResponse,
@@ -16,6 +16,7 @@ import {
   formatDateTime,
   safeExternalUrl,
 } from '@/utils/display'
+import { runCountUp } from '@/utils/motion'
 
 const props = defineProps<{
   report: HealthReportResponse | null
@@ -37,6 +38,18 @@ const emit = defineEmits<{
 }>()
 
 const sessionDialogVisible = ref(false)
+const runsOpen = ref(false)
+const displayValues = ref<number[]>([])
+let cancelCountUp: (() => void) | undefined
+
+function toggleRuns(): void {
+  runsOpen.value = !runsOpen.value
+}
+
+onBeforeUnmount(() => {
+  cancelCountUp?.()
+  cancelCountUp = undefined
+})
 
 const missingVectors = computed(() => {
   const report = props.report
@@ -246,6 +259,38 @@ const metrics = computed<KpiItem[]>(() => {
     },
   ]
 })
+
+// 概览数字在首次加载与点击「刷新状态」后按当前显示值平滑过渡到目标值。
+watch(
+  () => props.report,
+  (report) => {
+    cancelCountUp?.()
+    cancelCountUp = undefined
+    if (!report) {
+      displayValues.value = []
+      return
+    }
+    const targets = [
+      report.pending_review_documents,
+      report.repealed_documents,
+      report.expired_notices,
+      report.pending_feedbacks,
+      report.total_notices,
+      report.total_users,
+    ]
+    const from = targets.map((_, index) => displayValues.value[index] ?? 0)
+    displayValues.value = [...from]
+    cancelCountUp = runCountUp({
+      from,
+      to: targets,
+      duration: 720,
+      onUpdate: (values) => {
+        displayValues.value = values
+      },
+    })
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -289,7 +334,7 @@ const metrics = computed<KpiItem[]>(() => {
 
     <div v-else-if="report" class="kpi-grid">
       <button
-        v-for="item in metrics"
+        v-for="(item, index) in metrics"
         :key="item.key"
         type="button"
         class="kpi-card"
@@ -299,7 +344,7 @@ const metrics = computed<KpiItem[]>(() => {
         @click="focusKpi(item.key)"
       >
         <span class="kpi-label">{{ item.label }}</span>
-        <strong class="kpi-value">{{ item.value }}</strong>
+        <strong class="kpi-value">{{ displayValues[index] ?? item.value }}</strong>
         <span class="kpi-go" aria-hidden="true">查看 →</span>
         <i class="kpi-dot" aria-hidden="true"></i>
       </button>
@@ -320,7 +365,10 @@ const metrics = computed<KpiItem[]>(() => {
     <section
       v-if="syncStatus"
       class="sync-strip"
-      :class="{ 'is-warning': syncStatus.auth_expired || Boolean(syncStatus.last_error) }"
+      :class="{
+        'is-warning': syncStatus.auth_expired || Boolean(syncStatus.last_error),
+        'is-syncing': isSyncRunning,
+      }"
     >
       <p class="sync-scope">
         同步范围：教务处 · 学生处 · 学校官网；同步教务处校内通知需登录校园账号。
@@ -373,7 +421,10 @@ const metrics = computed<KpiItem[]>(() => {
             @click="emit('sync-notices', 'incremental')"
             @command="handleSyncCommand"
           >
-            {{ isSyncRunning ? '同步进行中…' : '同步最新通知' }}
+            <span class="sync-button-label">
+              <i v-if="isSyncRunning" class="sync-live-dot" aria-hidden="true"></i>
+              {{ isSyncRunning ? '同步进行中…' : '同步最新通知' }}
+            </span>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="full_semester">
@@ -406,81 +457,102 @@ const metrics = computed<KpiItem[]>(() => {
         自动定时同步当前未开启，仍可手动同步。
       </p>
 
-      <details v-if="recentRuns.length" class="sync-runs">
-        <summary>
-          最近同步记录
+      <div
+        v-if="recentRuns.length"
+        class="sync-runs"
+        :class="{ 'is-open': runsOpen }"
+      >
+        <button
+          type="button"
+          class="sync-runs-toggle"
+          :aria-expanded="runsOpen"
+          aria-controls="sync-runs-list"
+          @click="toggleRuns"
+        >
+          <span>最近同步记录</span>
           <span class="sync-runs-count">{{ recentRuns.length }} 条</span>
-        </summary>
-        <ul class="run-list">
-          <li
-            v-for="(run, index) in recentRuns"
-            :key="`${run.ran_at}-${index}`"
-            class="run-row"
-            :class="{ 'is-failed': run.status === 'failed' }"
-          >
-            <span class="run-time">{{ formatDateTime(run.ran_at) }}</span>
-            <span class="run-trigger">{{ triggerLabel(run.trigger) }}</span>
-            <span class="run-mode">{{ modeLabel(run.mode) }}</span>
-            <span class="run-counts">
-              新增 {{ run.added_count }} / 更新 {{ run.updated_count }}
-              <template v-if="run.image_updated_count">
-                · 图片 {{ run.image_updated_count }}
-              </template>
-            </span>
-            <span class="run-elapsed">{{ run.elapsed_seconds.toFixed(1) }}s</span>
-            <span class="run-status" :class="`is-${run.status}`">
-              {{ run.status === 'success' ? '成功' : '失败' }}
-            </span>
-            <button
-              v-if="hasRunChanges(run)"
-              type="button"
-              class="run-toggle"
-              :aria-expanded="isRunExpanded(runKey(run, index))"
-              @click="toggleRun(runKey(run, index))"
-            >
-              {{ isRunExpanded(runKey(run, index)) ? '收起明细' : '明细' }}
-            </button>
-            <span v-if="run.error" class="run-error">
-              本次同步未完成，请稍后重试。
-            </span>
-            <div
-              v-if="hasRunChanges(run) && isRunExpanded(runKey(run, index))"
-              class="run-changes"
-            >
-              <article
-                v-for="change in runChanges(run)"
-                :key="`${change.kind}-${change.item.id}`"
-                class="change-row"
+          <span class="sync-runs-chevron" aria-hidden="true"></span>
+        </button>
+        <div
+          id="sync-runs-list"
+          class="sync-runs-collapse"
+          :class="{ 'is-open': runsOpen }"
+          :aria-hidden="!runsOpen"
+          :inert="!runsOpen"
+        >
+          <div class="sync-runs-inner">
+            <ul class="run-list">
+              <li
+                v-for="(run, index) in recentRuns"
+                :key="`${run.ran_at}-${index}`"
+                class="run-row"
+                :class="{ 'is-failed': run.status === 'failed' }"
               >
-                <span class="change-badge" :class="`is-${change.kind}`">
-                  {{ change.kind === 'added' ? '新增' : '更新' }}
+                <span class="run-time">{{ formatDateTime(run.ran_at) }}</span>
+                <span class="run-trigger">{{ triggerLabel(run.trigger) }}</span>
+                <span class="run-mode">{{ modeLabel(run.mode) }}</span>
+                <span class="run-counts">
+                  新增 {{ run.added_count }} / 更新 {{ run.updated_count }}
+                  <template v-if="run.image_updated_count">
+                    · 图片 {{ run.image_updated_count }}
+                  </template>
                 </span>
-                <span class="change-source">
-                  {{ SOURCE_PORTAL_LABELS[change.item.source_portal] ?? change.item.source_portal }}
+                <span class="run-elapsed">{{ run.elapsed_seconds.toFixed(1) }}s</span>
+                <span class="run-status" :class="`is-${run.status}`">
+                  {{ run.status === 'success' ? '成功' : '失败' }}
                 </span>
-                <span class="change-date">{{ formatDate(change.item.publish_date) }}</span>
-                <span v-if="change.item.is_expired" class="change-flag is-expired">已过期</span>
-                <span
-                  v-else-if="isOutsideSemester(change.item)"
-                  class="change-flag is-outside"
+                <button
+                  v-if="hasRunChanges(run)"
+                  type="button"
+                  class="run-toggle"
+                  :aria-expanded="isRunExpanded(runKey(run, index))"
+                  @click="toggleRun(runKey(run, index))"
                 >
-                  非本学期
+                  {{ isRunExpanded(runKey(run, index)) ? '收起明细' : '明细' }}
+                </button>
+                <span v-if="run.error" class="run-error">
+                  本次同步未完成，请稍后重试。
                 </span>
-                <a
-                  v-if="changeUrl(change.item)"
-                  class="change-title"
-                  :href="changeUrl(change.item) ?? undefined"
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <div
+                  v-if="hasRunChanges(run) && isRunExpanded(runKey(run, index))"
+                  class="run-changes"
                 >
-                  {{ change.item.title }}
-                </a>
-                <span v-else class="change-title">{{ change.item.title }}</span>
-              </article>
-            </div>
-          </li>
-        </ul>
-      </details>
+                  <article
+                    v-for="change in runChanges(run)"
+                    :key="`${change.kind}-${change.item.id}`"
+                    class="change-row"
+                  >
+                    <span class="change-badge" :class="`is-${change.kind}`">
+                      {{ change.kind === 'added' ? '新增' : '更新' }}
+                    </span>
+                    <span class="change-source">
+                      {{ SOURCE_PORTAL_LABELS[change.item.source_portal] ?? change.item.source_portal }}
+                    </span>
+                    <span class="change-date">{{ formatDate(change.item.publish_date) }}</span>
+                    <span v-if="change.item.is_expired" class="change-flag is-expired">已过期</span>
+                    <span
+                      v-else-if="isOutsideSemester(change.item)"
+                      class="change-flag is-outside"
+                    >
+                      非本学期
+                    </span>
+                    <a
+                      v-if="changeUrl(change.item)"
+                      class="change-title"
+                      :href="changeUrl(change.item) ?? undefined"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {{ change.item.title }}
+                    </a>
+                    <span v-else class="change-title">{{ change.item.title }}</span>
+                  </article>
+                </div>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
     </section>
 
     <p v-if="syncStatusError" class="health-error">{{ syncStatusError }}</p>
@@ -644,8 +716,8 @@ const metrics = computed<KpiItem[]>(() => {
   border-color: rgba(30, 58, 95, 0.22);
   box-shadow:
     0 1px 2px rgba(15, 23, 42, 0.03),
-    0 10px 24px -20px rgba(30, 58, 95, 0.45);
-  transform: translateY(-1px);
+    0 12px 26px -20px rgba(30, 58, 95, 0.48);
+  transform: translateY(-2px);
 }
 
 .kpi-card:focus-visible {
@@ -659,19 +731,19 @@ const metrics = computed<KpiItem[]>(() => {
   bottom: 11px;
   color: var(--ink-faint);
   font-size: 11.5px;
-  opacity: 0.55;
-  transform: translateX(-2px);
+  opacity: 0.5;
+  transform: translateX(0);
   transition:
     color var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+    transform var(--dur) var(--ease);
 }
 
 .kpi-card:hover .kpi-go,
 .kpi-card:focus-visible .kpi-go {
   color: var(--indigo);
   opacity: 1;
-  transform: translateX(0);
+  transform: translateX(3px);
 }
 
 .kpi-card.is-warn:hover .kpi-go {
@@ -752,11 +824,37 @@ const metrics = computed<KpiItem[]>(() => {
   background: linear-gradient(180deg, #fff, #fdfcf8);
   border: 1px solid var(--line);
   border-radius: 12px;
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 
 .sync-strip.is-warning {
   background: linear-gradient(180deg, #fff, #fdf8ef);
   border-color: rgba(180, 83, 9, 0.16);
+}
+
+.sync-strip.is-syncing {
+  border-color: rgba(30, 58, 95, 0.24);
+  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.055);
+}
+
+.sync-strip.is-syncing .sync-actions :deep(.el-button) {
+  animation: sync-button-pulse 1.8s ease-in-out infinite;
+}
+
+.sync-button-label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sync-live-dot {
+  width: 6px;
+  height: 6px;
+  background: #fff;
+  border-radius: 50%;
+  animation: sync-dot-pulse 1.4s ease-out infinite;
 }
 
 .sync-scope {
@@ -891,34 +989,51 @@ const metrics = computed<KpiItem[]>(() => {
   border-top: 1px dashed var(--line);
 }
 
-.sync-runs summary {
+.sync-runs-toggle {
   display: flex;
   gap: 7px;
   align-items: center;
   width: fit-content;
+  padding: 0;
   color: var(--ink-muted);
+  font: inherit;
   font-size: 12px;
   cursor: pointer;
-  list-style: none;
+  background: transparent;
+  border: 0;
   user-select: none;
 }
 
-.sync-runs summary::-webkit-details-marker {
-  display: none;
+.sync-runs-toggle:hover {
+  color: var(--ink-soft);
 }
 
-.sync-runs summary::before {
+.sync-runs-chevron {
   width: 0;
   height: 0;
-  content: '';
   border-top: 4px solid transparent;
   border-bottom: 4px solid transparent;
   border-left: 5px solid var(--ink-faint);
-  transition: transform var(--dur-fast) var(--ease);
+  transition: transform var(--dur) var(--ease);
 }
 
-.sync-runs[open] summary::before {
+.sync-runs.is-open .sync-runs-chevron {
   transform: rotate(90deg);
+}
+
+.sync-runs-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--dur-slow) var(--ease);
+}
+
+.sync-runs-collapse.is-open {
+  grid-template-rows: 1fr;
+}
+
+.sync-runs-inner {
+  min-height: 0;
+  overflow: hidden;
 }
 
 .sync-runs-count {
@@ -1169,6 +1284,35 @@ a.change-title:hover {
   letter-spacing: 0.04em;
 }
 
+@keyframes sync-button-pulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 0 0 0 rgba(30, 58, 95, 0.22);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 0 0 6px rgba(30, 58, 95, 0);
+  }
+}
+
+@keyframes sync-dot-pulse {
+  0% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.55);
+  }
+  70% {
+    opacity: 1;
+    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0);
+  }
+  100% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
+  }
+}
+
 @media (max-width: 900px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1205,6 +1349,26 @@ a.change-title:hover {
 
   .kpi-value.is-text {
     font-size: 14.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-strip.is-syncing .sync-actions :deep(.el-button),
+  .sync-live-dot {
+    animation: none;
+  }
+
+  .sync-runs-collapse,
+  .sync-runs-chevron {
+    transition: none !important;
+  }
+
+  .kpi-card:hover {
+    transform: none;
+  }
+
+  .kpi-card:hover .kpi-go {
+    transform: none;
   }
 }
 </style>

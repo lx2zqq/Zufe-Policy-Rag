@@ -782,6 +782,7 @@ const missingNoticeSourceIds = computed(() => {
 
       <section
         v-if="activeProcess"
+        :key="activeProcess.id"
         ref="detailRef"
         class="process-detail surface"
         :style="{ '--category-color': categoryColor(activeProcess.category) }"
@@ -846,6 +847,7 @@ const missingNoticeSourceIds = computed(() => {
                 v-for="(item, index) in parsedSteps"
                 :key="index"
                 class="category-item"
+                :style="{ '--step-index': index }"
               >
                 <span v-if="item.label" class="category-label">{{ item.label }}</span>
                 <p>{{ item.text }}</p>
@@ -856,6 +858,7 @@ const missingNoticeSourceIds = computed(() => {
               <li
                 v-for="(step, index) in activeProcess.steps.steps"
                 :key="index"
+                :style="{ '--step-index': index }"
               >
                 <span class="step-number">{{ index + 1 }}</span>
                 <p>{{ step }}</p>
@@ -865,10 +868,11 @@ const missingNoticeSourceIds = computed(() => {
 
           <div class="fact-grid">
             <article
-              v-for="fact in factItems"
+              v-for="(fact, index) in factItems"
               :key="fact.label"
               class="fact-card"
               :class="{ 'is-missing': isMissingField(fact.value) }"
+              :style="{ '--fact-index': index }"
             >
               <span class="fact-label">
                 <span class="fact-icon" aria-hidden="true">
@@ -1042,6 +1046,7 @@ const missingNoticeSourceIds = computed(() => {
 
 .process-detail {
   scroll-margin-top: 72px;
+  animation: process-detail-enter 180ms var(--ease) both;
 }
 
 .list-head {
@@ -1337,6 +1342,8 @@ const missingNoticeSourceIds = computed(() => {
   background: linear-gradient(180deg, #fff, #fdfcf9);
   border: 1px solid rgba(16, 24, 40, 0.06);
   border-radius: 12px;
+  animation: step-enter 280ms var(--ease) backwards;
+  animation-delay: calc(var(--step-index, 0) * 35ms + 50ms);
 }
 
 .category-label {
@@ -1368,10 +1375,18 @@ const missingNoticeSourceIds = computed(() => {
 .step-list li {
   position: relative;
   padding: 0 0 20px 42px;
+  border-radius: 10px;
+  animation: step-enter 280ms var(--ease) backwards;
+  animation-delay: calc(var(--step-index, 0) * 35ms + 50ms);
+  transition: background-color var(--dur) var(--ease);
 }
 
 .step-list li:last-child {
   padding-bottom: 0;
+}
+
+.step-list li:hover {
+  background: linear-gradient(90deg, rgba(30, 58, 95, 0.04), transparent 78%);
 }
 
 .step-list li::before {
@@ -1382,6 +1397,9 @@ const missingNoticeSourceIds = computed(() => {
   width: 1px;
   content: '';
   background: linear-gradient(180deg, rgba(30, 58, 95, 0.18), rgba(30, 58, 95, 0.04));
+  transform-origin: top;
+  animation: step-line-grow 320ms var(--ease) backwards;
+  animation-delay: calc(var(--step-index, 0) * 35ms + 90ms);
 }
 
 .step-list li:last-child::before {
@@ -1406,6 +1424,24 @@ const missingNoticeSourceIds = computed(() => {
   font-size: 12px;
   font-weight: 600;
   place-items: center;
+  transition:
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.step-list li:hover .step-number {
+  color: #fff;
+  background: var(--indigo);
+  border-color: var(--indigo);
+  box-shadow: 0 5px 12px -6px rgba(30, 58, 95, 0.5);
+  transform: translateY(-1px);
+}
+
+.step-list li:hover p {
+  color: var(--ink);
 }
 
 .step-list p {
@@ -1433,6 +1469,25 @@ const missingNoticeSourceIds = computed(() => {
   box-shadow:
     0 1px 2px rgba(15, 23, 42, 0.03),
     0 6px 16px -18px rgba(30, 58, 95, 0.28);
+  animation: fact-enter 300ms var(--ease) backwards;
+  animation-delay: calc(var(--fact-index, 0) * 45ms + 100ms);
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.fact-card:hover {
+  border-color: rgba(30, 58, 95, 0.18);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 12px 24px -18px rgba(30, 58, 95, 0.4);
+  transform: translateY(-2px);
+}
+
+.fact-card.is-missing:hover {
+  border-color: rgba(16, 24, 40, 0.12);
+  box-shadow: 0 8px 18px -18px rgba(30, 58, 95, 0.25);
 }
 
 .fact-label {
@@ -1521,12 +1576,26 @@ const missingNoticeSourceIds = computed(() => {
 }
 
 .source-chip {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
   color: var(--indigo);
   background: var(--indigo-faint);
   border-color: rgba(30, 58, 95, 0.08);
   transition:
     color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.source-chip::after {
+  flex: 0 0 auto;
+  content: '↗';
+  font-size: 10px;
+  opacity: 0.62;
+  transition: transform var(--dur-fast) var(--ease);
 }
 
 .source-chip.is-notice {
@@ -1538,10 +1607,59 @@ const missingNoticeSourceIds = computed(() => {
 .source-chip:hover {
   color: #fff;
   background: var(--indigo);
+  box-shadow: 0 4px 10px -7px rgba(30, 58, 95, 0.5);
+  transform: translateY(-1px);
+}
+
+.source-chip:hover::after {
+  transform: translate(1px, -1px);
 }
 
 .source-chip.is-notice:hover {
   background: var(--moss);
+  box-shadow: 0 4px 10px -7px rgba(47, 125, 91, 0.5);
+}
+
+@keyframes process-detail-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes step-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes step-line-grow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes fact-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 @media (max-width: 860px) {
@@ -1604,6 +1722,21 @@ const missingNoticeSourceIds = computed(() => {
 
   .fact-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .process-detail,
+  .category-item,
+  .step-list li,
+  .step-list li::before,
+  .fact-card {
+    animation: none;
+  }
+
+  .fact-card:hover,
+  .source-chip:hover {
+    transform: none;
   }
 }
 </style>

@@ -26,6 +26,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   cite: [index: number]
+  'cite-hover': [payload: { index: number; pointerType: string }]
 }>()
 
 const TABLE_DELIMITER_CELL = /^:?-{1,}:?$/
@@ -325,6 +326,7 @@ function alignClass(align?: TableAlign): string {
           :text="block.text ?? ''"
           :known-indices="knownIndices"
           @cite="emit('cite', $event)"
+          @cite-hover="emit('cite-hover', $event)"
         />
       </h4>
       <blockquote v-else-if="block.kind === 'quote'">
@@ -332,6 +334,7 @@ function alignClass(align?: TableAlign): string {
           :text="block.text ?? ''"
           :known-indices="knownIndices"
           @cite="emit('cite', $event)"
+          @cite-hover="emit('cite-hover', $event)"
         />
       </blockquote>
       <ol v-else-if="block.kind === 'list' && block.ordered">
@@ -340,6 +343,7 @@ function alignClass(align?: TableAlign): string {
             :text="item"
             :known-indices="knownIndices"
             @cite="emit('cite', $event)"
+            @cite-hover="emit('cite-hover', $event)"
           />
         </li>
       </ol>
@@ -349,6 +353,7 @@ function alignClass(align?: TableAlign): string {
             :text="item"
             :known-indices="knownIndices"
             @cite="emit('cite', $event)"
+            @cite-hover="emit('cite-hover', $event)"
           />
         </li>
       </ul>
@@ -365,6 +370,7 @@ function alignClass(align?: TableAlign): string {
                   :text="header"
                   :known-indices="knownIndices"
                   @cite="emit('cite', $event)"
+                  @cite-hover="emit('cite-hover', $event)"
                 />
               </th>
             </tr>
@@ -380,6 +386,7 @@ function alignClass(align?: TableAlign): string {
                   :text="cell"
                   :known-indices="knownIndices"
                   @cite="emit('cite', $event)"
+                  @cite-hover="emit('cite-hover', $event)"
                 />
               </td>
             </tr>
@@ -396,6 +403,7 @@ function alignClass(align?: TableAlign): string {
           :text="block.text ?? ''"
           :known-indices="knownIndices"
           @cite="emit('cite', $event)"
+          @cite-hover="emit('cite-hover', $event)"
         />
       </p>
     </template>

@@ -310,9 +310,11 @@ a {
 }
 
 .status-tag.is-repealed {
-  color: #495868;
-  background: #f0f3f5;
-  border-color: rgba(73, 88, 104, 0.16);
+  color: var(--cinnabar-deep);
+  background: linear-gradient(180deg, #fdf4f1, var(--cinnabar-faint));
+  border-color: rgba(178, 58, 43, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(178, 58, 43, 0.04);
+  letter-spacing: 0.02em;
 }
 
 .status-tag.is-notice {
@@ -350,6 +352,23 @@ a {
   content: '';
   background: currentColor;
   border-radius: 50%;
+}
+
+/* ---------- 通用滑动胶囊指示块 ---------- */
+.sliding-indicator {
+  position: absolute;
+  top: var(--sliding-indicator-inset, 3px);
+  bottom: var(--sliding-indicator-inset, 3px);
+  left: 0;
+  z-index: 0;
+  background: var(--surface);
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  pointer-events: none;
+  will-change: transform, width;
 }
 
 /* ---------- 空态与加载 ---------- */

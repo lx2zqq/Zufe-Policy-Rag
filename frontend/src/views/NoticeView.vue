@@ -20,6 +20,7 @@ import PaginationBar from '@/components/common/PaginationBar.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import NoticeFormDialog from '@/components/notice/NoticeFormDialog.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
+import { useSlidingIndicator } from '@/composables/useSlidingIndicator'
 import type {
   NoticeAttachmentLink,
   NoticeListItem,
@@ -70,6 +71,14 @@ const filters = reactive<{
   keyword: '',
 })
 
+const scopeSwitchRef = ref<HTMLElement | null>(null)
+const noticeRevealKey = ref(0)
+const { indicatorStyle: scopeIndicatorStyle } = useSlidingIndicator(
+  scopeSwitchRef,
+  () => [filters.scope, scopeOptions.length],
+  { scrollIntoView: true },
+)
+
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -98,6 +107,20 @@ let viewActive = true
 let activatedBefore = false
 
 const VALID_SOURCES = new Set<NoticeSourcePortal>(['zufe', 'xsgl', 'jwc'])
+
+// 筛选或翻页导致列表数据批次变化时，重新触发逐项淡入。
+watch(
+  () => [loading.value, result.value.items] as const,
+  ([isLoading, items], previous) => {
+    if (isLoading || !items.length) {
+      return
+    }
+    if (!previous || previous[0] !== isLoading || previous[1] !== items) {
+      noticeRevealKey.value += 1
+    }
+  },
+  { immediate: true },
+)
 
 const selectedNotice = computed<NoticeListItem | null>(() => {
   if (selectedNoticeId.value === null) {
@@ -911,7 +934,17 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
         />
       </el-select>
 
-      <div class="scope-switch" role="group" aria-label="通知时效">
+      <div
+        ref="scopeSwitchRef"
+        class="scope-switch"
+        role="group"
+        aria-label="通知时效"
+      >
+        <span
+          class="sliding-indicator scope-indicator"
+          :style="scopeIndicatorStyle"
+          aria-hidden="true"
+        ></span>
         <button
           v-for="option in scopeOptions"
           :key="option.value"
@@ -962,13 +995,14 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 
         <div v-else ref="listRef" class="notice-list">
           <article
-            v-for="notice in result.items"
-            :key="notice.id"
+            v-for="(notice, index) in result.items"
+            :key="`${noticeRevealKey}-${notice.id}`"
             class="notice-row"
             :class="{
               'is-selected': selectedNoticeId === notice.id,
               active: selectedNoticeId === notice.id,
             }"
+            :style="{ '--stagger-delay': `${Math.min(index * 25, 160)}ms` }"
             role="button"
             tabindex="0"
             :aria-label="`阅读通知：${notice.title}`"
@@ -1012,7 +1046,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
         </header>
 
         <div ref="readerBodyRef" class="workspace-body">
-          <article v-if="selectedNotice" class="reader">
+          <article v-if="selectedNotice" :key="selectedNotice.id" class="reader">
             <header class="reader-head">
               <div class="reader-eyebrow">
                 <span class="reader-source">{{ portalLabel(selectedNotice) }}</span>
@@ -1200,17 +1234,30 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 }
 
 .scope-switch {
+  position: relative;
   display: inline-flex;
+  flex: 0 1 auto;
   gap: 2px;
+  min-width: 0;
+  max-width: 100%;
   padding: 3px;
+  overflow-x: auto;
   background: rgba(16, 24, 40, 0.045);
   border-radius: 999px;
   box-shadow:
     inset 0 1px 2px rgba(16, 24, 40, 0.06),
     inset 0 0 0 1px rgba(16, 24, 40, 0.03);
+  scrollbar-width: none;
+}
+
+.scope-switch::-webkit-scrollbar {
+  display: none;
 }
 
 .scope-option {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
   padding: 5px 12px;
   color: var(--ink-faint);
   white-space: nowrap;
@@ -1220,10 +1267,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   font-size: 12.5px;
   line-height: 1.4;
   cursor: pointer;
-  transition:
-    color var(--dur) var(--ease),
-    background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
+  transition: color var(--dur) var(--ease);
 }
 
 .scope-option:hover {
@@ -1232,11 +1276,8 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 
 .scope-option.active {
   color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  background: transparent;
+  box-shadow: none;
   font-weight: 600;
 }
 
@@ -1343,6 +1384,8 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   padding: 13px 14px;
   border-radius: 14px;
   cursor: pointer;
+  animation: notice-row-in 240ms var(--ease) backwards;
+  animation-delay: var(--stagger-delay, 0ms);
   transition:
     background-color var(--dur) var(--ease),
     box-shadow var(--dur) var(--ease);
@@ -1420,12 +1463,13 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   align-items: center;
   padding: 1px 6px;
   color: var(--amber);
-  background: var(--amber-faint);
-  border: 1px solid rgba(180, 83, 9, 0.16);
+  background: linear-gradient(180deg, #fffaf1, var(--amber-faint));
+  border: 1px solid rgba(180, 83, 9, 0.18);
   border-radius: 5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
   font-family: var(--font-sans);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.5;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -1506,6 +1550,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   max-width: 860px;
   padding: 30px 34px 42px;
   margin: 0 auto;
+  animation: reader-enter 160ms var(--ease) both;
 }
 
 .reader-head {
@@ -1578,7 +1623,9 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 
 .reader-ask {
@@ -1591,6 +1638,8 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   color: #fff;
   background: var(--indigo);
   border-color: var(--indigo);
+  box-shadow: 0 4px 10px -8px rgba(30, 58, 95, 0.4);
+  transform: translateY(-1px);
 }
 
 .reader-link {
@@ -1602,12 +1651,19 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 .reader-link svg {
   width: 9px;
   height: 9px;
+  transition: transform var(--dur-fast) var(--ease);
 }
 
 .reader-link:hover {
   color: var(--indigo);
   background: var(--indigo-faint);
   border-color: rgba(30, 58, 95, 0.16);
+  box-shadow: 0 4px 10px -8px rgba(30, 58, 95, 0.35);
+  transform: translateY(-1px);
+}
+
+.reader-link:hover svg {
+  transform: translate(1.5px, -1.5px);
 }
 
 .reader-section {
@@ -1748,6 +1804,28 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   border-color: rgba(30, 58, 95, 0.12);
 }
 
+@keyframes notice-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes reader-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (max-width: 960px) {
   .notice-page {
     height: auto;
@@ -1796,6 +1874,18 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 
   .reader-head h2 {
     font-size: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notice-row,
+  .reader {
+    animation: none;
+  }
+
+  .reader-ask:hover,
+  .reader-link:hover {
+    transform: none;
   }
 }
 </style>

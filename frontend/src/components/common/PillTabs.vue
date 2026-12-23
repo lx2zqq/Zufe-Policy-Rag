@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+import { useSlidingIndicator } from '@/composables/useSlidingIndicator'
 
 export interface PillTabOption {
   value: string
@@ -28,6 +30,18 @@ const tabsRef = ref<HTMLElement | null>(null)
 const fadeLeft = ref(false)
 const fadeRight = ref(false)
 let resizeObserver: ResizeObserver | undefined
+
+const { indicatorStyle } = useSlidingIndicator(
+  tabsRef,
+  () =>
+    [
+      props.modelValue,
+      props.options
+        .map((option) => `${option.value}:${option.label}:${option.count ?? ''}`)
+        .join('|'),
+    ] as const,
+  { scrollIntoView: true },
+)
 
 const edgeMaskStyle = computed(() => {
   if (!fadeLeft.value && !fadeRight.value) {
@@ -61,23 +75,6 @@ function updateScrollEdges(): void {
   fadeRight.value = el.scrollLeft < overflow - 2
 }
 
-function centerActiveTab(): void {
-  const el = tabsRef.value
-  if (!el || el.scrollWidth <= el.clientWidth + 2) {
-    return
-  }
-  const activeBtn = el.querySelector<HTMLElement>('button.active')
-  if (!activeBtn) {
-    return
-  }
-  const targetLeft =
-    activeBtn.offsetLeft - (el.clientWidth - activeBtn.offsetWidth) / 2
-  el.scrollTo({
-    left: Math.max(0, targetLeft),
-    behavior: 'smooth',
-  })
-}
-
 onMounted(() => {
   updateScrollEdges()
   if (typeof ResizeObserver !== 'undefined' && tabsRef.value) {
@@ -93,13 +90,16 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => [props.modelValue, props.options.length] as const,
+  () => [
+    props.modelValue,
+    props.options
+      .map((option) => `${option.value}:${option.label}:${option.count ?? ''}`)
+      .join('|'),
+  ],
   () => {
-    void nextTick(() => {
-      centerActiveTab()
-      updateScrollEdges()
-    })
+    updateScrollEdges()
   },
+  { flush: 'post' },
 )
 </script>
 
@@ -113,6 +113,11 @@ watch(
     :aria-label="ariaLabel || undefined"
     @scroll="updateScrollEdges"
   >
+    <span
+      class="sliding-indicator pill-tabs-indicator"
+      :style="indicatorStyle"
+      aria-hidden="true"
+    ></span>
     <button
       v-for="option in options"
       :key="option.value"
@@ -128,8 +133,11 @@ watch(
 
 <style scoped>
 .pill-tabs {
+  position: relative;
   display: flex;
+  flex: 0 1 auto;
   gap: 2px;
+  min-width: 0;
   max-width: 100%;
   padding: 3px;
   overflow-x: auto;
@@ -146,6 +154,8 @@ watch(
 }
 
 .pill-tabs button {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   flex: 0 0 auto;
   gap: 5px;
@@ -158,10 +168,7 @@ watch(
   font-size: 13px;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    color var(--dur) var(--ease),
-    background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
+  transition: color var(--dur) var(--ease);
 }
 
 .pill-tabs button:hover {
@@ -170,11 +177,8 @@ watch(
 
 .pill-tabs button.active {
   color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  background: transparent;
+  box-shadow: none;
   font-weight: 500;
 }
 
@@ -186,6 +190,7 @@ watch(
 }
 
 .pill-tabs.is-compact {
+  --sliding-indicator-inset: 2px;
   padding: 2px;
   box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.06);
 }

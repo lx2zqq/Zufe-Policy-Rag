@@ -4,6 +4,7 @@ import {
   computed,
   nextTick,
   onActivated,
+  onBeforeUnmount,
   onDeactivated,
   onMounted,
   reactive,
@@ -45,6 +46,7 @@ import CitationEvidence from '@/components/assistance/CitationEvidence.vue'
 import ConditionResultList from '@/components/assistance/ConditionResultList.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import { useBeforeUnloadGuard } from '@/composables/useBeforeUnloadGuard'
+import { useSlidingIndicator } from '@/composables/useSlidingIndicator'
 import { useAssistanceStore } from '@/stores/assistance'
 import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
@@ -97,6 +99,10 @@ const togglingItemIds = ref<Set<number>>(new Set())
 
 const taskListRef = ref<HTMLElement | null>(null)
 const taskDetailRef = ref<HTMLElement | null>(null)
+const entryFilterRef = ref<HTMLElement | null>(null)
+const detailModeToggleRef = ref<HTMLElement | null>(null)
+const poppingItemIds = ref<Set<number>>(new Set())
+const popTimers = new Map<number, number>()
 
 interface CreateDraftItem {
   tempId: number
@@ -356,6 +362,26 @@ const activeEntry = computed(
 
 const activeTask = computed<PersonalTask | null>(() => activeEntry.value?.task ?? null)
 const activeTaskId = computed(() => activeTask.value?.id ?? null)
+
+const { indicatorStyle: entryFilterIndicatorStyle } = useSlidingIndicator(
+  entryFilterRef,
+  () => [
+    entryFilter.value,
+    hasBothEntryTypes.value,
+    filterOptions.value.map((option) => `${option.value}:${option.count}`).join('|'),
+  ],
+  { scrollIntoView: true },
+)
+
+const { indicatorStyle: detailModeIndicatorStyle } = useSlidingIndicator(
+  detailModeToggleRef,
+  () => [
+    taskDetailMode.value,
+    activeTask.value?.id ?? null,
+    activeTask.value?.source_evaluation_id ?? null,
+  ],
+  { scrollIntoView: false },
+)
 
 const currentEvalId = computed<number | null>(() => {
   const entry = activeEntry.value
@@ -711,6 +737,13 @@ onDeactivated(() => {
   viewActive = false
 })
 
+onBeforeUnmount(() => {
+  for (const timer of popTimers.values()) {
+    window.clearTimeout(timer)
+  }
+  popTimers.clear()
+})
+
 onActivated(() => {
   if (!auth.isAuthenticated || auth.loggingOut) {
     viewActive = true
@@ -991,6 +1024,21 @@ async function handleStatusChange(nextStatus: TaskStatus): Promise<void> {
   }
 }
 
+function triggerCheckPop(itemId: number): void {
+  const existingTimer = popTimers.get(itemId)
+  if (existingTimer !== undefined) {
+    window.clearTimeout(existingTimer)
+  }
+  poppingItemIds.value = new Set(poppingItemIds.value).add(itemId)
+  const timer = window.setTimeout(() => {
+    popTimers.delete(itemId)
+    const next = new Set(poppingItemIds.value)
+    next.delete(itemId)
+    poppingItemIds.value = next
+  }, 360)
+  popTimers.set(itemId, timer)
+}
+
 async function handleToggleItem(item: PersonalTaskItem): Promise<void> {
   const task = activeTask.value
   if (!task || togglingItemIds.value.has(item.id)) {
@@ -1004,6 +1052,7 @@ async function handleToggleItem(item: PersonalTaskItem): Promise<void> {
     const updated = await updateTaskItem(taskId, item.id, nextStatus)
     if (isLatestTaskResponse(taskId, seq)) {
       replaceTaskInList(updated)
+      triggerCheckPop(item.id)
     }
   } catch (error) {
     ElMessage.error(errorMessage(error, '保存清单进度失败'))
@@ -1476,10 +1525,16 @@ async function submitCreateTask(): Promise<void> {
       <div class="topbar-actions">
         <div
           v-if="hasBothEntryTypes"
+          ref="entryFilterRef"
           class="entry-filter"
           role="tablist"
           aria-label="筛选事项类型"
         >
+          <span
+            class="sliding-indicator entry-filter-indicator"
+            :style="entryFilterIndicatorStyle"
+            aria-hidden="true"
+          ></span>
           <button
             v-for="option in filterOptions"
             :key="option.value"
@@ -1531,7 +1586,7 @@ async function submitCreateTask(): Promise<void> {
             <span>事项</span>
             <span>{{ filteredEntries.length }}</span>
           </div>
-          <div class="pane-body">
+          <TransitionGroup name="task-list" tag="div" class="pane-body">
             <button
               v-for="entry in filteredEntries"
               :key="entry.key"
@@ -1586,7 +1641,7 @@ async function submitCreateTask(): Promise<void> {
                 </template>
               </div>
             </button>
-          </div>
+          </TransitionGroup>
         </aside>
 
         <section
@@ -1652,10 +1707,16 @@ async function submitCreateTask(): Promise<void> {
               </div>
               <div
                 v-if="activeTask.source_evaluation_id"
+                ref="detailModeToggleRef"
                 class="detail-mode-toggle"
                 role="tablist"
                 aria-label="事项详情视图"
               >
+                <span
+                  class="sliding-indicator detail-mode-indicator"
+                  :style="detailModeIndicatorStyle"
+                  aria-hidden="true"
+                ></span>
                 <button
                   type="button"
                   role="tab"
@@ -1838,7 +1899,10 @@ async function submitCreateTask(): Promise<void> {
                   v-for="item in activeTask.items"
                   :key="item.id"
                   class="check-row"
-                  :class="{ 'is-done': item.status === 'done' }"
+                  :class="{
+                    'is-done': item.status === 'done',
+                    'is-popping': poppingItemIds.has(item.id),
+                  }"
                 >
                   <label class="check-label">
                     <input
@@ -2178,16 +2242,29 @@ async function submitCreateTask(): Promise<void> {
 }
 
 .entry-filter {
+  position: relative;
   display: inline-flex;
+  flex: 0 1 auto;
   gap: 2px;
+  min-width: 0;
+  max-width: 100%;
   padding: 3px;
+  overflow-x: auto;
   background: rgba(16, 24, 40, 0.045);
   border-radius: 999px;
   box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.05);
+  scrollbar-width: none;
+}
+
+.entry-filter::-webkit-scrollbar {
+  display: none;
 }
 
 .entry-filter button {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
+  flex: 0 0 auto;
   gap: 5px;
   align-items: center;
   padding: 4px 10px;
@@ -2198,10 +2275,7 @@ async function submitCreateTask(): Promise<void> {
   font-size: 12.5px;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease);
 }
 
 .entry-filter button:hover {
@@ -2210,11 +2284,8 @@ async function submitCreateTask(): Promise<void> {
 
 .entry-filter button.active {
   color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  background: transparent;
+  box-shadow: none;
   font-weight: 600;
 }
 
@@ -2239,6 +2310,7 @@ async function submitCreateTask(): Promise<void> {
 .empty-box {
   padding: 36px 24px;
   text-align: center;
+  animation: empty-box-enter 320ms var(--ease) both;
 }
 
 .empty-box strong {
@@ -2261,6 +2333,39 @@ async function submitCreateTask(): Promise<void> {
   gap: 10px;
   justify-content: center;
   margin-top: 18px;
+}
+
+.empty-actions :deep(.el-button) {
+  min-width: 126px;
+  height: 36px;
+  border-radius: 999px;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.empty-actions :deep(.el-button:not(.el-button--primary)) {
+  color: var(--ink-soft);
+  background: transparent;
+  border-color: var(--line-strong);
+}
+
+.empty-actions :deep(.el-button:not(.el-button--primary):hover) {
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-color: rgba(30, 58, 95, 0.18);
+}
+
+.empty-actions :deep(.el-button--primary) {
+  padding-inline: 22px;
+}
+
+.empty-actions :deep(.el-button:hover) {
+  box-shadow: 0 6px 14px -10px rgba(30, 58, 95, 0.42);
+  transform: translateY(-1px);
 }
 
 .split-layout {
@@ -2299,10 +2404,39 @@ async function submitCreateTask(): Promise<void> {
 }
 
 .pane-body {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 6px;
+}
+
+.task-list-enter-active,
+.task-list-leave-active {
+  transition:
+    opacity 180ms var(--ease),
+    transform 180ms var(--ease);
+}
+
+.task-list-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.task-list-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.task-list-leave-active {
+  position: absolute;
+  right: 6px;
+  left: 6px;
+  width: auto;
+}
+
+.task-list-move {
+  transition: transform 220ms var(--ease);
 }
 
 .list-item {
@@ -2444,27 +2578,36 @@ async function submitCreateTask(): Promise<void> {
 }
 
 .detail-mode-toggle {
+  position: relative;
   display: inline-flex;
   gap: 2px;
+  max-width: 100%;
   padding: 3px;
   margin-top: 10px;
+  overflow-x: auto;
   background: rgba(16, 24, 40, 0.05);
   border-radius: 999px;
   box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.05);
+  scrollbar-width: none;
+}
+
+.detail-mode-toggle::-webkit-scrollbar {
+  display: none;
 }
 
 .detail-mode-toggle button {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
   padding: 4px 12px;
   color: var(--ink-faint);
+  white-space: nowrap;
   background: transparent;
   border: 0;
   border-radius: 999px;
   font-size: 12.5px;
   cursor: pointer;
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease);
 }
 
 .detail-mode-toggle button:hover {
@@ -2473,11 +2616,8 @@ async function submitCreateTask(): Promise<void> {
 
 .detail-mode-toggle button.active {
   color: var(--ink);
-  background: var(--surface);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 4px 9px -5px rgba(30, 58, 95, 0.24);
+  background: transparent;
+  box-shadow: none;
   font-weight: 600;
 }
 
@@ -2607,9 +2747,10 @@ async function submitCreateTask(): Promise<void> {
 .progress-fill {
   display: block;
   height: 100%;
-  background: var(--indigo);
+  background: linear-gradient(90deg, var(--indigo), var(--indigo-bright));
   border-radius: 999px;
-  transition: width var(--dur) var(--ease);
+  box-shadow: 0 0 10px -4px rgba(30, 58, 95, 0.45);
+  transition: width 340ms var(--ease);
 }
 
 .task-summary {
@@ -2670,10 +2811,14 @@ async function submitCreateTask(): Promise<void> {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
 }
 
 .check-row.is-done {
   background: var(--paper);
+  border-color: rgba(30, 58, 95, 0.1);
 }
 
 .check-label {
@@ -2684,12 +2829,64 @@ async function submitCreateTask(): Promise<void> {
 }
 
 .check-label input {
+  display: grid;
   flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  margin-top: 3px;
-  accent-color: var(--indigo);
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  margin-top: 2px;
   cursor: pointer;
+  appearance: none;
+  background: var(--surface);
+  border: 1.5px solid rgba(30, 58, 95, 0.28);
+  border-radius: 5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  place-items: center;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.check-label input::before {
+  width: 8px;
+  height: 4.5px;
+  content: '';
+  border-bottom: 2px solid #fff;
+  border-left: 2px solid #fff;
+  opacity: 0;
+  transform: translateY(-1px) rotate(-45deg) scale(0.4);
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform 160ms var(--ease);
+}
+
+.check-label input:checked {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 3px 8px -5px rgba(30, 58, 95, 0.5);
+}
+
+.check-label input:checked::before {
+  opacity: 1;
+  transform: translateY(-1px) rotate(-45deg) scale(1);
+}
+
+.check-label input:focus-visible {
+  outline: 2px solid rgba(30, 58, 95, 0.42);
+  outline-offset: 2px;
+}
+
+.check-label input:disabled {
+  cursor: wait;
+  opacity: 0.62;
+}
+
+.check-row.is-popping .check-label input {
+  animation: check-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .check-type {
@@ -3309,6 +3506,29 @@ async function submitCreateTask(): Promise<void> {
   justify-content: flex-end;
 }
 
+@keyframes empty-box-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes check-pop {
+  0% {
+    transform: scale(0.86);
+  }
+  55% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 @media (max-width: 860px) {
   .split-layout {
     grid-template-columns: 1fr;
@@ -3337,6 +3557,24 @@ async function submitCreateTask(): Promise<void> {
 
   .subitem-meta {
     padding-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .empty-box,
+  .check-row.is-popping .check-label input {
+    animation: none;
+  }
+
+  .task-list-move,
+  .task-list-enter-active,
+  .task-list-leave-active,
+  .progress-fill {
+    transition: none !important;
+  }
+
+  .empty-actions :deep(.el-button:hover) {
+    transform: none;
   }
 }
 </style>

@@ -38,6 +38,7 @@ import {
   formatLatency,
   formatTokenCount,
 } from '@/utils/display'
+import { runCountUp } from '@/utils/motion'
 
 defineOptions({ name: 'ChatView' })
 
@@ -119,6 +120,13 @@ const overviewReady = reactive({
   processes: false,
   notices: false,
 })
+const overviewDisplay = reactive({
+  policies: 0,
+  processes: 0,
+  notices: 0,
+})
+let overviewCountCancel: (() => void) | undefined
+let overviewDisposed = false
 let copyTimer: number | undefined
 let viewActive = true
 
@@ -354,6 +362,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  overviewDisposed = true
+  overviewCountCancel?.()
+  overviewCountCancel = undefined
   if (copyTimer !== undefined) {
     window.clearTimeout(copyTimer)
   }
@@ -432,12 +443,34 @@ watch(
   },
 )
 
+function startOverviewCountUp(): void {
+  if (overviewDisposed) {
+    return
+  }
+  overviewCountCancel?.()
+  overviewCountCancel = undefined
+  const keys = ['policies', 'processes', 'notices'] as const
+  overviewCountCancel = runCountUp({
+    from: keys.map((key) => overviewDisplay[key]),
+    to: keys.map((key) => overview[key]),
+    duration: 700,
+    onUpdate: (values) => {
+      keys.forEach((key, index) => {
+        overviewDisplay[key] = values[index] ?? 0
+      })
+    },
+  })
+}
+
 async function loadOverview(): Promise<void> {
   const [policies, processes, notices] = await Promise.allSettled([
     listPolicies({ page: 1, page_size: 1, status: 'effective' }),
     listProcesses(),
     listNotices({ page: 1, page_size: 1, only_active: true }),
   ])
+  if (overviewDisposed) {
+    return
+  }
   if (policies.status === 'fulfilled') {
     overview.policies = policies.value.total
     overviewReady.policies = true
@@ -450,6 +483,7 @@ async function loadOverview(): Promise<void> {
     overview.notices = notices.value.total
     overviewReady.notices = true
   }
+  startOverviewCountUp()
 }
 
 async function loadScenarios(): Promise<void> {
@@ -634,6 +668,29 @@ function handleCite(message: ChatMessage, index: number): void {
   citationPulse.value += 1
   sourcePanelDismissed.value = false
   sourcePanelOpen.value = true
+}
+
+function handleCiteHover(
+  message: ChatMessage,
+  payload: { index: number; pointerType: string },
+): void {
+  if (payload.pointerType !== 'mouse') {
+    return
+  }
+  if (!message.citations.some((citation) => citation.index === payload.index)) {
+    return
+  }
+  selectMessage(message)
+  activateCitation(message.citations, payload.index)
+  // 桌面端面板已开或可并排展示时，悬停即联动；窄屏不主动弹出遮罩抽屉，避免打断阅读。
+  if (!sourcePanelOpen.value) {
+    if (!window.matchMedia('(min-width: 1101px)').matches) {
+      return
+    }
+    sourcePanelDismissed.value = false
+    sourcePanelOpen.value = true
+  }
+  citationPulse.value += 1
 }
 
 function selectCitationFromPanel(index: number): void {
@@ -933,15 +990,15 @@ function tokenTitle(message: ChatMessage): string {
               <span class="overview-label">知识库实时概览</span>
               <div class="overview-pills">
                 <RouterLink class="overview-pill" to="/versions">
-                  <strong>{{ overviewReady.policies ? overview.policies : '—' }}</strong>
+                  <strong>{{ overviewReady.policies ? overviewDisplay.policies : '—' }}</strong>
                   <span>份现行政策</span>
                 </RouterLink>
                 <RouterLink class="overview-pill" to="/processes">
-                  <strong>{{ overviewReady.processes ? overview.processes : '—' }}</strong>
+                  <strong>{{ overviewReady.processes ? overviewDisplay.processes : '—' }}</strong>
                   <span>项办事清单</span>
                 </RouterLink>
                 <RouterLink class="overview-pill" to="/notices">
-                  <strong>{{ overviewReady.notices ? overview.notices : '—' }}</strong>
+                  <strong>{{ overviewReady.notices ? overviewDisplay.notices : '—' }}</strong>
                   <span>条有效通知</span>
                 </RouterLink>
               </div>
@@ -994,6 +1051,7 @@ function tokenTitle(message: ChatMessage): string {
                       :content="message.content"
                       :citations="message.citations"
                       @cite="handleCite(message, $event)"
+                      @cite-hover="handleCiteHover(message, $event)"
                     />
 
                     <div
@@ -1314,6 +1372,17 @@ function tokenTitle(message: ChatMessage): string {
     inset 0 1px 0 rgba(255, 255, 255, 0.9),
     0 8px 22px -18px rgba(30, 58, 95, 0.45);
   backdrop-filter: blur(12px) saturate(1.15);
+  transition:
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.chat-float-tools:hover {
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 10px 24px -16px rgba(30, 58, 95, 0.38);
 }
 
 .float-button {
@@ -1367,12 +1436,29 @@ function tokenTitle(message: ChatMessage): string {
 .chat-scroll.is-empty::before {
   position: absolute;
   inset: 0;
+  z-index: 0;
   pointer-events: none;
   content: '';
   background-image: radial-gradient(rgba(30, 58, 95, 0.1) 0.65px, transparent 0.8px);
   background-size: 20px 20px;
   opacity: 0.5;
   mask-image: radial-gradient(ellipse 56% 48% at 50% 36%, #000 0%, transparent 74%);
+}
+
+.chat-scroll.is-empty::after {
+  position: absolute;
+  inset: -12% -8%;
+  z-index: 0;
+  pointer-events: none;
+  content: '';
+  background:
+    radial-gradient(420px 300px at 28% 42%, rgba(30, 58, 95, 0.07), transparent 70%),
+    radial-gradient(360px 280px at 72% 34%, rgba(214, 178, 122, 0.12), transparent 72%),
+    radial-gradient(320px 220px at 54% 62%, rgba(178, 58, 43, 0.035), transparent 74%);
+  opacity: 0.85;
+  filter: blur(2px);
+  animation: chat-ambient-breathe 18s ease-in-out infinite alternate;
+  will-change: transform, opacity;
 }
 
 .empty-state {
@@ -1400,6 +1486,7 @@ function tokenTitle(message: ChatMessage): string {
   line-height: 1.35;
   letter-spacing: 0.005em;
   text-wrap: balance;
+  animation: hero-title-in 480ms var(--ease) both;
 }
 
 .hero-rule {
@@ -1416,10 +1503,16 @@ function tokenTitle(message: ChatMessage): string {
   height: 1px;
   content: '';
   background: linear-gradient(90deg, transparent, rgba(30, 58, 95, 0.26));
+  animation: hero-rule-in 520ms var(--ease) 120ms both;
+}
+
+.hero-rule::before {
+  transform-origin: right center;
 }
 
 .hero-rule::after {
   background: linear-gradient(90deg, rgba(30, 58, 95, 0.26), transparent);
+  transform-origin: left center;
 }
 
 .hero-rule i {
@@ -1428,6 +1521,8 @@ function tokenTitle(message: ChatMessage): string {
   background: var(--cinnabar);
   opacity: 0.72;
   transform: rotate(45deg);
+  animation: hero-diamond-in 520ms cubic-bezier(0.34, 1.56, 0.64, 1) 220ms
+    both;
 }
 
 .empty-composer {
@@ -1480,6 +1575,7 @@ function tokenTitle(message: ChatMessage): string {
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
 }
 
@@ -1491,11 +1587,27 @@ function tokenTitle(message: ChatMessage): string {
   font-variant-numeric: tabular-nums;
 }
 
+.overview-pill::after {
+  content: '→';
+  color: var(--indigo);
+  font-size: 12px;
+  opacity: 0.42;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
 .overview-pill:hover {
   color: var(--indigo);
   background: var(--indigo-faint);
-  border-color: rgba(30, 58, 95, 0.14);
+  border-color: rgba(30, 58, 95, 0.18);
+  box-shadow: 0 6px 14px -10px rgba(30, 58, 95, 0.35);
   transform: translateY(-1px);
+}
+
+.overview-pill:hover::after {
+  opacity: 1;
+  transform: translateX(2px);
 }
 
 .conversation {
@@ -1991,6 +2103,50 @@ function tokenTitle(message: ChatMessage): string {
   }
 }
 
+@keyframes chat-ambient-breathe {
+  from {
+    opacity: 0.62;
+    transform: translate3d(-1.5%, 0, 0) scale(1);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(1.5%, -1.5%, 0) scale(1.06);
+  }
+}
+
+@keyframes hero-title-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hero-rule-in {
+  from {
+    opacity: 0.2;
+    transform: scaleX(0);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes hero-diamond-in {
+  from {
+    opacity: 0;
+    transform: rotate(45deg) scale(0);
+  }
+  to {
+    opacity: 0.72;
+    transform: rotate(45deg) scale(1);
+  }
+}
+
 @keyframes cursor-blink {
   0% {
     opacity: 1;
@@ -2119,6 +2275,24 @@ function tokenTitle(message: ChatMessage): string {
 
   .clarify-input {
     min-width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-scroll.is-empty::after,
+  .empty-state h1,
+  .hero-rule::before,
+  .hero-rule::after,
+  .hero-rule i {
+    animation: none;
+  }
+
+  .overview-pill:hover {
+    transform: none;
+  }
+
+  .overview-pill:hover::after {
+    transform: none;
   }
 }
 </style>
