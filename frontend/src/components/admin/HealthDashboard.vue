@@ -1053,7 +1053,7 @@ watch(
 
 .run-row {
   display: grid;
-  grid-template-columns: 124px 112px 96px minmax(128px, 1fr) 56px 48px auto;
+  grid-template-columns: 124px 112px 96px minmax(128px, 1fr) 56px 48px 56px;
   gap: 4px 12px;
   align-items: center;
   padding: 6px 8px;
@@ -1087,9 +1087,11 @@ watch(
 }
 
 .run-status {
+  justify-self: center;
   padding: 0 6px;
   border-radius: 999px;
   font-size: 11px;
+  text-align: center;
 }
 
 .run-status.is-success {
@@ -1115,8 +1117,10 @@ watch(
 }
 
 .run-toggle {
+  justify-self: end;
   padding: 0;
   color: var(--indigo);
+  white-space: nowrap;
   background: transparent;
   border: 0;
   font-family: inherit;

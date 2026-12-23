@@ -432,12 +432,11 @@ function goLogin(): void {
 .app-main {
   position: relative;
   min-height: calc(100vh - var(--nav-height));
+  overflow-x: clip;
 }
 
 .page-fade-enter-active {
-  transition:
-    opacity 180ms var(--ease),
-    transform 180ms var(--ease);
+  transition: opacity 180ms var(--ease);
 }
 
 .page-fade-leave-active {
@@ -446,7 +445,6 @@ function goLogin(): void {
 
 .page-fade-enter-from {
   opacity: 0;
-  transform: translateY(4px);
 }
 
 .page-fade-leave-to {

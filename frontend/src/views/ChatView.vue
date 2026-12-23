@@ -956,6 +956,7 @@ function tokenTitle(message: ChatMessage): string {
           :class="{ 'is-empty': !chat.messages.length }"
           @scroll="handleThreadScroll"
         >
+          <div v-if="!chat.messages.length" class="empty-backdrop" aria-hidden="true"></div>
           <div v-if="!chat.messages.length" class="empty-state">
             <div class="hero-copy">
               <h1>有什么浙财政策想查？</h1>
@@ -1416,6 +1417,7 @@ function tokenTitle(message: ChatMessage): string {
   position: relative;
   flex: 1;
   padding: 6px clamp(16px, 3vw, 32px) 34px;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -1429,7 +1431,15 @@ function tokenTitle(message: ChatMessage): string {
     radial-gradient(780px 420px at 48% 16%, rgba(214, 178, 122, 0.12), transparent 74%);
 }
 
-.chat-scroll.is-empty::before {
+.empty-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.empty-backdrop::before {
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -1441,7 +1451,7 @@ function tokenTitle(message: ChatMessage): string {
   mask-image: radial-gradient(ellipse 56% 48% at 50% 36%, #000 0%, transparent 74%);
 }
 
-.chat-scroll.is-empty::after {
+.empty-backdrop::after {
   position: absolute;
   inset: -12% -8%;
   z-index: 0;
@@ -2275,7 +2285,7 @@ function tokenTitle(message: ChatMessage): string {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-scroll.is-empty::after,
+  .empty-backdrop::after,
   .empty-state h1,
   .hero-rule::before,
   .hero-rule::after,
