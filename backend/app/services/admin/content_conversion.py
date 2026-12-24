@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.models.assistance import PolicyRule
 from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
 from app.models.policy import (
     PolicyChunk,
@@ -161,6 +162,81 @@ async def _migrate_checklists(
     return migrated
 
 
+def _normalize_clause(value: Any) -> str:
+    return "".join(str(value or "").split())
+
+
+async def _migrate_policy_rules(
+    session: AsyncSession,
+    *,
+    from_policy_id: int | None = None,
+    from_notice_id: int | None = None,
+    target_notice: NoticeSnapshot | None = None,
+    target_document: PolicyDocument | None = None,
+    target_clause_numbers: set[str] | None = None,
+) -> list[int]:
+    """将核对规则 sources_json 中引用的实体同步平移至转换后对象。"""
+
+    rules = list(await session.scalars(select(PolicyRule)))
+    migrated: list[int] = []
+    for rule in rules:
+        raw_sources = list(rule.sources_json or [])
+        updated_sources: list[dict[str, Any]] = []
+        changed = False
+        for src in raw_sources:
+            if not isinstance(src, dict):
+                updated_sources.append(src)
+                continue
+            if (
+                from_policy_id is not None
+                and target_notice is not None
+                and src.get("kind") == "policy"
+                and _normalize_ids([src.get("document_id")]) == [from_policy_id]
+            ):
+                migrated_src = dict(src)
+                migrated_src["kind"] = "notice"
+                migrated_src["notice_id"] = target_notice.id
+                migrated_src["document_id"] = None
+                migrated_src["title"] = target_notice.title
+                migrated_src["source_url"] = target_notice.source_url
+                migrated_src["content_hash"] = target_notice.content_hash
+                updated_sources.append(migrated_src)
+                changed = True
+                continue
+            if (
+                from_notice_id is not None
+                and target_document is not None
+                and src.get("kind") == "notice"
+                and _normalize_ids([src.get("notice_id")]) == [from_notice_id]
+            ):
+                migrated_src = dict(src)
+                migrated_src["kind"] = "policy"
+                migrated_src["document_id"] = target_document.id
+                migrated_src["notice_id"] = None
+                migrated_src["title"] = target_document.title
+                migrated_src["doc_number"] = target_document.doc_number
+                migrated_src["source_url"] = target_document.source_url
+                migrated_src["content_hash"] = target_document.content_hash
+                raw_clause = _text(src.get("clause_number"))
+                if raw_clause:
+                    norm_clause = _normalize_clause(raw_clause)
+                    candidates = target_clause_numbers or set()
+                    matched = norm_clause in candidates or any(
+                        norm_clause in item or item in norm_clause
+                        for item in candidates
+                    )
+                    if not matched:
+                        migrated_src["clause_number"] = None
+                updated_sources.append(migrated_src)
+                changed = True
+                continue
+            updated_sources.append(src)
+        if changed:
+            rule.sources_json = updated_sources
+            migrated.append(rule.id)
+    return migrated
+
+
 async def _policy_source_text(session: AsyncSession, policy: PolicyDocument) -> str:
     raw = (policy.raw_text or "").strip()
     if raw:
@@ -267,6 +343,11 @@ async def convert_policy_to_notice(
         session,
         from_policy_id=policy.id,
         to_notice_id=notice.id,
+    )
+    await _migrate_policy_rules(
+        session,
+        from_policy_id=policy.id,
+        target_notice=notice,
     )
 
     await session.execute(
@@ -430,6 +511,17 @@ async def convert_notice_to_policy(
         session,
         from_notice_id=notice.id,
         to_policy_id=document.id,
+    )
+    target_clause_numbers = {
+        _normalize_clause(chunk.clause_number)
+        for chunk in chunks
+        if _normalize_clause(chunk.clause_number)
+    }
+    await _migrate_policy_rules(
+        session,
+        from_notice_id=notice.id,
+        target_document=document,
+        target_clause_numbers=target_clause_numbers,
     )
     await session.execute(
         delete(NoticeChunk).where(NoticeChunk.notice_id == notice.id)

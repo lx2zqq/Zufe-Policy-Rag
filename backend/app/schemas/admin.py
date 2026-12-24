@@ -176,6 +176,13 @@ class PolicyToNoticeRequest(BaseModel):
             return stripped or None
         return value
 
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith(("http://", "https://")):
+            raise ValueError("source_url 必须以 http:// 或 https:// 开头")
+        return value
+
 
 class NoticeToPolicyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)

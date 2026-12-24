@@ -27,13 +27,16 @@ from app.models import (
     PolicyDocument,
     PolicyRelation,
     PolicyRelationTombstone,
+    PolicyRule,
     ProcessChecklist,
     User,
 )
 from app.services.ingestion.notice_chunker import replace_notice_chunks
+from app.services.ingestion.notice_hash import compute_notice_content_hash
 from app.services.ingestion.parser import sha256_text
 from app.services.llm import EmbeddingOutcome
 from app.services.llm.client import CallMetadata
+from app.services.policy_assistance.source_checker import check_sources_payload
 
 ADMIN = User(
     id=1,
@@ -660,3 +663,179 @@ async def test_rechunk_batch_rollback_does_not_trigger_missing_greenlet(
         assert first_chunks == ["第一篇原切片"]
         assert second_chunks != ["第二篇旧切片"]
         assert any("第二篇文档第二条" in content for content in second_chunks)
+
+
+@pytest.mark.asyncio
+async def test_convert_policy_to_notice_keep_forever_and_url_validation(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with full_db() as session:
+        policy = _policy(
+            "2026级本科生大类分流与准入实施方案",
+            source_portal="open",
+            source_url="https://open.zufe.edu.cn/26-342.pdf",
+            raw_text="浙江财经大学2026级本科生大类分流与准入实施方案正文。",
+        )
+        session.add(policy)
+        await session.commit()
+        policy_id = policy.id
+
+    async with _client(full_db) as client:
+        bad = await client.post(
+            f"/api/v1/admin/policies/{policy_id}/convert-to-notice",
+            json={"notice_type": "notice", "source_url": "javascript:alert(1)"},
+        )
+        assert bad.status_code == 422
+
+        ok = await client.post(
+            f"/api/v1/admin/policies/{policy_id}/convert-to-notice",
+            json={
+                "notice_type": "notice",
+                "source_portal": "open",
+                "is_pinned": False,
+                "keep_forever": True,
+            },
+        )
+        assert ok.status_code == 200, ok.text
+        notice_data = ok.json()["notice"]
+        assert notice_data["is_pinned"] is False
+        assert notice_data["keep_forever"] is True
+        assert notice_data["is_expired"] is False
+
+
+@pytest.mark.asyncio
+async def test_convert_policy_to_notice_migrates_policy_rule_sources(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with full_db() as session:
+        policy = _policy(
+            "2026级本科生大类分流与准入实施方案",
+            source_portal="open",
+            source_url="https://open.zufe.edu.cn/26-342-rule.pdf",
+            raw_text="实施方案表格正文内容，含准入条件与遴选依据。",
+        )
+        session.add(policy)
+        await session.flush()
+        rule = PolicyRule(
+            rule_key="major_transfer",
+            revision=1,
+            title="转专业核对",
+            scenario="major_transfer",
+            subject_scope={},
+            input_schema_json={"fields": []},
+            expression_json={"op": "all", "children": []},
+            sources_json=[
+                {
+                    "source_key": "K7368",
+                    "kind": "policy",
+                    "document_id": policy.id,
+                    "notice_id": None,
+                    "title": policy.title,
+                    "doc_number": policy.doc_number,
+                    "clause_number": None,
+                    "excerpt": "准入条件",
+                    "source_url": policy.source_url,
+                    "content_hash": policy.content_hash,
+                    "source_label": "正式方案",
+                }
+            ],
+            actions_json={},
+            status="active",
+        )
+        session.add(rule)
+        await session.commit()
+        policy_id = policy.id
+        rule_id = rule.id
+
+    async with _client(full_db) as client:
+        response = await client.post(
+            f"/api/v1/admin/policies/{policy_id}/convert-to-notice",
+            json={"notice_type": "notice", "keep_forever": True},
+        )
+        assert response.status_code == 200, response.text
+        notice_id = response.json()["notice"]["id"]
+
+    async with full_db() as session:
+        migrated_rule = await session.get(PolicyRule, rule_id)
+        notice = await session.get(NoticeSnapshot, notice_id)
+        assert migrated_rule is not None and notice is not None
+        src = migrated_rule.sources_json[0]
+        assert src["kind"] == "notice"
+        assert src["notice_id"] == notice_id
+        assert src["document_id"] is None
+        assert src["source_url"] == notice.source_url
+        assert src["content_hash"] == notice.content_hash
+        check = await check_sources_payload(session, list(migrated_rule.sources_json))
+        assert check.ok is True, check.reasons
+
+
+@pytest.mark.asyncio
+async def test_convert_notice_to_policy_migrates_policy_rule_sources(
+    full_db: async_sessionmaker[AsyncSession],
+) -> None:
+    async with full_db() as session:
+        notice = _notice(
+            "浙江财经大学本科生转专业实施办法",
+            content="第一条 为规范转专业管理，制定本办法。\n第二条 申请条件按本办法执行。",
+            source_portal="jwc",
+        )
+        session.add(notice)
+        await session.flush()
+        await replace_notice_chunks(session, notice)
+        notice.content_hash = compute_notice_content_hash(
+            notice.title,
+            notice.content,
+            notice.attachment_links,
+        )
+        rule = PolicyRule(
+            rule_key="major_transfer_notice",
+            revision=1,
+            title="转专业通知核对",
+            scenario="major_transfer",
+            subject_scope={},
+            input_schema_json={"fields": []},
+            expression_json={"op": "all", "children": []},
+            sources_json=[
+                {
+                    "source_key": "N100",
+                    "kind": "notice",
+                    "document_id": None,
+                    "notice_id": notice.id,
+                    "title": notice.title,
+                    "doc_number": None,
+                    "clause_number": "2025-10-08 通知 · 教务处说明",
+                    "excerpt": "申请条件",
+                    "source_url": notice.source_url,
+                    "content_hash": notice.content_hash,
+                    "source_label": "教务处通知",
+                }
+            ],
+            actions_json={},
+            status="active",
+        )
+        session.add(rule)
+        await session.commit()
+        notice_id = notice.id
+        rule_id = rule.id
+
+    async with _client(full_db) as client:
+        response = await client.post(
+            f"/api/v1/admin/notices/{notice_id}/convert-to-policy",
+            json={"category": "学籍管理", "status": "effective"},
+        )
+        assert response.status_code == 200, response.text
+        document_id = response.json()["document"]["id"]
+
+    async with full_db() as session:
+        migrated_rule = await session.get(PolicyRule, rule_id)
+        doc = await session.get(PolicyDocument, document_id)
+        assert migrated_rule is not None and doc is not None
+        src = migrated_rule.sources_json[0]
+        assert src["kind"] == "policy"
+        assert src["document_id"] == document_id
+        assert src["notice_id"] is None
+        assert src["source_url"] == doc.source_url
+        assert src["content_hash"] == doc.content_hash
+        assert src["clause_number"] is None
+        check = await check_sources_payload(session, list(migrated_rule.sources_json))
+        assert check.ok is True, check.reasons

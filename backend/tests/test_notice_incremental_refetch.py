@@ -285,3 +285,109 @@ def test_incremental_sync_skips_unchanged_old_notice(
     assert _status(tmp_path)["changed_urls"] == []
     item = _manifest_item(manifest_path, DETAIL_URL)
     assert item["publish_date"] == "2026-12-01"
+
+
+def test_build_seeds_since_includes_student_zone_guide_seed() -> None:
+    class _NoopFetcher:
+        def fetch(self, _url: str) -> Any:
+            raise AssertionError("仅启用 jwc 时不应抓取首页")
+
+    logger = logging.getLogger("crawl_notices")
+    seeds = crawl_notices._build_seeds(
+        "since",
+        _NoopFetcher(),  # type: ignore[arg-type]
+        logger,
+        portals=["jwc"],
+    )
+    guide_seeds = [seed for seed in seeds if seed.url == crawl_notices.JWC_GUIDE_LIST]
+    assert len(guide_seeds) == 1
+    assert guide_seeds[0].notice_type == "guide"
+    assert guide_seeds[0].max_pages == 2
+
+
+def test_matches_guide_includes_handbook_and_gpa_and_filters_forms() -> None:
+    assert crawl_notices._matches_notice_type(
+        "浙江财经大学学分绩点计算方法(含盖章版）",
+        "guide",
+        (),
+    )
+    assert crawl_notices._matches_notice_type(
+        "浙江财经大学通识课程学生手册",
+        "guide",
+        (),
+    )
+    assert not crawl_notices._matches_notice_type(
+        "在读证明模板(中英)",
+        "guide",
+        (),
+    )
+    assert not crawl_notices._matches_notice_type(
+        "浙江财经大学课程缓考申请表（2015版）",
+        "guide",
+        (),
+    )
+
+
+def test_incremental_sync_discovers_recent_guide_after_pinned_older_items(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guide_list_url = crawl_notices.JWC_GUIDE_LIST
+    guide_page2_url = "https://jwc.zufe.edu.cn/fwzq/xszq/3.htm"
+    pinned_old_url = "https://jwc.zufe.edu.cn/info/1051/7136.htm"
+    recent_flow_url = (
+        "https://jwc.zufe.edu.cn/contentdt.jsp?urltype=news.NewsContentUrl&wbtreeid=1057&wbnewsid=8401"
+    )
+    old_flow_url = (
+        "https://jwc.zufe.edu.cn/contentdt.jsp?urltype=news.NewsContentUrl&wbtreeid=1057&wbnewsid=1373"
+    )
+    page1_html = f"""
+    <html><body>
+      <ul class="news-list">
+        <li><a href="{pinned_old_url}">缓考申请注意事项 2025-03-05</a></li>
+        <li><a href="{recent_flow_url}">浙江财经大学本科生准入申请流程 2026-12-07</a></li>
+        <li><a href="{old_flow_url}">浙江财经大学课程成绩复核流程 2026-09-10</a></li>
+      </ul>
+      <a href="{guide_page2_url}">下一页</a>
+    </body></html>
+    """
+    page2_html = """
+    <html><body>
+      <ul class="news-list">
+        <li><a href="/info/1058/1382.htm">学校更名证明 2020-07-15</a></li>
+      </ul>
+    </body></html>
+    """
+    detail_html = """
+    <html><head><title>浙江财经大学本科生准入申请流程</title></head>
+    <body>
+      <div id="vsb_content">
+        <p>发布日期：2026-12-07</p>
+        <p>学生登录教务系统提交准入申请，学院完成审核后报教务处备案。</p>
+      </div>
+    </body></html>
+    """
+    calls: list[str] = []
+    responses = {
+        guide_list_url: _fetch_result(guide_list_url, page1_html),
+        guide_page2_url: _fetch_result(guide_page2_url, page2_html),
+        recent_flow_url: _fetch_result(recent_flow_url, detail_html),
+    }
+    manifest_path = _install_crawl_env(monkeypatch, tmp_path, responses, calls)
+    monkeypatch.setattr(
+        crawl_notices,
+        "_build_seeds",
+        lambda *_args, **_kwargs: [
+            ListingSeed("jwc", "学生专区", guide_list_url, notice_type="guide", max_pages=2)
+        ],
+    )
+
+    assert crawl_notices.run("since", since_date=date(2026, 12, 1)) == 0
+
+    assert recent_flow_url in calls
+    assert pinned_old_url not in calls
+    assert old_flow_url not in calls
+    item = _manifest_item(manifest_path, recent_flow_url)
+    assert item["notice_type"] == "guide"
+    assert item["publish_date"] == "2026-12-07"
+    assert _status(tmp_path)["changed_urls"] == [recent_flow_url]

@@ -113,8 +113,21 @@ NOTICE_TITLE_KEYWORDS = (
     "毕业",
     "学位",
 )
-GUIDE_TITLE_KEYWORDS = ("指南", "办理", "注意事项", "途径", "流程", "须知", "说明", "证明", "问答")
+GUIDE_TITLE_KEYWORDS = (
+    "指南",
+    "办理",
+    "注意事项",
+    "途径",
+    "流程",
+    "须知",
+    "说明",
+    "证明",
+    "问答",
+    "手册",
+    "计算方法",
+)
 FORM_TITLE_SUFFIXES = ("申请表", "登记表", "模板", "样表", "汇总表")
+TRAILING_PARENS_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
 SMOKE_GUIDE_PRIORITY = ("缓考", "成绩证明", "休学", "复学", "学籍", "成绩")
 ATTACHMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".txt"}
 DETAIL_DOCUMENT_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx"}
@@ -218,12 +231,25 @@ def _is_before_cutoff(
     notice_type: str,
     listing_date: date | None,
     cutoff_date: date | None,
+    *,
+    include_guides: bool = False,
 ) -> bool:
-    """仅 notice 类型受学期起始日期截断，guide/calendar 保持长期有效。"""
+    """默认仅 notice 受学期起始日期截断；增量模式下 guide 也参与截断。"""
 
-    if notice_type != "notice" or listing_date is None or cutoff_date is None:
+    if listing_date is None or cutoff_date is None:
         return False
-    return listing_date < cutoff_date
+    if notice_type == "notice" or (include_guides and notice_type == "guide"):
+        return listing_date < cutoff_date
+    return False
+
+
+def _strip_trailing_parens(title: str) -> str:
+    cleaned = title.strip()
+    while True:
+        updated = TRAILING_PARENS_RE.sub("", cleaned).strip()
+        if updated == cleaned:
+            return cleaned
+        cleaned = updated
 
 
 def _iso_date(value: str | None) -> date | None:
@@ -241,7 +267,11 @@ def _matches_notice_type(link_title: str, notice_type: str, title_filter: tuple[
     if notice_type == "calendar":
         return "校历" in link_title or any(token in link_title for token in title_filter)
     if notice_type == "guide":
-        if any(link_title.endswith(suffix) for suffix in FORM_TITLE_SUFFIXES):
+        normalized = _strip_trailing_parens(link_title)
+        if any(
+            link_title.endswith(suffix) or normalized.endswith(suffix)
+            for suffix in FORM_TITLE_SUFFIXES
+        ):
             return False
         return any(keyword in link_title for keyword in GUIDE_TITLE_KEYWORDS)
     return any(keyword in link_title for keyword in NOTICE_TITLE_KEYWORDS)
@@ -255,6 +285,7 @@ def _collect_candidates(
     cutoff_date: date | None = None,
     auth_state: CrawlAuthState | None = None,
     blocked_urls: set[str] | None = None,
+    include_guides_cutoff: bool = False,
 ) -> dict[str, NoticeCandidate]:
     candidates: dict[str, NoticeCandidate] = {}
     queue = [seed.url]
@@ -311,7 +342,12 @@ def _collect_candidates(
                 continue
             if link.listing_date is not None:
                 page_dates.append(link.listing_date)
-            if _is_before_cutoff(notice_type, link.listing_date, cutoff_date):
+            if _is_before_cutoff(
+                notice_type,
+                link.listing_date,
+                cutoff_date,
+                include_guides=include_guides_cutoff,
+            ):
                 stale_skipped += 1
                 continue
             candidates.setdefault(
@@ -331,7 +367,10 @@ def _collect_candidates(
 
         if (
             cutoff_date is not None
-            and notice_type == "notice"
+            and (
+                notice_type == "notice"
+                or (include_guides_cutoff and notice_type == "guide")
+            )
             and page_dates
             and all(item < cutoff_date for item in page_dates)
         ):
@@ -390,11 +429,11 @@ def _select_full_candidates(candidates: list[NoticeCandidate]) -> list[NoticeCan
 
 
 def _select_recent_candidates(candidates: list[NoticeCandidate]) -> list[NoticeCandidate]:
-    """增量模式只处理最近 N 天的 notice，按列表日期倒序排列。"""
+    """增量模式处理最近 N 天的 notice 与学生专区最新流程（guide），按列表日期倒序排列。"""
 
-    notices = [item for item in candidates if item.notice_type == "notice"]
-    notices.sort(key=lambda item: item.listing_date or "", reverse=True)
-    return notices
+    recent = [item for item in candidates if item.notice_type in {"notice", "guide"}]
+    recent.sort(key=lambda item: item.listing_date or "", reverse=True)
+    return recent
 
 
 def _select_candidates(candidates: list[NoticeCandidate], mode: str) -> list[NoticeCandidate]:
@@ -823,7 +862,7 @@ def _build_seeds(
     # 日期截断会负责停止翻页，这里给出足够页数覆盖整个学期，避免提前漏抓。
     notice_pages = 1 if smoke else 12
     xsgl_pages = 1 if smoke else 6
-    guide_pages = 1 if smoke else 6
+    guide_pages = 1 if smoke else (2 if mode == "since" else 6)
     jwc_enabled = "jwc" in active_portals
     calendar_seed = ListingSeed(
         "jwc",
@@ -897,7 +936,10 @@ def _build_seeds(
         )
     )
     leading_seeds = [calendar_seed, guide_seed] if jwc_enabled else []
-    selected = notice_seeds if mode == "since" else [*leading_seeds, *notice_seeds]
+    if mode == "since":
+        selected = [guide_seed, *notice_seeds] if jwc_enabled else notice_seeds
+    else:
+        selected = [*leading_seeds, *notice_seeds]
     return _merge_seeds(selected)
 
 
@@ -905,8 +947,14 @@ def _published_before_cutoff(
     candidate: NoticeCandidate,
     result: Any,
     cutoff_date: date | None,
+    *,
+    include_guides: bool = False,
 ) -> bool:
-    if candidate.notice_type != "notice" or cutoff_date is None:
+    if cutoff_date is None:
+        return False
+    if candidate.notice_type != "notice" and not (
+        include_guides and candidate.notice_type == "guide"
+    ):
         return False
     published = _resolve_publish_date(candidate, result.content)
     published_date = _iso_date(published)
@@ -1018,6 +1066,7 @@ def run(
                 cutoff_date=cutoff_date,
                 auth_state=auth_state,
                 blocked_urls=blocked_urls,
+                include_guides_cutoff=incremental,
             ).items():
                 existing_candidate = candidates.get(url)
                 if existing_candidate is None or NOTICE_TYPE_PRIORITY.get(
@@ -1069,7 +1118,12 @@ def run(
             try:
                 result = fetcher.fetch(candidate.url)
             except CrawlAuthExpired as exc:
-                if candidate.requires_auth:
+                is_jwc_contentdt = (
+                    candidate.portal == "jwc"
+                    and "contentdt.jsp" in candidate.url.lower()
+                    and fetcher.has_auth_session
+                )
+                if candidate.requires_auth or is_jwc_contentdt:
                     auth_state.mark_expired(str(exc.reason))
                     logger.warning(
                         "认证通知登录会话失效（%s），已跳过：%s",
@@ -1095,7 +1149,12 @@ def run(
                 logger.info("疑似栏目索引页，跳过不入清单：%s", candidate.url)
                 continue
 
-            if _published_before_cutoff(candidate, result, cutoff_date):
+            if _published_before_cutoff(
+                candidate,
+                result,
+                cutoff_date,
+                include_guides=incremental,
+            ):
                 logger.info(
                     "正文发布日期早于 %s，跳过：%s",
                     cutoff_date.isoformat(),
@@ -1105,7 +1164,7 @@ def run(
 
             if (
                 incremental
-                and candidate.notice_type == "notice"
+                and candidate.notice_type in {"notice", "guide"}
                 and not _has_publish_date(candidate, result.content)
             ):
                 logger.info(

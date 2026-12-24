@@ -14,11 +14,13 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 
 import { deleteNotice } from '@/api/admin'
+import type { ContentConversionResponse } from '@/api/admin'
 import { listNotices } from '@/api/notices'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
+import NoticeConvertDialog from '@/components/notice/NoticeConvertDialog.vue'
 import NoticeFormDialog from '@/components/notice/NoticeFormDialog.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
 import type {
@@ -103,6 +105,8 @@ const workspaceRef = ref<HTMLElement | null>(null)
 const readerBodyRef = ref<HTMLElement | null>(null)
 const noticeFormVisible = ref(false)
 const editingNotice = ref<NoticeListItem | null>(null)
+const convertDialogVisible = ref(false)
+const convertingNotice = ref<NoticeListItem | null>(null)
 const deletingNotice = ref(false)
 let searchTimer: number | undefined
 let loadRequestSeq = 0
@@ -650,6 +654,31 @@ function openEditNotice(): void {
   noticeFormVisible.value = true
 }
 
+function openConvertNotice(): void {
+  if (!selectedNotice.value) {
+    return
+  }
+  convertingNotice.value = selectedNotice.value
+  convertDialogVisible.value = true
+}
+
+async function handleNoticeConverted(
+  _response: ContentConversionResponse,
+): Promise<void> {
+  convertingNotice.value = null
+  freshness.bumpNotices()
+  freshness.bumpPolicies()
+  freshness.bumpProcesses()
+  freshness.bumpAssistanceRules()
+  seenNoticesVersion.value = freshness.noticesVersion
+  if (result.value.items.length === 1 && result.value.page > 1) {
+    result.value.page -= 1
+  }
+  selectedNoticeId.value = null
+  syncSelectedQuery()
+  await loadNotices()
+}
+
 async function handleNoticeSaved(
   notice: NoticeListItem,
   mode: 'create' | 'edit',
@@ -1107,6 +1136,13 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                   </button>
                   <button
                     type="button"
+                    class="reader-admin"
+                    @click="openConvertNotice"
+                  >
+                    转为政策
+                  </button>
+                  <button
+                    type="button"
                     class="reader-admin is-danger"
                     :disabled="deletingNotice"
                     @click="removeSelectedNotice"
@@ -1197,6 +1233,11 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
       v-model="noticeFormVisible"
       :notice="editingNotice"
       @saved="handleNoticeSaved"
+    />
+    <NoticeConvertDialog
+      v-model="convertDialogVisible"
+      :notice="convertingNotice"
+      @converted="handleNoticeConverted"
     />
   </section>
 </template>

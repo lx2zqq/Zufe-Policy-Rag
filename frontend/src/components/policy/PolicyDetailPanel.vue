@@ -40,6 +40,7 @@ const emit = defineEmits<{
   'open-document': [docId: number]
   'compare-relation': [relation: PolicyRelationLink]
   edit: []
+  convert: []
   'manage-relations': []
   delete: []
 }>()
@@ -225,6 +226,9 @@ watch(
           <template v-if="isAdmin">
             <button type="button" class="reader-admin" @click="emit('edit')">
               编辑
+            </button>
+            <button type="button" class="reader-admin" @click="emit('convert')">
+              转为通知
             </button>
             <button
               type="button"

@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { LocationQuery } from 'vue-router'
 
 import { deletePolicy } from '@/api/admin'
+import type { ContentConversionResponse } from '@/api/admin'
 import {
   comparePolicies,
   getPolicy,
@@ -30,6 +31,7 @@ import type {
   PolicyStatus,
 } from '@/api/policies'
 import PolicyCatalogPanel from '@/components/policy/PolicyCatalogPanel.vue'
+import PolicyConvertDialog from '@/components/policy/PolicyConvertDialog.vue'
 import PolicyDetailPanel from '@/components/policy/PolicyDetailPanel.vue'
 import PolicyDiffPanel from '@/components/policy/PolicyDiffPanel.vue'
 import PolicyEditDialog from '@/components/policy/PolicyEditDialog.vue'
@@ -104,6 +106,10 @@ const loadingDocId = ref<number | null>(null)
 const uploadDialogVisible = ref(false)
 const editDialogVisible = ref(false)
 const editTarget = ref<PolicyListItem | null>(null)
+const convertDialogVisible = ref(false)
+const convertTarget = ref<PolicyListItem | null>(null)
+const convertRelationCount = ref(0)
+const convertChunkCount = ref(0)
 let searchTimer: number | undefined
 let locatingDocId: number | null = null
 // 递增请求序号：筛选与详情快速切换时，只接受最后一次请求的响应。
@@ -1269,6 +1275,56 @@ function openEditDialog(): void {
   editDialogVisible.value = true
 }
 
+function openConvertDialog(): void {
+  const current = detail.value
+  if (!current) {
+    return
+  }
+  convertTarget.value = current.document
+  convertRelationCount.value = current.relations.length
+  convertChunkCount.value = current.chunks.length
+  convertDialogVisible.value = true
+}
+
+async function handlePolicyConverted(
+  _response: ContentConversionResponse,
+): Promise<void> {
+  const removedId = convertTarget.value?.id ?? detail.value?.document.id
+  convertTarget.value = null
+  convertRelationCount.value = 0
+  convertChunkCount.value = 0
+  if (removedId !== undefined) {
+    delete policyCache[removedId]
+    compareOldOptions.value = compareOldOptions.value.filter(
+      (item) => item.id !== removedId,
+    )
+    compareNewOptions.value = compareNewOptions.value.filter(
+      (item) => item.id !== removedId,
+    )
+    if (compareOldId.value === removedId) {
+      compareOldId.value = null
+    }
+    if (compareNewId.value === removedId) {
+      compareNewId.value = null
+    }
+  }
+  resetComparison()
+  detailRequestSeq += 1
+  loadingDocId.value = null
+  detailLoading.value = false
+  detailError.value = ''
+  detail.value = null
+  if (result.value.items.length === 1 && result.value.page > 1) {
+    result.value.page -= 1
+  }
+  markLocalPolicyChange()
+  freshness.bumpNotices()
+  freshness.bumpProcesses()
+  freshness.bumpAssistanceRules()
+  await loadPolicyMeta()
+  await loadPolicies({ syncSelection: true, forceSelectFirst: true })
+}
+
 function openRelationsManager(): void {
   void router.push({ path: '/admin', query: { tab: 'relations' } })
 }
@@ -1426,6 +1482,7 @@ async function handlePolicyDelete(): Promise<void> {
               @open-document="openDetail"
               @compare-relation="compareFromRelation"
               @edit="openEditDialog"
+              @convert="openConvertDialog"
               @manage-relations="openRelationsManager"
               @delete="handlePolicyDelete"
             />
@@ -1487,6 +1544,13 @@ async function handlePolicyDelete(): Promise<void> {
       v-model="editDialogVisible"
       :policy="editTarget"
       @updated="handlePolicyUpdated"
+    />
+    <PolicyConvertDialog
+      v-model="convertDialogVisible"
+      :policy="convertTarget"
+      :relation-count="convertRelationCount"
+      :chunk-count="convertChunkCount"
+      @converted="handlePolicyConverted"
     />
   </section>
 </template>
