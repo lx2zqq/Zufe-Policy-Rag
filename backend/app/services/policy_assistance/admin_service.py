@@ -25,12 +25,13 @@ from app.services.policy_assistance.source_checker import (
 
 
 def _format_source_reason_for_display(reason: str) -> str:
-    """将来源校验原因转换为面向管理员的通俗中文说明。"""
+    """兼容历史规则复核提示中的英文状态词与旧字段表述。"""
 
     return (
         reason.replace("效力状态已变更为 repealed", "已废止")
         .replace("效力状态已变更为 pending_review", "处于待审核状态")
         .replace("（content_hash 变更）", "（正文内容已更新）")
+        .replace("已标记过期", "已归入往期归档")
     )
 
 
@@ -141,14 +142,14 @@ async def create_or_clone_rule(
         target_process_id = process_id if process_id_set else base.process_id
     else:
         missing = [
-            name
-            for name, val in (
-                ("rule_key", rule_key),
-                ("title", title),
-                ("scenario", scenario),
-                ("input_schema_json", input_schema_json),
-                ("expression_json", expression_json),
-                ("sources_json", sources_json),
+            label
+            for label, val in (
+                ("规则标识", rule_key),
+                ("规则标题", title),
+                ("适用场景", scenario),
+                ("表单填写项配置", input_schema_json),
+                ("核对条件配置", expression_json),
+                ("关联政策与通知", sources_json),
             )
             if val is None or (isinstance(val, str) and not val.strip())
         ]
@@ -156,7 +157,7 @@ async def create_or_clone_rule(
             raise AppError(
                 422,
                 "RULE_FIELDS_REQUIRED",
-                f"新建规则缺少必填字段：{', '.join(missing)}",
+                f"新建规则缺少必填字段：{'、'.join(missing)}",
             )
         assert rule_key is not None and title is not None and scenario is not None
         assert (

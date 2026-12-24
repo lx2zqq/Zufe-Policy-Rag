@@ -203,6 +203,18 @@ def _notice_item(notice: NoticeSnapshot) -> NoticeListItem:
     )
 
 
+_NOTICE_UPDATE_FIELD_LABELS = {
+    "title": "通知标题",
+    "notice_type": "通知类型",
+    "source_portal": "来源渠道",
+    "source_url": "来源链接",
+    "attachment_links": "附件链接",
+    "is_expired": "归档状态",
+    "is_pinned": "置顶状态",
+    "keep_forever": "长期有效标记",
+}
+
+
 def _admin_user_item(
     user: User,
     *,
@@ -320,9 +332,13 @@ async def upload_policy(
     try:
         raw_metadata = json.loads(metadata or "{}")
     except json.JSONDecodeError as exc:
-        raise AppError(422, "INVALID_METADATA", "metadata 必须是合法 JSON") from exc
+        raise AppError(
+            422,
+            "INVALID_METADATA",
+            "元数据格式不正确，请检查后重试",
+        ) from exc
     if not isinstance(raw_metadata, dict):
-        raise AppError(422, "INVALID_METADATA", "metadata 必须是 JSON 对象")
+        raise AppError(422, "INVALID_METADATA", "元数据格式不正确，应为对象结构")
     try:
         upload_metadata = PolicyUploadMetadata.model_validate(raw_metadata)
     except ValidationError as exc:
@@ -1280,7 +1296,7 @@ async def create_notice(
 @router.patch(
     "/notices/{notice_id}",
     response_model=NoticeUpdateResponse,
-    summary="标记通知过期或修正通知元数据",
+    summary="修改通知归档状态或修正通知元数据",
 )
 async def patch_notice(
     notice_id: int,
@@ -1296,7 +1312,7 @@ async def patch_notice(
     if "source_url" in payload.model_fields_set:
         source_url = payload.source_url
         if source_url is None:
-            raise AppError(422, "INVALID_NOTICE_FIELD", "source_url 不能置空")
+            raise AppError(422, "INVALID_NOTICE_FIELD", "来源链接不能置空")
         conflict = await db.scalar(
             select(NoticeSnapshot.id)
             .where(
@@ -1327,7 +1343,12 @@ async def patch_notice(
             "keep_forever",
         }:
             if value is None:
-                raise AppError(422, "INVALID_NOTICE_FIELD", f"{field_name} 不能置空")
+                field_label = _NOTICE_UPDATE_FIELD_LABELS.get(field_name, "该字段")
+                raise AppError(
+                    422,
+                    "INVALID_NOTICE_FIELD",
+                    f"{field_label}不能置空",
+                )
         if field_name == "attachment_links":
             # JSON 列只接受原生 dict/list，不能直接写入 Pydantic 模型对象。
             value = [
@@ -1335,7 +1356,7 @@ async def patch_notice(
                 for link in value
             ]
         if field_name == "is_expired":
-            # 手工修改过期状态时写覆盖值，避免后续同步按规则自动改写。
+            # 手工调整归档状态时写覆盖值，避免后续同步按规则自动改写。
             notice.is_expired_override = value
         if field_name in {"title", "content", "attachment_links"}:
             if value != getattr(notice, field_name):

@@ -102,6 +102,7 @@ function formatSourceReason(reason: string): string {
     .replaceAll('效力状态已变更为 repealed', '已废止')
     .replaceAll('效力状态已变更为 pending_review', '处于待审核状态')
     .replaceAll('（content_hash 变更）', '（正文内容已更新）')
+    .replaceAll('已标记过期', '已归入往期归档')
 }
 
 function parseInputFields(rule: AdminRuleItem | null): InputFieldSpec[] {
@@ -364,13 +365,13 @@ function parseJsonField(raw: string, label: string, expectArray = false): unknow
   try {
     parsed = JSON.parse(raw)
   } catch {
-    throw new Error(`${label} 不是合法的 JSON`)
+    throw new Error(`${label} 格式不正确，请检查括号与引号是否完整`)
   }
   if (expectArray && !Array.isArray(parsed)) {
-    throw new Error(`${label} 必须为 JSON 数组`)
+    throw new Error(`${label} 格式不正确，应使用方括号 [ ] 表示列表`)
   }
   if (!expectArray && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
-    throw new Error(`${label} 必须为 JSON 对象`)
+    throw new Error(`${label} 格式不正确，应使用花括号 { } 表示配置项`)
   }
   return parsed
 }
@@ -393,22 +394,25 @@ async function handleSaveRule(): Promise<void> {
     if (editMode.value === 'create' && !form.rule_key.trim()) {
       throw new Error('请在「详细规则配置」中填写规则标识')
     }
-    subjectScope = parseJsonField(form.subject_scope_text, 'subject_scope') as Record<
+    subjectScope = parseJsonField(form.subject_scope_text, '适用对象范围') as Record<
       string,
       unknown
     >
-    inputSchema = parseJsonField(form.input_schema_text, 'input_schema_json') as Record<
+    inputSchema = parseJsonField(form.input_schema_text, '表单填写项配置') as Record<
       string,
       unknown
     >
-    expression = parseJsonField(form.expression_text, 'expression_json') as Record<
+    expression = parseJsonField(form.expression_text, '核对条件配置') as Record<
       string,
       unknown
     >
-    sources = parseJsonField(form.sources_text, 'sources_json', true) as Array<
+    sources = parseJsonField(form.sources_text, '关联政策与通知', true) as Array<
       Record<string, unknown>
     >
-    actions = parseJsonField(form.actions_text, 'actions_json') as Record<string, unknown>
+    actions = parseJsonField(form.actions_text, '核对结果与提示配置') as Record<
+      string,
+      unknown
+    >
   } catch (err) {
     editError.value = err instanceof Error ? err.message : '表单校验失败'
     return
@@ -896,7 +900,7 @@ async function handleDelete(rule: AdminRuleItem): Promise<void> {
           <p class="rule-meta">更新时间：{{ formatDateTime(rule.updated_at) }}</p>
 
           <p v-if="rule.review_note" class="review-note">
-            复核提示：{{ rule.review_note }}
+            复核提示：{{ formatSourceReason(rule.review_note) }}
           </p>
           <p v-else-if="!rule.source_check_ok && rule.source_check_reasons.length" class="review-note">
             来源检测：{{ rule.source_check_reasons.map(formatSourceReason).join('；') }}
@@ -1000,7 +1004,7 @@ async function handleDelete(rule: AdminRuleItem): Promise<void> {
           <summary>详细规则配置</summary>
           <div class="advanced-body">
             <div class="form-field">
-              <label>规则标识（rule_key）</label>
+              <label>规则标识</label>
               <el-input
                 v-model="form.rule_key"
                 :disabled="editMode === 'edit'"
@@ -1009,27 +1013,27 @@ async function handleDelete(rule: AdminRuleItem): Promise<void> {
             </div>
 
             <div class="form-field">
-              <label>输入表单定义（input_schema_json）</label>
+              <label>表单填写项配置</label>
               <el-input v-model="form.input_schema_text" type="textarea" :rows="5" />
             </div>
 
             <div class="form-field">
-              <label>受限条件树（expression_json）</label>
+              <label>核对条件配置</label>
               <el-input v-model="form.expression_text" type="textarea" :rows="6" />
             </div>
 
             <div class="form-field">
-              <label>依据来源绑定（sources_json）</label>
+              <label>关联政策与通知</label>
               <el-input v-model="form.sources_text" type="textarea" :rows="5" />
             </div>
 
             <div class="form-field">
-              <label>分支动作与提示模板（actions_json）</label>
+              <label>核对结果与提示配置</label>
               <el-input v-model="form.actions_text" type="textarea" :rows="4" />
             </div>
 
             <div class="form-field">
-              <label>适用对象元数据（subject_scope）</label>
+              <label>适用对象范围</label>
               <el-input v-model="form.subject_scope_text" type="textarea" :rows="2" />
             </div>
           </div>

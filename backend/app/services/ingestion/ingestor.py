@@ -102,8 +102,8 @@ def is_notice_expired(
 
     - notice：发布日期超过 365 天，或年份早于当前年份 - 1；
     - calendar：标题/正文中的学年结束年份早于当前年份；
-    - guide：长期办事指南默认不过期，人工显式标记仍由调用方保留；
-    - 长期保留材料不参与自动过期判定。
+    - guide：指南类通知默认长期有效、不参与自动归档，人工显式标记仍由调用方保留；
+    - 长期有效材料不参与自动归档判定。
     """
 
     if keep_forever:
@@ -710,7 +710,7 @@ async def _upsert_notice_item(
     elif existing is not None:
         keep_forever = bool(existing.keep_forever)
     else:
-        # 兼容旧版清单：历史上仅用 is_pinned 表示长期保留。
+        # 兼容旧版清单：历史上仅用 is_pinned 表示长期有效。
         keep_forever = is_pinned
     manifest_override_raw = item.get("is_expired_override")
     manifest_override = (
@@ -723,7 +723,7 @@ async def _upsert_notice_item(
         publish_date=publish_date,
         keep_forever=keep_forever,
     )
-    # 人工标记/归档的覆盖值优先；override 为 None 时按规则正常自动过期。
+    # 人工归档/恢复有效的覆盖值优先；override 为 None 时按规则自动判定归档状态。
     existing_override = existing.is_expired_override if existing is not None else None
     expired_override = (
         existing_override if existing_override is not None else manifest_override

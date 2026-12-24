@@ -15,6 +15,10 @@ from app.models.policy import PolicyChunk, PolicyDocument
 from app.services.ingestion.notice_hash import compute_notice_content_hash
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_POLICY_STATUS_LABELS = {
+    "repealed": "已废止",
+    "pending_review": "处于待审核状态",
+}
 
 
 def _normalize_clause(value: str | None) -> str:
@@ -94,7 +98,7 @@ async def check_sources_payload(
         if kind == "policy":
             doc_id = src.get("document_id")
             if doc_id is None:
-                reason = f"来源 {title} 尚未绑定政策文档 ID"
+                reason = f"来源 {title} 尚未绑定政策文档"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
@@ -105,13 +109,14 @@ async def check_sources_payload(
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
             if doc.status != "effective":
-                reason = f"政策《{doc.title}》效力状态已变更为 {doc.status}"
+                status_label = _POLICY_STATUS_LABELS.get(doc.status, "状态异常")
+                reason = f"政策《{doc.title}》{status_label}"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
             expected_hash = src.get("content_hash")
             if expected_hash and doc.content_hash != expected_hash:
-                reason = f"政策《{doc.title}》正文内容已修订（content_hash 变更）"
+                reason = f"政策《{doc.title}》正文内容已更新"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
@@ -132,7 +137,7 @@ async def check_sources_payload(
         elif kind == "notice":
             notice_id = src.get("notice_id")
             if notice_id is None:
-                reason = f"来源 {title} 尚未绑定通知 ID"
+                reason = f"来源 {title} 尚未绑定通知"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
@@ -143,7 +148,7 @@ async def check_sources_payload(
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
             if notice.is_expired and not notice.keep_forever:
-                reason = f"关联通知《{notice.title}》已标记过期"
+                reason = f"关联通知《{notice.title}》已归入往期归档"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
@@ -156,9 +161,7 @@ async def check_sources_payload(
                     notice.attachment_links,
                 )
                 if actual_hash != expected_hash:
-                    reason = (
-                        f"关联通知《{notice.title}》正文内容已修订（content_hash 变更）"
-                    )
+                    reason = f"关联通知《{notice.title}》正文内容已更新"
                     reasons.append(reason)
                     details.append(
                         {"source_key": source_key, "ok": False, "reason": reason}
@@ -166,7 +169,7 @@ async def check_sources_payload(
                     continue
             details.append({"source_key": source_key, "ok": True, "reason": None})
         else:
-            reason = f"来源 {source_key} 类型非法：{kind}"
+            reason = f"来源 {title} 类型非法：{kind}"
             reasons.append(reason)
             details.append({"source_key": source_key, "ok": False, "reason": reason})
 

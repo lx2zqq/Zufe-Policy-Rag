@@ -58,7 +58,7 @@ async def list_scenarios(
 @router.get(
     "/assistance/scenarios/{rule_key}/schema",
     response_model=ScenarioSchemaResponse,
-    summary="获取核对场景输入表单 Schema 与依据来源",
+    summary="获取核对场景填写项配置与依据来源",
 )
 async def get_assistance_schema(
     rule_key: str,

@@ -831,6 +831,7 @@ async def test_enable_archived_rule_lifecycle_conflicts_and_source_checks(
     )
     assert notice_expired_err.status_code == 409
     assert notice_expired_err.json()["code"] == "RULE_SOURCES_INVALID"
+    assert "已归入往期归档" in notice_expired_err.json()["message"]
 
     async with phase2_db() as session:
         notice = await session.get(NoticeSnapshot, seeded["notice_7136_id"])

@@ -144,7 +144,7 @@ zufe-policy-rag/
 
 ### 6.2 引用校验与风控（Citation Grounding）
 
-- 生成提示词强制要求：仅依据给定编号证据 `[1]`, `[2]` 作答；每个关键结论后必须附带证据编号与来源类型；证据不足、版本冲突或通知已过期时必须明确说明局限或拒答。
+- 生成提示词强制要求：仅依据给定编号证据 `[1]`, `[2]` 作答；每个关键结论后必须附带证据编号与来源类型；证据不足、版本冲突或通知已归入往期归档时必须明确说明局限或拒答。
 - **后置引用校验器**：解析回答中的所有 `[n]` 引用标记，校验以下规则：
   1. 引用编号不得越界（必须属于本次传入的证据列表）。
   2. 关键事实句若完全缺失有效引用，触发告警标记（或在非流式/二次校验模式下提示“部分结论缺少原文支撑”）。
@@ -200,10 +200,10 @@ zufe-policy-rag/
 | `GET` | `/policies` | 分页浏览/搜索政策文档（支持按分类、效力状态、来源过滤） |
 | `GET` | `/policies/{doc_id}` | 查看单份政策详情、条款列表与版本关系链 |
 | `GET` | `/policies/compare` | 对比两份政策版本（`old_doc_id`, `new_doc_id`），返回条款差异 |
-| `GET` | `/notices` | 查询时效通知、办事指南与校历快照列表；`exclude_calendar=true` 可排除右侧常驻校历；`semester_only=true`（默认）只保留本学期通知，指南/校历不受日期截断 |
+| `GET` | `/notices` | 查询通知与校历快照列表；`exclude_calendar=true` 可排除右侧常驻校历；`semester_only=true`（默认）只保留本学期通知，长期有效通知与校历不受日期截断 |
 | `GET` | `/processes` | 查询办事流程结构化清单 |
 | `GET` | `/assistance/scenarios` | 查询已激活的公开核对场景目录（可匿名访问，不含个人数据） |
-| `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取指定核对场景的输入表单 Schema 与公开来源依据（需登录） |
+| `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取指定核对场景的填写项配置与公开来源依据（需登录） |
 | `POST` | `/assistance/preview` | 实时确定性条件试算（不落库，禁止输出 `eligible`） |
 | `POST` | `/assistance/evaluations` | 保存核对报告与当时规则快照（可选关联本人 `qa_record_id`） |
 | `GET` | `/assistance/evaluations` | 获取当前用户的历史核对报告列表 |
@@ -231,10 +231,10 @@ zufe-policy-rag/
 | `POST` | `/admin/notices/refresh` | 触发白名单栏目通知/校历快照抓取与更新 |
 | `GET` | `/admin/notices/sync-status` | 通知同步状态（上次同步/成功日期/新增更新数/`auth_expired`） |
 | `POST` | `/admin/notices/sync` | 立即执行通知增量或本学期全量同步（抓取→图片解析→向量化→BM25） |
-| `PATCH` | `/admin/notices/{notice_id}` | 手动标记通知过期或修正元数据 |
+| `PATCH` | `/admin/notices/{notice_id}` | 修改通知归档状态或修正元数据 |
 | `GET` | `/admin/feedbacks` | 查看学生反馈列表 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈，标记核验/解决状态 |
-| `GET` | `/admin/health-report` | 知识库健康检查（待核验文档数、废止文档数、过期通知数、缺失向量片段数、BM25 同步状态与待处理反馈数） |
+| `GET` | `/admin/health-report` | 知识库健康检查（待核验文档数、废止文档数、往期归档通知数、缺失向量片段数、BM25 同步状态与待处理反馈数） |
 | `GET` | `/admin/assistance/rules` | 查询全部核对规则与版本状态（Phase 2 启用） |
 | `POST` | `/admin/assistance/rules` | 新建规则或基于旧版复制草稿（Phase 2 启用） |
 | `PATCH` | `/admin/assistance/rules/{id}` | 编辑草稿或 `needs_review` 规则（Phase 2 启用） |

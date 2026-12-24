@@ -24,6 +24,25 @@ CREDIT_FLOOR_REQUIRED_PARAMS = ("C", "T", "P", "L", "K")
 # 限制数值字段量级与有效数字位数，避免极端输入进入 Decimal 运算导致异常。
 MAX_DECIMAL_ADJUSTED = 12
 MAX_DECIMAL_DIGITS = 20
+_OP_LABELS = {
+    "all": "全部满足",
+    "any": "任一满足",
+    "not": "不满足",
+    "eq": "等于",
+    "in": "属于",
+    "gte": "大于等于",
+    "lte": "小于等于",
+    "manual_review": "人工复核",
+    "credit_floor_met": "学分下限核验",
+}
+
+
+def _op_label(op: str) -> str:
+    return _OP_LABELS.get(op, "未知条件")
+
+
+def _condition_context(node: ConditionNode) -> str:
+    return f"核对条件「{node.condition_key or _op_label(node.op)}」"
 
 
 def _raise_rule_error(message: str, detail: Any = None) -> None:
@@ -44,20 +63,20 @@ def validate_rule_definition(
     sources_json: list[dict[str, Any]],
     actions_json: dict[str, Any],
 ) -> tuple[RuleInputSchema, ConditionNode, list[RuleSourceSpec], RuleActionsSpec]:
-    """校验规则输入 Schema、受限条件树、来源清单与动作模板的完整性。"""
+    """校验规则填写项配置、核对条件、来源清单与结果提示的完整性。"""
 
     try:
         input_schema = RuleInputSchema.model_validate(input_schema_json)
     except ValidationError as exc:
-        _raise_rule_error("输入表单 Schema 校验失败", _format_pydantic_errors(exc))
+        _raise_rule_error("表单填写项配置校验失败", _format_pydantic_errors(exc))
 
     try:
         expression = ConditionNode.model_validate(expression_json)
     except ValidationError as exc:
-        _raise_rule_error("条件树表达式校验失败", _format_pydantic_errors(exc))
+        _raise_rule_error("核对条件配置校验失败", _format_pydantic_errors(exc))
 
     if not isinstance(sources_json, list):
-        _raise_rule_error("sources_json 必须为列表")
+        _raise_rule_error("关联政策与通知配置格式不正确，应为列表")
     sources: list[RuleSourceSpec] = []
     for idx, raw_source in enumerate(sources_json):
         try:
@@ -71,25 +90,29 @@ def validate_rule_definition(
     try:
         actions = RuleActionsSpec.model_validate(actions_json)
     except ValidationError as exc:
-        _raise_rule_error("推荐动作配置校验失败", _format_pydantic_errors(exc))
+        _raise_rule_error("核对结果与提示配置校验失败", _format_pydantic_errors(exc))
 
     field_keys: set[str] = set()
     field_map: dict[str, InputFieldSpec] = {}
     for field in input_schema.fields:
         if field.key in field_keys:
-            _raise_rule_error(f"输入字段 key 重复：{field.key}")
+            _raise_rule_error(f"表单填写项标识重复：{field.key}")
         field_keys.add(field.key)
         field_map[field.key] = field
         if field.type == "select" and not field.options:
-            _raise_rule_error(f"下拉字段 {field.key} 缺少 options")
+            _raise_rule_error(f"下拉字段「{field.key}」缺少可选项")
 
     for field in input_schema.fields:
-        _validate_predicates(field.visible_when, field_keys, context=f"field:{field.key}")
+        _validate_predicates(
+            field.visible_when,
+            field_keys,
+            context=f"表单填写项「{field.key}」",
+        )
 
     source_keys: set[str] = set()
     for src in sources:
         if src.source_key in source_keys:
-            _raise_rule_error(f"来源 source_key 重复：{src.source_key}")
+            _raise_rule_error(f"来源标识重复：{src.source_key}")
         source_keys.add(src.source_key)
 
     seen_condition_keys: set[str] = set()
@@ -106,31 +129,31 @@ def validate_rule_definition(
         _validate_predicates(
             branch.when_inputs,
             field_keys,
-            context=f"action_branch:{branch.branch_key}",
+            context=f"结果分支「{branch.branch_key}」",
         )
         for cond_key in branch.when_conditions:
             if cond_key not in seen_condition_keys:
                 _raise_rule_error(
-                    f"动作分支 {branch.branch_key} 引用了未知 condition_key：{cond_key}"
+                    f"结果分支「{branch.branch_key}」引用了未知条件标识：{cond_key}"
                 )
         for item in branch.items:
             _ensure_sources_exist(
                 item.source_keys,
                 source_keys,
-                context=f"action_item:{item.item_key}",
+                context=f"结果项「{item.item_key}」",
             )
         for note in branch.advisory_notes:
             _ensure_sources_exist(
                 note.source_keys,
                 source_keys,
-                context=f"advisory_note:{note.note_key}",
+                context=f"补充提示「{note.note_key}」",
             )
 
     for note in actions.advisory_notes:
         _ensure_sources_exist(
             note.source_keys,
             source_keys,
-            context=f"advisory_note:{note.note_key}",
+            context=f"补充提示「{note.note_key}」",
         )
 
     return input_schema, expression, sources, actions
@@ -144,9 +167,9 @@ def _validate_predicates(
 ) -> None:
     for pred in predicates:
         if pred.field not in field_keys:
-            _raise_rule_error(f"{context} 引用了未定义字段：{pred.field}")
+            _raise_rule_error(f"{context} 引用了未定义的表单项：{pred.field}")
         if pred.op == "in" and not isinstance(pred.value, list):
-            _raise_rule_error(f"{context} 的 in 谓词要求列表值：{pred.field}")
+            _raise_rule_error(f"{context} 的属于判断要求填写多个可选值：{pred.field}")
 
 
 def _ensure_sources_exist(
@@ -157,7 +180,7 @@ def _ensure_sources_exist(
 ) -> None:
     for key in keys:
         if key not in source_keys:
-            _raise_rule_error(f"{context} 引用了未知 source_key：{key}")
+            _raise_rule_error(f"{context} 引用了未关联的来源：{key}")
 
 
 def _validate_condition_node(
@@ -168,33 +191,38 @@ def _validate_condition_node(
     seen_condition_keys: set[str],
     credit_param_sets: list[dict[str, str]],
 ) -> None:
+    condition_context = _condition_context(node)
     _validate_predicates(
         node.when,
         set(field_map),
-        context=f"condition:{node.condition_key or node.op}",
+        context=condition_context,
     )
     _ensure_sources_exist(
         node.source_keys,
         source_keys,
-        context=f"condition:{node.condition_key or node.op}",
+        context=condition_context,
     )
     _ensure_sources_exist(
         node.conflict_source_keys,
         source_keys,
-        context=f"conflict:{node.condition_key or node.op}",
+        context=f"{condition_context}的冲突来源",
     )
 
     if node.condition_key:
         if node.condition_key in seen_condition_keys:
-            _raise_rule_error(f"condition_key 重复：{node.condition_key}")
+            _raise_rule_error(f"条件标识重复：{node.condition_key}")
         seen_condition_keys.add(node.condition_key)
 
     if node.op in ALLOWED_LOGIC_OPS:
         if node.op in {"all", "any"}:
             if not node.children:
-                _raise_rule_error(f"逻辑节点 {node.op} 必须包含至少一个子节点")
+                _raise_rule_error(
+                    f"逻辑组合「{_op_label(node.op)}」必须包含至少一个子条件"
+                )
             if node.child is not None:
-                _raise_rule_error(f"逻辑节点 {node.op} 不能使用 child 字段")
+                _raise_rule_error(
+                    f"逻辑组合「{_op_label(node.op)}」应使用子条件列表，不能填写单一子条件"
+                )
             for child in node.children:
                 _validate_condition_node(
                     child,
@@ -205,9 +233,9 @@ def _validate_condition_node(
                 )
         else:
             if node.child is None:
-                _raise_rule_error("逻辑节点 not 必须包含 child")
+                _raise_rule_error("逻辑组合「不满足」必须包含单一子条件")
             if node.children:
-                _raise_rule_error("逻辑节点 not 不能使用 children")
+                _raise_rule_error("逻辑组合「不满足」不能同时配置多个子条件")
             _validate_condition_node(
                 node.child,
                 field_map=field_map,
@@ -218,45 +246,45 @@ def _validate_condition_node(
         return
 
     if node.op not in ALLOWED_LEAF_OPS:
-        _raise_rule_error(f"不支持的算子：{node.op}")
+        _raise_rule_error(f"不支持的核对条件类型：{node.op}")
 
     if not node.condition_key or not node.label:
-        _raise_rule_error(f"叶子节点 {node.op} 必须提供 condition_key 与 label")
+        _raise_rule_error(
+            f"单项核对条件「{_op_label(node.op)}」必须填写条件标识与条件名称"
+        )
 
     if node.op == "manual_review":
         if node.field is not None and node.field not in field_map:
-            _raise_rule_error(f"节点 {node.condition_key} 引用了未定义字段：{node.field}")
+            _raise_rule_error(f"{condition_context}引用了未定义的表单项：{node.field}")
         return
 
     if node.op == "credit_floor_met":
         missing_params = [k for k in CREDIT_FLOOR_REQUIRED_PARAMS if k not in node.params]
         if missing_params:
             _raise_rule_error(
-                f"credit_floor_met 节点 {node.condition_key} 缺少参数：{', '.join(missing_params)}"
+                f"{condition_context}缺少必要参数：{'、'.join(missing_params)}"
             )
         for param_name, field_key in node.params.items():
             if param_name not in CREDIT_FLOOR_REQUIRED_PARAMS:
                 _raise_rule_error(
-                    f"credit_floor_met 节点 {node.condition_key} 包含未知参数：{param_name}"
+                    f"{condition_context}包含未识别参数：{param_name}"
                 )
             if field_key not in field_map:
                 _raise_rule_error(
-                    f"credit_floor_met 节点 {node.condition_key} 引用了未定义字段：{field_key}"
+                    f"{condition_context}引用了未定义的表单项：{field_key}"
                 )
         credit_param_sets.append(dict(node.params))
         return
 
     if not node.field or node.field not in field_map:
-        _raise_rule_error(f"节点 {node.condition_key} 引用了未定义字段：{node.field}")
+        _raise_rule_error(f"{condition_context}引用了未定义的表单项：{node.field}")
     if node.op == "in" and not isinstance(node.value, list):
-        _raise_rule_error(f"节点 {node.condition_key} 的 in 算子要求列表期望值")
+        _raise_rule_error(f"{condition_context}的属于判断要求填写多个可选值")
     if node.op in {"gte", "lte"}:
         try:
             Decimal(str(node.value))
         except (InvalidOperation, ValueError, TypeError) as exc:
-            _raise_rule_error(
-                f"节点 {node.condition_key} 的 {node.op} 算子要求数值期望值"
-            )
+            _raise_rule_error(f"{condition_context}的上下限判断要求填写数值")
             raise exc
 
 
@@ -318,7 +346,7 @@ def validate_user_input(
     """严格校验学生填写条件，区分 False / 0 / None，拦截非法与矛盾数据。"""
 
     if not isinstance(raw_input, dict):
-        raise AppError(422, "INVALID_INPUT", "输入条件必须为 JSON 对象")
+        raise AppError(422, "INVALID_INPUT", "填写内容格式不正确")
 
     field_map = {field.key: field for field in input_schema.fields}
     unknown = [key for key in raw_input if key not in field_map]
@@ -326,7 +354,7 @@ def validate_user_input(
         raise AppError(
             422,
             "INVALID_INPUT",
-            f"存在未定义的输入字段：{', '.join(unknown)}",
+            f"存在未定义的填写项：{'、'.join(unknown)}",
             detail=[{"field": key, "message": "不允许的字段"} for key in unknown],
         )
 

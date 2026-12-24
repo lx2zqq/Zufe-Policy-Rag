@@ -582,7 +582,7 @@ Invoke-RestMethod -Method Post -Uri "$base/admin/notices/sync" `
 | `VersionCompareView.vue` | 效力/来源/分类/关键词筛选与分页；政策详情与完整条款；废止关系链；手动双选与关系链一键对比；左右分栏新增/删除/修改高亮 |
 | `ProcessView.vue` | 分类筛选、流程卡片与详情；步骤/材料/地点/时限/依据条款；缺失字段统一浅灰标注“未在公开材料中找到” |
 | `NoticeView.vue` | 通知/指南/校历与“本学期”筛选（关闭后查看往期归档）；发布日期、抓取时间、正文摘要、原文与附件链接；校历快照侧栏 |
-| `AdminView.vue` | 知识库健康度九项指标；索引重建；通知同步状态与“立即同步通知”；教务会话过期提醒；文档上传/预览/元数据编辑；版本关系登记；通知过期标记与修正；学生反馈核验与备注 |
+| `AdminView.vue` | 知识库健康度九项指标；索引重建；通知同步状态与“立即同步通知”；教务会话过期提醒；文档上传/预览/元数据编辑；版本关系登记；通知归档状态标记与修正；学生反馈核验与备注 |
 
 SSE 消费器位于 `frontend/src/api/sse.ts`，使用原生 `fetch + ReadableStream`，支持 Bearer Token、UTF-8 分片解码、粘包处理、`AbortController` 中断与 `trace / citations / clarification / token / done / error` 事件分发。`vite.config.ts` 已关闭代理超时并禁用缓存/缓冲，确保开发环境实时流式输出。
 
@@ -631,7 +631,7 @@ npm run dev
    - 在「办事清单 — 奖助学金申请」或问答页面进入优秀学生奖学金核对，填写入学非毕业学年、无处分/欠费/警告/挂科及 `L=4, K=2, T=160, P=50, C=36.66`，验证系统精确判定未达 `N ≈ 36.67` 学分下限；改为 `C=36.67` 且一等排名 `10%`、最低分 `75` 分时，量化条件转为满足，同时显式提示第五条定性评议、第二十七条与单项奖学金不可同时申请及学院/学校公示要求。
    - 点击「带公开条款回问答追问」，系统仅带入公开文号与条款草稿跳转 `/chat`，不泄露个人隐私表单字段。
 3. **来源变更治理与管理端复核发布**：
-   - 管理员将关联政策修订/废止或标记《缓考申请注意事项》通知过期后，在管理后台「核对规则」Tab 点击「一键复查来源」。
+   - 管理员将关联政策修订/废止或调整《缓考申请注意事项》通知归档状态后，在管理后台「核对规则」Tab 点击「一键复查来源」。
    - 关联规则自动置为 `待复核（needs_review）`，学生端发起新核对被 409 阻断；学生在「我的事项 — 历史核对记录」中仍可查看旧报告快照，并看到醒目的「依据已变更，请重新核对」告警。
    - 管理员在「核对规则」Tab 对待复核规则点击「复制草稿」→「编辑」更新来源绑定→「校验试算」→「发布」，同事务归档旧版并激活新版后，学生端恢复核对。
 
@@ -873,12 +873,12 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | `POST` | `/admin/notices/refresh` | 触发通知/校历白名单刷新 |
 | `GET` | `/admin/notices/sync-status` | 通知同步状态、上次成功日期与登录会话提醒 |
 | `POST` | `/admin/notices/sync` | 立即执行通知增量/本学期全量同步 |
-| `PATCH` | `/admin/notices/{notice_id}` | 标记通知过期或修正元数据 |
+| `PATCH` | `/admin/notices/{notice_id}` | 修改通知归档状态或修正元数据 |
 | `GET` | `/admin/feedbacks` | 查看学生反馈 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈 |
 | `GET` | `/admin/health-report` | 知识库健康报告 |
 | `GET` | `/assistance/scenarios` | 查询已激活的公开核对场景目录（可匿名访问） |
-| `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取核对表单 Schema 与来源依据 |
+| `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取核对表单填写项配置与来源依据 |
 | `POST` | `/assistance/preview` | 实时确定性条件试算（不落库，禁止返回 `eligible`） |
 | `POST` | `/assistance/evaluations` | 保存核对报告与快照（校验本人 `qa_record_id`） |
 | `GET` | `/assistance/evaluations` | 当前用户历史核对报告列表 |

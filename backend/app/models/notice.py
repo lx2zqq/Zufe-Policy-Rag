@@ -63,7 +63,7 @@ class NoticeSnapshot(Base):
     is_expired: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
-    # 人工标记过期/归档时写入；非 None 时同步重放不再按规则自动改写。
+    # 人工调整归档状态时写入；非 None 时同步重放不再按规则自动改写。
     is_expired_override: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True, default=None
     )
@@ -71,7 +71,7 @@ class NoticeSnapshot(Base):
     is_pinned: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
-    # 长期保留：跳过学期归档与自动清理，并在本学期视图中跨学期保留显示。
+    # 长期有效：跳过学期归档与自动清理，并在本学期视图中跨学期保留显示。
     keep_forever: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )

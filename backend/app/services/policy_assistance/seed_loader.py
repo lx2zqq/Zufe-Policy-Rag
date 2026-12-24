@@ -127,9 +127,14 @@ async def _bind_policy_source(
         )
 
     if matched.status != "effective":
+        status_label = {
+            "repealed": "已废止",
+            "pending_review": "待审核",
+        }.get(matched.status)
+        status_text = f"当前状态为{status_label}" if status_label else "当前状态异常"
         return bound, (
             f"{src.get('source_key')}: 政策《{matched.title}》(#{matched.id}) "
-            f"当前状态为 {matched.status}，非 effective"
+            f"{status_text}，仅有效政策可绑定"
         )
 
     bound["document_id"] = matched.id
@@ -197,7 +202,8 @@ async def _bind_notice_source(
 
     if matched.is_expired:
         return bound, (
-            f"{src.get('source_key')}: 通知《{matched.title}》(#{matched.id}) 已过期"
+            f"{src.get('source_key')}: 通知《{matched.title}》"
+            f"(#{matched.id}) 已归入往期归档"
         )
 
     notice_hash = compute_notice_content_hash(

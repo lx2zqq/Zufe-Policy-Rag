@@ -1022,7 +1022,8 @@ async def test_notice_content_hash_binding_drift_and_legacy_none_compat(
         await session.commit()
         drifted = await check_sources_payload(db=session, sources=rule.sources_json)
         assert drifted.ok is False
-        assert any("content_hash" in reason for reason in drifted.reasons)
+        assert any("正文内容已更新" in reason for reason in drifted.reasons)
+        assert all("content_hash" not in reason for reason in drifted.reasons)
 
         # 历史规则来源 content_hash 为 None 时兼容放行
         legacy_sources = []

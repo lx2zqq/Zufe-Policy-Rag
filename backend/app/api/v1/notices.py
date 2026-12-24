@@ -64,13 +64,13 @@ async def list_notices(
     elif exclude_calendar:
         conditions.append(NoticeSnapshot.notice_type != "calendar")
     if expired_only:
-        # 直达查看已过期通知时不受「仅看有效」与「本学期」筛选限制。
+        # 直达查看往期归档通知时不受「仅看有效」与「本学期」筛选限制。
         conditions.append(NoticeSnapshot.is_expired.is_(True))
     else:
         if only_active:
             conditions.append(NoticeSnapshot.is_expired.is_(False))
         if semester_only:
-            # notice 按学期截断；指南、校历、长期保留与置顶通知不受发布日期限制。
+            # notice 按学期截断；指南、校历、长期有效与置顶通知不受发布日期限制。
             conditions.append(
                 or_(
                     NoticeSnapshot.notice_type.in_(("guide", "calendar")),
