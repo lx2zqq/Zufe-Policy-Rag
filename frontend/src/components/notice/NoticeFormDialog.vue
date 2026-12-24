@@ -441,7 +441,7 @@ async function submitForm(): Promise<void> {
               v-model="importUrl"
               type="url"
               clearable
-              placeholder="粘贴校内通知或办事指南链接，如 https://jwc.zufe.edu.cn/..."
+              placeholder="粘贴校内通知链接，如 https://jwc.zufe.edu.cn/..."
               @keydown.enter.prevent="handleRecognizeUrl"
             />
             <el-button

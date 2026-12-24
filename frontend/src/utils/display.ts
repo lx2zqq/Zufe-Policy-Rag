@@ -42,7 +42,7 @@ export const SOURCE_PORTAL_OPTIONS: Array<{ value: SourcePortal; label: string }
 
 export const NOTICE_TYPE_LABELS: Record<NoticeType, string> = {
   notice: '通知公告',
-  guide: '办事指南',
+  guide: '通知',
   calendar: '校历',
 }
 
@@ -55,7 +55,7 @@ export const RELATION_TYPE_LABELS: Record<RelationType, string> = {
 export const CITATION_SOURCE_LABELS: Record<CitationSourceType, string> = {
   正式政策: '正式政策',
   时效通知: '时效通知',
-  办事指南: '办事指南',
+  办事指南: '通知',
   校历: '校历',
   官网实时检索: '官网实时检索',
 }

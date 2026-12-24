@@ -41,7 +41,7 @@ NoticeType = Literal["notice", "guide", "calendar"]
 @router.get(
     "/notices",
     response_model=NoticeListResponse,
-    summary="查询时效通知、办事指南与校历快照",
+    summary="查询时效通知与校历快照",
 )
 async def list_notices(
     page: int = Query(default=1, ge=1),

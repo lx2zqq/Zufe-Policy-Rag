@@ -191,13 +191,13 @@ async def _bind_notice_source(
     bound = dict(src)
     if matched is None:
         return bound, (
-            f"{src.get('source_key')}: 未找到通知/指南"
+            f"{src.get('source_key')}: 未找到通知"
             f"（URL含={url_fragment or '无'}，标题={title or '无'}）"
         )
 
     if matched.is_expired:
         return bound, (
-            f"{src.get('source_key')}: 通知/指南《{matched.title}》(#{matched.id}) 已过期"
+            f"{src.get('source_key')}: 通知《{matched.title}》(#{matched.id}) 已过期"
         )
 
     notice_hash = compute_notice_content_hash(

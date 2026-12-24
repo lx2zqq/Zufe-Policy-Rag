@@ -132,18 +132,18 @@ async def check_sources_payload(
         elif kind == "notice":
             notice_id = src.get("notice_id")
             if notice_id is None:
-                reason = f"来源 {title} 尚未绑定通知/指南 ID"
+                reason = f"来源 {title} 尚未绑定通知 ID"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
             notice = notices_by_id.get(int(notice_id))
             if notice is None:
-                reason = f"关联通知/指南 #{notice_id}（{title}）已不存在"
+                reason = f"关联通知 #{notice_id}（{title}）已不存在"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
             if notice.is_expired and not notice.keep_forever:
-                reason = f"关联通知/指南《{notice.title}》已标记过期"
+                reason = f"关联通知《{notice.title}》已标记过期"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
@@ -157,7 +157,7 @@ async def check_sources_payload(
                 )
                 if actual_hash != expected_hash:
                     reason = (
-                        f"关联通知/指南《{notice.title}》正文内容已修订（content_hash 变更）"
+                        f"关联通知《{notice.title}》正文内容已修订（content_hash 变更）"
                     )
                     reasons.append(reason)
                     details.append(

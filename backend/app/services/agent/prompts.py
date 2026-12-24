@@ -44,7 +44,7 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
 - 每轮最多调用 1 次 search_official_web；若其返回 status="empty"，必须立即输出 action="final"
   由系统拒答，不得重复调用或改用其他工具空转；若 available_tools 中没有 search_official_web，
   说明官网实时检索未启用，不得尝试调用；
-- 调用 search_notices_and_calendar 时，若不确定属于通知、办事指南还是校历，
+- 调用 search_notices_and_calendar 时，若不确定属于通知还是校历，
   请省略 notice_type（传 null）一次性跨类型检索，避免拆分 guide/notice 重复调用；
 - 调用 search_notices_and_calendar 默认传 only_active=true 仅检索当期有效通知；
   若用户明确询问往年、去年、前年、往期或更早学年的情况，或 only_active=true 返回

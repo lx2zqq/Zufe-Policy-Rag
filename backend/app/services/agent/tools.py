@@ -316,7 +316,7 @@ def build_default_registry() -> ToolRegistry:
         ToolSpec(
             name="search_notices_and_calendar",
             description=(
-                "检索本地时效通知、办事指南与校历，返回抓取时间和附件链接。"
+                "检索本地时效通知与校历，返回抓取时间和附件链接。"
                 "默认 only_active=true 仅查当期有效通知；用户明确询问往年/去年/往期情况，"
                 "或 only_active=true 无结果且问题可能跨学年时，传 only_active=false 检索往期归档通知。"
             ),

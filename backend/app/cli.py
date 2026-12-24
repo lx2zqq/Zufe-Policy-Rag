@@ -582,7 +582,7 @@ def main() -> None:
     sync_group.add_argument(
         "--full-semester",
         action="store_true",
-        help="按本学期全量同步通知、指南与校历",
+        help="按本学期全量同步通知与校历",
     )
     sync_group.add_argument(
         "--since-days",
