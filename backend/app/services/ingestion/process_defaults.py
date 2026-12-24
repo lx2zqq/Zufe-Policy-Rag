@@ -53,6 +53,10 @@ DEFAULT_PROCESS_CHECKLISTS: list[dict[str, Any]] = [
         "process_name": "补考与重修办理",
         "category": "教学事务",
     },
+    {
+        "process_name": "毕业与学位资格审核",
+        "category": "学籍管理",
+    },
 ]
 
 

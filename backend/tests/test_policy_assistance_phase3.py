@@ -31,6 +31,7 @@ from app.models.policy import PolicyChunk, PolicyDocument
 from app.models.qa import QaRecord, QaSession
 from app.models.user import User
 from app.services.ingestion.process_defaults import (
+    DEFAULT_PROCESS_CHECKLISTS,
     MISSING_VALUE,
     is_complete_checklist,
     normalize_checklist_fields,
@@ -39,6 +40,7 @@ from app.services.policy_assistance.rule_validator import validate_rule_definiti
 from app.services.policy_assistance.schemas import SCENARIOS
 from app.services.policy_assistance.seed_loader import load_seed_payloads, seed_policy_rules
 from app.services.policy_assistance.source_checker import recheck_all_active_rules
+from app.services.qa.process_matcher import match_process_checklists
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NEW_RULE_KEYS = (
@@ -424,6 +426,44 @@ async def test_checklist_script_keywords_filter_and_apply_verified(
         assert len(refreshed) == len(module.VERIFIED_CHECKLISTS) == 11
         assert pending_fields == {}
         assert all(is_complete_checklist(row.steps_json) for row in refreshed)
+
+
+def test_default_process_checklists_match_verified_checklists() -> None:
+    module = _load_module(
+        "p3_build_process_checklists_for_defaults",
+        REPO_ROOT / "scripts" / "build_process_checklists.py",
+    )
+    defaults = {
+        item["process_name"]: item["category"] for item in DEFAULT_PROCESS_CHECKLISTS
+    }
+    assert set(defaults) == set(module.VERIFIED_CHECKLISTS)
+    assert defaults["毕业与学位资格审核"] == "学籍管理"
+
+
+def test_graduation_degree_checklist_keywords_match_questions() -> None:
+    checklists = [
+        ProcessChecklist(
+            id=index,
+            process_name=item["process_name"],
+            category=item["category"],
+            steps_json={},
+        )
+        for index, item in enumerate(DEFAULT_PROCESS_CHECKLISTS, start=1)
+    ]
+    for question in (
+        "学士学位怎么申请",
+        "延期授予学位流程",
+        "毕业资格怎么审核",
+        "延长学制怎么申请",
+        "结业换发怎么办理",
+    ):
+        matched = match_process_checklists(
+            checklists,
+            question=question,
+            policy_topic=None,
+            student_type="本科生",
+        )
+        assert [item.process_name for item in matched] == ["毕业与学位资格审核"], question
 
 
 def test_five_new_seed_schemas_ops_snake_case_and_sources() -> None:

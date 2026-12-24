@@ -776,7 +776,7 @@ async def test_default_checklist_tombstones_prevent_resurrection(
             project_root=tmp_path,
         )
         await session.commit()
-        assert first.checklists_created == 10
+        assert first.checklists_created == 11
         defer = await session.scalar(
             select(ProcessChecklist).where(ProcessChecklist.process_name == "缓考申请")
         )

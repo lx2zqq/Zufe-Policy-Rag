@@ -676,6 +676,7 @@ def test_matches_notice_type_filters_non_student_admin_noise() -> None:
         "关于组织我校本科生参加“2027年美国大学生数学建模竞赛”的通知",
         "关于开展2026-2027学年第一学期本科生创新创业学分转换的通知",
         "关于2027届本科生毕业论文（设计）工作安排的通知",
+        "关于落实2027届毕业生实习补助工作的通知",
     )
     for title in student_titles:
         assert crawl_notices._matches_notice_type(title, "notice", ()), title
