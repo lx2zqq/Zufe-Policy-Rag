@@ -651,3 +651,30 @@ def test_run_eval_auto_selects_heterogeneous_judge_and_renders_rule_column(
     assert "judge=Qwen/Qwen2.5-72B-Instruct (异构裁判)" in text
     assert "human_review_sample.csv" in text
     assert "| G2 | 1 | 100.0% | 0.0% |" in text
+
+
+def test_judge_prompt_splits_answerable_and_unanswerable_rubrics() -> None:
+    from eval.run_eval import _build_judge_prompt
+
+    ans_prompt = _build_judge_prompt(
+        {
+            "question": "校级优秀毕业生评选比例是多少？",
+            "gold_answer": "当届毕业生总数的10%。",
+            "is_answerable": True,
+        },
+        "无法确定。",
+    )
+    assert "【可回答题】" in ans_prompt
+    assert "不可回答题" not in ans_prompt
+    assert "直接拒答" in ans_prompt
+
+    unans_prompt = _build_judge_prompt(
+        {
+            "question": "食堂几点开门？",
+            "gold_answer": "未在公开材料中找到，无法回答。",
+            "is_answerable": False,
+        },
+        "未在公开材料中找到，无法回答。",
+    )
+    assert "【不可回答题】" in unans_prompt
+    assert "诚实拒答" in unans_prompt
