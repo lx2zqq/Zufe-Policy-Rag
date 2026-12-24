@@ -76,19 +76,62 @@ XSGL_AWARD_LIST = (
 JWC_NOTICE_LIST = "https://jwc.zufe.edu.cn/tzgg/tzgg.htm"
 JWC_GUIDE_LIST = "https://jwc.zufe.edu.cn/fwzq/xszq.htm"
 JWC_CALENDAR_LIST = "https://jwc.zufe.edu.cn/jxap/xl.htm"
+# 「学科竞赛」为教务处实践教学下公开栏目，含大量学生竞赛报名与评审通知。
+JWC_COMPETITION_LIST = (
+    "https://jwc.zufe.edu.cn/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1061"
+)
+# 「毕业论文」与「实践教学其他」含毕业论文/实习、科研替代与双创学分转换等学生通知。
+JWC_THESIS_LIST = (
+    "https://jwc.zufe.edu.cn/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1063"
+)
+JWC_PRACTICE_OTHER_LIST = (
+    "https://jwc.zufe.edu.cn/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1065"
+)
 # 「校内通知」位于统一身份认证之后，需先执行 python -m app.cli login-zufe。
 JWC_INTERNAL_NOTICE_LIST = (
     "https://jwc.zufe.edu.cn/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1026"
 )
 
+# 仅保留学生事务、通知公示、资助与评奖类栏目，剔除宣传新闻类噪音。
 XSGL_NEWS_KEYWORDS = (
-    "新闻速推",
     "通知公告",
-    "学工风采",
     "资助育人",
-    "学院动态",
-    "招生工作",
-    "就业工作",
+    "评奖评优",
+    "学生资助",
+    "公示公告",
+    "事务办理",
+    "勤工助学",
+)
+
+# 排除明显纯面向教师/学院行政立项与考核的通知，避免污染学生检索库。
+NON_STUDENT_NOTICE_KEYWORDS = (
+    "教学工作量",
+    "工作量核算",
+    "优秀教学秘书",
+    "教师教学创新大赛",
+    "教学指导委员会",
+    "基层教学组织",
+    "示范课堂评选",
+    "引培计划",
+    "一流本科课程",
+    "校级双语课程",
+    "重点教材建设",
+    "教学改革项目",
+    "课程思政教学案例",
+    "教师教学工作业绩考核",
+    "师享汇",
+    "青教赛",
+    "优秀教师全校遴选",
+    "课题申报",
+    "教材建设项目",
+    "建设教材及重点建设教材",
+    "微专业项目申报",
+    "落实20",
+    "排课的通知",
+    "实践教学专项建设",
+    "产业导师补助",
+    "现代产业学院",
+    "科学教育协同创新",
 )
 
 NOTICE_TITLE_KEYWORDS = (
@@ -274,6 +317,8 @@ def _matches_notice_type(link_title: str, notice_type: str, title_filter: tuple[
         ):
             return False
         return any(keyword in link_title for keyword in GUIDE_TITLE_KEYWORDS)
+    if any(keyword in link_title for keyword in NON_STUDENT_NOTICE_KEYWORDS):
+        return False
     return any(keyword in link_title for keyword in NOTICE_TITLE_KEYWORDS)
 
 
@@ -633,7 +678,7 @@ def _apply_image_transcription(
         return
 
     try:
-        result = fetcher.fetch(image_urls[0])
+        result = fetcher.fetch(image_urls[0], referer=candidate.url)
         data_uri = image_bytes_to_data_uri(
             result.content,
             content_type=result.content_type,
@@ -886,6 +931,33 @@ def _build_seeds(
                 "jwc",
                 "通知公告",
                 JWC_NOTICE_LIST,
+                notice_type="notice",
+                max_pages=notice_pages,
+            )
+        )
+        notice_seeds.append(
+            ListingSeed(
+                "jwc",
+                "学科竞赛",
+                JWC_COMPETITION_LIST,
+                notice_type="notice",
+                max_pages=notice_pages,
+            )
+        )
+        notice_seeds.append(
+            ListingSeed(
+                "jwc",
+                "毕业论文",
+                JWC_THESIS_LIST,
+                notice_type="notice",
+                max_pages=notice_pages,
+            )
+        )
+        notice_seeds.append(
+            ListingSeed(
+                "jwc",
+                "实践教学",
+                JWC_PRACTICE_OTHER_LIST,
                 notice_type="notice",
                 max_pages=notice_pages,
             )

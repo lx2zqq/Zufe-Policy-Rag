@@ -30,7 +30,11 @@ from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyChunk, PolicyDocument
 from app.models.qa import QaRecord, QaSession
 from app.models.user import User
-from app.services.ingestion.process_defaults import MISSING_VALUE, normalize_checklist_fields
+from app.services.ingestion.process_defaults import (
+    MISSING_VALUE,
+    is_complete_checklist,
+    normalize_checklist_fields,
+)
 from app.services.policy_assistance.rule_validator import validate_rule_definition
 from app.services.policy_assistance.schemas import SCENARIOS
 from app.services.policy_assistance.seed_loader import load_seed_payloads, seed_policy_rules
@@ -417,11 +421,9 @@ async def test_checklist_script_keywords_filter_and_apply_verified(
             if missing or steps_missing:
                 pending_fields[row.process_name] = missing
 
-        assert pending_fields == {
-            "勤工助学申请": ["deadline"],
-            "成绩证明开具": ["deadline"],
-            "补考与重修办理": ["materials"],
-        }
+        assert len(refreshed) == len(module.VERIFIED_CHECKLISTS) == 11
+        assert pending_fields == {}
+        assert all(is_complete_checklist(row.steps_json) for row in refreshed)
 
 
 def test_five_new_seed_schemas_ops_snake_case_and_sources() -> None:

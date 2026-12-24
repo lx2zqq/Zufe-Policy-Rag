@@ -595,3 +595,193 @@ def test_crawl_cli_accepts_empty_portals(
     with pytest.raises(SystemExit) as exc_info:
         crawl_notices.main()
     assert exc_info.value.code == 0
+
+
+def test_xsgl_news_keywords_exclude_propaganda_noise() -> None:
+    keywords = crawl_notices.XSGL_NEWS_KEYWORDS
+    assert "通知公告" in keywords
+    assert "资助育人" in keywords
+    for noisy in ("新闻速推", "学工风采", "学院动态", "招生工作", "就业工作"):
+        assert noisy not in keywords
+
+
+def test_build_seeds_includes_jwc_competition_column() -> None:
+    logger = logging.getLogger("crawl_notices")
+    fetcher = _FakeHomeFetcher()
+    seeds = crawl_notices._build_seeds(
+        "full",
+        fetcher,  # type: ignore[arg-type]
+        logger,
+        portals=["jwc"],
+    )
+    seed_urls = {seed.url for seed in seeds}
+    assert crawl_notices.JWC_COMPETITION_LIST in seed_urls
+    assert crawl_notices.JWC_THESIS_LIST in seed_urls
+    assert crawl_notices.JWC_PRACTICE_OTHER_LIST in seed_urls
+
+
+def test_polite_fetcher_adds_same_origin_referer_for_download_jsp() -> None:
+    captured: list[dict[str, str]] = []
+
+    class _FakeResponse:
+        status_code = 200
+        is_redirect = False
+        headers = {"Content-Type": "application/octet-stream"}
+        content = b"%PDF-1.4"
+        url = "https://jwc.zufe.edu.cn/system/_content/download.jsp?urltype=news.DownloadAttachUrl&wbfileid=1"
+
+    class _FakeClient:
+        def get(self, url: str, headers: dict[str, str] | None = None) -> _FakeResponse:
+            captured.append(dict(headers or {}))
+            return _FakeResponse()
+
+        def close(self) -> None:
+            return None
+
+    fetcher = crawl_notices.PoliteFetcher()
+    fetcher.client = _FakeClient()  # type: ignore[assignment]
+    dl_url = "https://jwc.zufe.edu.cn/system/_content/download.jsp?urltype=news.DownloadAttachUrl&owner=2066523943&wbfileid=18219364"
+    fetcher.fetch(dl_url)
+    assert captured[-1]["Referer"] == "https://jwc.zufe.edu.cn/"
+
+    explicit_ref = "https://jwc.zufe.edu.cn/contentdt.jsp?urltype=news.NewsContentUrl&wbtreeid=1045&wbnewsid=8195"
+    fetcher.fetch(dl_url, referer=explicit_ref)
+    assert captured[-1]["Referer"] == explicit_ref
+
+
+def test_matches_notice_type_filters_non_student_admin_noise() -> None:
+    noisy_titles = (
+        "关于2026年度教学建设、教学研究工作量核算有关事项说明的通知",
+        "关于开展2026年度浙江财经大学本科优秀教学秘书评选工作的通知",
+        "校第七届教师教学创新大赛获奖名单公示",
+        "关于开展2026年微专业项目申报工作的通知",
+        "关于2026-2027学年第二学期排课的通知",
+        "关于落实2026-2027-2学期教学任务的通知",
+        "关于公布2022年度省级一流本科课程中期检查结果的通知",
+        "关于组织开展浙江财经大学“一生一方案”实践教学专项建设项目申报的通知",
+        "关于开展2026年钱塘区产业导师补助申报工作的通知",
+        "关于开展2026年校级现代产业学院申报和建设工作的通知",
+        "关于组织申报教育部高等学校科学研究发展中心科学教育协同创新专项课题的通知",
+    )
+    for title in noisy_titles:
+        assert not crawl_notices._matches_notice_type(title, "notice", ()), title
+
+    student_titles = (
+        "关于2026-2027学年第一学期“课堂教学质量评价”的通知",
+        "关于2026-2027学年第一学期2023级本科生申请修读/退报微专业的通知",
+        "关于2026级新生教材发放的通知",
+        "关于2026-2027学年第一学期课程期末考核的通知",
+        "关于2027年元旦放假安排的通知",
+        "关于做好2027届学生毕业资格和授予学士学位资格审查工作的通知",
+        "关于组织我校本科生参加“2027年美国大学生数学建模竞赛”的通知",
+        "关于开展2026-2027学年第一学期本科生创新创业学分转换的通知",
+        "关于2027届本科生毕业论文（设计）工作安排的通知",
+    )
+    for title in student_titles:
+        assert crawl_notices._matches_notice_type(title, "notice", ()), title
+
+
+@pytest.mark.asyncio
+async def test_ingest_replay_preserves_manual_notice_lifecycle_flags(
+    tmp_path: Path,
+) -> None:
+    from datetime import date
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import StaticPool
+
+    from app.models.base import Base
+    from app.models.notice import NoticeSnapshot
+    from app.services.ingestion.ingestor import ingest_corpus
+    from app.services.ingestion.manifest_io import write_manifest_json
+
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    url_keep = "https://jwc.zufe.edu.cn/info/manual-keep.htm"
+    url_exp = "https://jwc.zufe.edu.cn/info/manual-exp.htm"
+    manifest = tmp_path / "notices_manifest.json"
+    write_manifest_json(
+        manifest,
+        [
+            {
+                "title": "人工置顶与长期保留通知",
+                "source_portal": "jwc",
+                "notice_type": "notice",
+                "source_url": url_keep,
+                "publish_date": "2020-01-01",
+                "fetched_at": "2026-12-24T08:00:00+00:00",
+                "content": "正文已更新。",
+                "attachment_links": [],
+                "is_expired": True,
+            },
+            {
+                "title": "人工归档通知",
+                "source_portal": "jwc",
+                "notice_type": "notice",
+                "source_url": url_exp,
+                "publish_date": "2026-12-20",
+                "fetched_at": "2026-12-24T08:00:00+00:00",
+                "content": "正文已更新。",
+                "attachment_links": [],
+                "is_expired": False,
+            },
+        ],
+    )
+
+    async with factory() as session:
+        session.add_all(
+            [
+                NoticeSnapshot(
+                    title="人工置顶与长期保留通知",
+                    source_portal="jwc",
+                    notice_type="notice",
+                    source_url=url_keep,
+                    publish_date=date(2020, 1, 1),
+                    fetched_at=datetime(2026, 12, 1, tzinfo=UTC),
+                    content="旧正文。",
+                    attachment_links=[],
+                    is_expired=False,
+                    is_expired_override=False,
+                    is_pinned=True,
+                    keep_forever=True,
+                ),
+                NoticeSnapshot(
+                    title="人工归档通知",
+                    source_portal="jwc",
+                    notice_type="notice",
+                    source_url=url_exp,
+                    publish_date=date(2026, 12, 20),
+                    fetched_at=datetime(2026, 12, 1, tzinfo=UTC),
+                    content="旧正文。",
+                    attachment_links=[],
+                    is_expired=True,
+                    is_expired_override=True,
+                    is_pinned=False,
+                    keep_forever=False,
+                ),
+            ]
+        )
+        await session.commit()
+
+        await ingest_corpus(session, notices_manifest=manifest, project_root=tmp_path)
+        await session.commit()
+
+        rows = {
+            item.source_url: item
+            for item in await session.scalars(select(NoticeSnapshot))
+        }
+        assert rows[url_keep].is_pinned is True
+        assert rows[url_keep].keep_forever is True
+        assert rows[url_keep].is_expired is False
+        assert rows[url_keep].is_expired_override is False
+        assert rows[url_exp].is_expired is True
+        assert rows[url_exp].is_expired_override is True
+    await engine.dispose()

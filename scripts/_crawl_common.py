@@ -397,14 +397,23 @@ class PoliteFetcher:
             if elapsed < target:
                 time.sleep(target - elapsed)
 
-    def _get_once(self, url: str) -> httpx.Response:
+    def _get_once(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
         logger = logging.getLogger(__name__)
         host = self._host_key(url)
         last_error: httpx.HTTPError | None = None
         for attempt in range(2):
             self._pause()
             try:
-                response = self.client.get(url)
+                response = (
+                    self.client.get(url, headers=headers)
+                    if headers
+                    else self.client.get(url)
+                )
             except httpx.HTTPError as exc:
                 last_error = exc
                 if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError)):
@@ -429,7 +438,7 @@ class PoliteFetcher:
 
         raise CrawlError(f"请求失败：{url}（{last_error or '服务端异常'}）")
 
-    def fetch(self, url: str) -> FetchResult:
+    def fetch(self, url: str, *, referer: str | None = None) -> FetchResult:
         if not is_allowed_url(url):
             raise CrawlSkipped("非白名单域名")
         if is_auth_url(url):
@@ -445,7 +454,20 @@ class PoliteFetcher:
                         "域名 %s 已熔断，本次跳过后续请求：%s", host, current
                     )
                 raise CrawlSkipped(f"域名 {host} 连续超时或不可达，本次抓取已熔断")
-            response = self._get_once(current)
+            request_headers: dict[str, str] | None = None
+            if referer:
+                request_headers = {"Referer": referer}
+            else:
+                lowered_current = unquote(current).lower()
+                if any(
+                    marker in lowered_current
+                    for marker in ("download.jsp", "downloadattachurl", "wbfileid")
+                ):
+                    parsed_current = urlparse(current)
+                    request_headers = {
+                        "Referer": f"{parsed_current.scheme}://{parsed_current.netloc}/"
+                    }
+            response = self._get_once(current, headers=request_headers)
             if response.status_code in {401, 403}:
                 raise CrawlAuthExpired(
                     f"HTTP {response.status_code}，登录会话可能已过期或无访问权限"
