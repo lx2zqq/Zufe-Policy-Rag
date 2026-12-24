@@ -351,8 +351,14 @@ def _fallback_heading(line: str) -> tuple[int, str, str] | None:
     return None
 
 
-MAX_SECTION_TITLE_CHARS = 30
-HEADING_END_PUNCTUATION = frozenset("。；！？;!?.")
+MAX_SECTION_TITLE_CHARS = 20
+HEADING_SENTENCE_PUNCTUATION = frozenset("。；！？;!?.：:")
+HEADING_TRAILING_PUNCTUATION = frozenset("，,")
+# 常见条文句式：以连接词/主语开头，或包含情态动词与“适用于/包括”等谓语。
+SENTENCE_LIKE_HEADING_RE = re.compile(
+    r"^(?:为|本|凡|各|根据|依据|按照|符合)"
+    r"|(?:应当|必须|适用于|包括|采用|不得|可以|可向|须)"
+)
 
 
 def _is_structural_heading(level: int, title: str) -> bool:
@@ -363,7 +369,11 @@ def _is_structural_heading(level: int, title: str) -> bool:
     normalized = title.strip()
     if not normalized or len(normalized) > MAX_SECTION_TITLE_CHARS:
         return False
-    return normalized[-1] not in HEADING_END_PUNCTUATION
+    if normalized[-1] in HEADING_TRAILING_PUNCTUATION:
+        return False
+    if any(char in HEADING_SENTENCE_PUNCTUATION for char in normalized):
+        return False
+    return not SENTENCE_LIKE_HEADING_RE.search(normalized)
 
 
 def _has_structural_heading(lines: list[str]) -> bool:
@@ -490,11 +500,34 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
             continue
 
         level, marker, title = detected
+        is_structural = _is_structural_heading(level, title)
+
+        if level == 1 and not is_structural:
+            # “一、<完整条文>”是条文序号而非小节标题：仅保留“一”作为 clause_number，
+            # 不写入 section_title，也避免后续条文被并入上一条。
+            flush_current()
+            saw_heading = True
+            parents.clear()
+            current = {
+                "structural": False,
+                "clause_level": 1,
+                "marker": marker,
+                "title": title,
+                "section_title": None,
+                "lines": [line],
+                "item_starts": [],
+            }
+            continue
 
         if not has_structural_parent:
             if level != 3:
                 # 没有“一、/（一）”的文档里，长句化的上级编号按正文处理。
                 append_content(line)
+                continue
+            if current is not None and current.get("clause_level") == 1:
+                # “一、<条文>”内部的“1./2./3.”属于该条文正文，不作为独立条款。
+                current["item_starts"].append(len(current["lines"]))
+                current["lines"].append(line)
                 continue
             # 纯“1./2./3.”文档：按编号切分，section_title 不重复正文。
             flush_current()
@@ -509,7 +542,7 @@ def _chunk_by_numbering(lines: list[str], metadata: dict[str, Any]) -> list[Poli
             }
             continue
 
-        if level == 3 or not _is_structural_heading(level, title):
+        if level == 3 or not is_structural:
             # 存在“一、/（一）”时，1./2./3. 是当前条款的内容行，不进入 section_title。
             if current is not None:
                 # 长句化的“（一）”与“1./2.”都可作为超长拆片边界，避免条目被拦腰截断。

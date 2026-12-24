@@ -695,6 +695,72 @@ def test_numbering_without_parent_headings_keeps_section_title_empty() -> None:
     assert "关于暑期留宿申请事项的说明" in chunks[0].content
 
 
+def test_numbered_sentence_clauses_use_short_labels_without_section_title() -> None:
+    text = (
+        "浙江财经大学考场规则\n\n"
+        "一、考生凭学生证参加考试，并将证件放在课桌右上角。\n"
+        "二、考生须提前15分钟进入考场，迟到15分钟以上不得参加考试。\n"
+        "三、考生应听从监考人员安排，在指定座位就坐。\n"
+    )
+
+    chunks = chunk_document(text)
+
+    assert [chunk.clause_number for chunk in chunks] == ["一", "二", "三"]
+    assert all(chunk.section_title is None for chunk in chunks)
+    assert "一、考生凭学生证" in chunks[0].content
+    assert "二、" not in chunks[0].content
+    assert "二、考生须提前15分钟" in chunks[1].content
+    assert "三、" not in chunks[1].content
+    assert "三、考生应听从" in chunks[2].content
+
+
+def test_mixed_short_headings_and_sentence_clauses_stay_separated() -> None:
+    text = (
+        "浙江财经大学关于授予学士学位的工作细则\n\n"
+        "一、授予学士学位的条件\n"
+        "本科学生符合下列条件者，可授予学士学位：\n"
+        "1．坚持四项基本原则，品行端正。\n"
+        "二、凡具有下列情况之一者，不能授予学士学位\n"
+        "1．本科结业者；\n"
+        "三、符合毕业条件的学生，因第二条第2、3、4款不能取得学位，"
+        "在校学习期间达到下列条件之一者，仍可授予学士学位\n"
+        "1．获得省部级（含）以上奖励者；\n"
+        "四、附则\n"
+        "1．本细则自2014级开始执行。\n"
+    )
+
+    chunks = chunk_document(text)
+
+    assert [chunk.clause_number for chunk in chunks] == ["一", "二", "三", "四"]
+    assert chunks[0].section_title == "授予学士学位的条件"
+    assert "二、" not in chunks[0].content
+    assert chunks[1].section_title is None
+    assert chunks[1].content.startswith("二、")
+    assert "三、" not in chunks[1].content
+    assert chunks[2].section_title is None
+    assert chunks[2].content.startswith("三、")
+    assert "二、" not in chunks[2].content
+    assert chunks[3].section_title == "附则"
+
+
+def test_hard_wrapped_numbered_clauses_do_not_pollute_section_title() -> None:
+    text = (
+        "浙江财经大学学生考勤管理规定\n\n"
+        "一、为规范学校学生管理行为，维护学校正常的教育教学秩\n"
+        "序和生活秩序，保障学生合法权益。\n"
+        "二、本规定适用于具有浙江财经大学学籍的普通全日制研究\n"
+        "生、本科生和预科学生。\n"
+    )
+
+    chunks = chunk_document(text)
+
+    assert [chunk.clause_number for chunk in chunks] == ["一", "二"]
+    assert all(chunk.section_title is None for chunk in chunks)
+    assert "序和生活秩序" in chunks[0].content
+    assert "二、" not in chunks[0].content
+    assert "生、本科生和预科学生" in chunks[1].content
+
+
 async def test_version_chain_and_idempotent_reingest(
     ingestion_db: async_sessionmaker[AsyncSession],
     tmp_path: Path,

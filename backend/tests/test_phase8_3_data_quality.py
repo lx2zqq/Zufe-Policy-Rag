@@ -629,6 +629,15 @@ def test_normalize_checklist_fields_serializes_lists() -> None:
     assert fields["basis_clauses"] == MISSING_VALUE
 
 
+def test_normalize_checklist_fields_keeps_valid_steps_mode_only() -> None:
+    base = {"steps": ["第一步", "第二步"]}
+
+    assert "steps_mode" not in normalize_checklist_fields(base)
+    assert normalize_checklist_fields({**base, "steps_mode": "ordered"})["steps_mode"] == "ordered"
+    assert normalize_checklist_fields({**base, "steps_mode": "category"})["steps_mode"] == "category"
+    assert "steps_mode" not in normalize_checklist_fields({**base, "steps_mode": "unknown"})
+
+
 def test_weak_guide_evidence_is_filtered() -> None:
     module = _checklist_module()
     keywords = ("缓考申请", "缓考")

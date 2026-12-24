@@ -538,6 +538,7 @@ class ProcessChecklistCreate(BaseModel):
     process_name: str = Field(min_length=1, max_length=200)
     category: str | None = Field(default=None, max_length=100)
     steps: list[str] | None = None
+    steps_mode: Literal["ordered", "category"] | None = None
     materials: str | None = None
     location: str | None = None
     deadline: str | None = None
@@ -552,6 +553,7 @@ class ProcessChecklistUpdate(BaseModel):
     process_name: str | None = Field(default=None, min_length=1, max_length=200)
     category: str | None = Field(default=None, max_length=100)
     steps: list[str] | None = None
+    steps_mode: Literal["ordered", "category"] | None = None
     materials: str | None = None
     location: str | None = None
     deadline: str | None = None

@@ -9,6 +9,8 @@ from typing import Any
 
 MISSING_VALUE = "未在公开材料中找到"
 CHECKLIST_KEYS = ("steps", "materials", "location", "deadline", "basis_clauses")
+STEP_MODE_KEY = "steps_mode"
+STEP_MODE_VALUES = ("ordered", "category")
 
 DEFAULT_PROCESS_CHECKLISTS: list[dict[str, Any]] = [
     {
@@ -83,6 +85,10 @@ def normalize_checklist_fields(fields: dict[str, Any] | None) -> dict[str, Any]:
             continue
         if value is not None and str(value).strip():
             normalized[key] = str(value).strip()
+    # 显式步骤展示模式仅在提供合法值时保留；缺省保持旧结构，由前端兼容推断。
+    mode = (fields or {}).get(STEP_MODE_KEY)
+    if isinstance(mode, str) and mode.strip() in STEP_MODE_VALUES:
+        normalized[STEP_MODE_KEY] = mode.strip()
     return normalized
 
 

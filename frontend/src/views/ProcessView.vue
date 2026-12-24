@@ -8,7 +8,7 @@ import { listAssistanceScenarios } from '@/api/assistance'
 import type { EvaluationDetailResponse, ScenarioCatalogItem } from '@/api/assistance'
 import { listProcesses } from '@/api/processes'
 import { createTask, listTasks } from '@/api/tasks'
-import type { ProcessChecklistItem } from '@/api/processes'
+import type { ProcessChecklistItem, ProcessStepsMode } from '@/api/processes'
 import AssistanceDrawer from '@/components/assistance/AssistanceDrawer.vue'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PillTabs from '@/components/common/PillTabs.vue'
@@ -52,6 +52,17 @@ let viewActive = true
 let tasksLoaded = false
 
 const STEP_PREFIX_RE = /^【([^】]+)】\s*([\s\S]*)$/
+// 时间/阶段节点前缀，如“第六学期第一轮选课前”“正常授予审核流程”。
+const STAGE_LABEL_RE =
+  /(?:第\s*[0-9一二三四五六七八九十百零〇]+\s*(?:学期|学年)|(?:选课|申请|报名|审核|办理|报到|毕业)(?:前|后)|(?:流程|阶段)\s*$)/
+
+function isStageLabel(label: string): boolean {
+  return STAGE_LABEL_RE.test(label)
+}
+
+function readStepsMode(value: unknown): ProcessStepsMode | null {
+  return value === 'ordered' || value === 'category' ? value : null
+}
 
 interface ParsedProcessStep {
   label: string | null
@@ -147,25 +158,36 @@ const parsedSteps = computed<ParsedProcessStep[]>(() => {
   })
 })
 
-// 多数条目带【对象/类别】前缀时，按并行说明渲染而非先后步骤；
-// 身份裁剪后仅剩单条带前缀步骤时也走类别卡片，避免显示成带序号的【...】文本。
-const stepsUseCategories = computed(() => {
+// 优先使用后端显式 steps_mode；缺省时按前缀语义兼容推断：
+// 多数条目带前缀且以时间/阶段节点为主时按顺序步骤展示，其余按并行类别说明。
+const stepDisplayMode = computed<ProcessStepsMode>(() => {
+  const explicit = readStepsMode(activeProcess.value?.steps.steps_mode)
+  if (explicit) {
+    return explicit
+  }
   const steps = parsedSteps.value
   if (!steps.length) {
-    return false
+    return 'ordered'
   }
-  const prefixed = steps.filter((step) => step.label !== null).length
-  if (prefixed === 0) {
-    return false
+  const prefixed = steps.filter((step) => step.label !== null)
+  if (!prefixed.length) {
+    return 'ordered'
   }
   if (steps.length === 1) {
-    return true
+    // 单条阶段标签仍按有序步骤展示；单条对象/类别说明走类别卡片。
+    return isStageLabel(prefixed[0].label ?? '') ? 'ordered' : 'category'
   }
-  return prefixed >= 2 && prefixed / steps.length >= 0.5
+  if (prefixed.length >= 2 && prefixed.length / steps.length >= 0.5) {
+    const stageCount = prefixed.filter((step) => isStageLabel(step.label ?? '')).length
+    return stageCount * 2 < prefixed.length ? 'category' : 'ordered'
+  }
+  return 'ordered'
 })
 
+const stepsUseCategories = computed(() => stepDisplayMode.value === 'category')
+
 const stepSectionTitle = computed(() => {
-  if (!stepsUseCategories.value) {
+  if (stepDisplayMode.value !== 'category') {
     return '办理步骤'
   }
   return parsedSteps.value.length === 1 ? '办理说明' : '办理说明（按类别）'
@@ -856,12 +878,14 @@ const missingNoticeSourceIds = computed(() => {
 
             <ol v-else class="step-list">
               <li
-                v-for="(step, index) in activeProcess.steps.steps"
+                v-for="(item, index) in parsedSteps"
                 :key="index"
                 :style="{ '--step-index': index }"
               >
                 <span class="step-number">{{ index + 1 }}</span>
-                <p>{{ step }}</p>
+                <p>
+                  <span v-if="item.label" class="step-stage">{{ item.label }}</span>{{ item.text }}
+                </p>
               </li>
             </ol>
           </section>
@@ -1449,6 +1473,23 @@ const missingNoticeSourceIds = computed(() => {
   color: var(--ink-soft);
   font-size: 15px;
   line-height: 1.8;
+}
+
+.step-stage {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  margin-right: 8px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border: 1px solid rgba(30, 58, 95, 0.1);
+  border-radius: 999px;
+  font-family: var(--font-serif);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  vertical-align: 1px;
+  white-space: nowrap;
 }
 
 .fact-grid {

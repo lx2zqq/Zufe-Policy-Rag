@@ -135,6 +135,7 @@ from app.services.ingestion.notice_sync import (
 )
 from app.services.ingestion.process_defaults import (
     CHECKLIST_KEYS,
+    STEP_MODE_KEY,
     normalize_checklist_fields,
 )
 from app.services.ingestion.zufe_auth import (
@@ -736,7 +737,10 @@ async def create_process(
 ) -> ProcessChecklistItem:
     await _ensure_process_name_available(db, payload.process_name)
     fields = normalize_checklist_fields(
-        {key: getattr(payload, key) for key in CHECKLIST_KEYS}
+        {
+            **{key: getattr(payload, key) for key in CHECKLIST_KEYS},
+            STEP_MODE_KEY: payload.steps_mode,
+        }
     )
     checklist = ProcessChecklist(
         process_name=payload.process_name,
@@ -789,11 +793,16 @@ async def update_process(
         checklist.process_name = payload.process_name
     if "category" in fields_set:
         checklist.category = payload.category
-    if any(key in fields_set for key in CHECKLIST_KEYS):
+    if any(key in fields_set for key in (*CHECKLIST_KEYS, STEP_MODE_KEY)):
         fields = normalize_checklist_fields(checklist.steps_json)
         for key in CHECKLIST_KEYS:
             if key in fields_set:
                 fields[key] = getattr(payload, key)
+        if STEP_MODE_KEY in fields_set:
+            if payload.steps_mode is None:
+                fields.pop(STEP_MODE_KEY, None)
+            else:
+                fields[STEP_MODE_KEY] = payload.steps_mode
         checklist.steps_json = normalize_checklist_fields(fields)
     if "source_doc_ids" in fields_set:
         checklist.source_doc_ids = _unique_ids(payload.source_doc_ids or [])

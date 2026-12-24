@@ -595,8 +595,11 @@ watch(
   display: grid;
   grid-template-columns: 84px minmax(0, 1fr);
   gap: 14px;
+  max-width: 100%;
   padding: 13px 10px 13px 7px;
   margin: 0 -10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border-bottom: 1px solid var(--line);
   border-left: 3px solid transparent;
   border-radius: 8px;
@@ -621,8 +624,11 @@ watch(
 .clause-row > span {
   align-self: start;
   justify-self: start;
+  max-width: 100%;
   padding: 1px 7px;
+  overflow: hidden;
   color: var(--indigo);
+  text-overflow: ellipsis;
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.07);
   border-radius: 5px;

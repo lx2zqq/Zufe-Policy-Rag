@@ -1,7 +1,10 @@
 import http from './http'
 
+export type ProcessStepsMode = 'ordered' | 'category'
+
 export interface ProcessChecklistFields {
   steps: string[]
+  steps_mode?: ProcessStepsMode | null
   materials: string
   location: string
   deadline: string

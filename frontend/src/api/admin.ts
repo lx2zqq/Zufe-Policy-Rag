@@ -6,7 +6,7 @@ import type {
   NoticeSourcePortal,
   NoticeType,
 } from './notices'
-import type { ProcessChecklistItem } from './processes'
+import type { ProcessChecklistItem, ProcessStepsMode } from './processes'
 import type {
   PolicyListItem,
   PolicyRelationLink,
@@ -353,6 +353,7 @@ export interface ProcessChecklistCreatePayload {
   process_name: string
   category?: string | null
   steps?: string[] | null
+  steps_mode?: ProcessStepsMode | null
   materials?: string | null
   location?: string | null
   deadline?: string | null

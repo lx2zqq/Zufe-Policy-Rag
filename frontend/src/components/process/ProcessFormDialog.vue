@@ -11,7 +11,7 @@ import { listNotices } from '@/api/notices'
 import type { NoticeListItem } from '@/api/notices'
 import { listPolicies } from '@/api/policies'
 import type { PolicyListItem } from '@/api/policies'
-import type { ProcessChecklistItem } from '@/api/processes'
+import type { ProcessChecklistItem, ProcessStepsMode } from '@/api/processes'
 import { errorMessage, isMissingField } from '@/utils/display'
 
 const props = defineProps<{
@@ -27,10 +27,13 @@ const emit = defineEmits<{
 const saving = ref(false)
 const formError = ref('')
 
+type StepsModeValue = 'auto' | ProcessStepsMode
+
 const form = reactive<{
   process_name: string
   category: string
   stepsText: string
+  stepsMode: StepsModeValue
   materials: string
   location: string
   deadline: string
@@ -41,6 +44,7 @@ const form = reactive<{
   process_name: '',
   category: '',
   stepsText: '',
+  stepsMode: 'auto',
   materials: '',
   location: '',
   deadline: '',
@@ -124,6 +128,7 @@ function hydrateForm(): void {
     form.process_name = ''
     form.category = ''
     form.stepsText = ''
+    form.stepsMode = 'auto'
     form.materials = ''
     form.location = ''
     form.deadline = ''
@@ -137,6 +142,10 @@ function hydrateForm(): void {
   form.stepsText = item.steps.steps
     .filter((step) => !isMissingField(step))
     .join('\n')
+  form.stepsMode =
+    item.steps.steps_mode === 'ordered' || item.steps.steps_mode === 'category'
+      ? item.steps.steps_mode
+      : 'auto'
   form.materials = isMissingField(item.steps.materials) ? '' : item.steps.materials
   form.location = isMissingField(item.steps.location) ? '' : item.steps.location
   form.deadline = isMissingField(item.steps.deadline) ? '' : item.steps.deadline
@@ -222,6 +231,7 @@ function buildPayload(): ProcessChecklistCreatePayload {
       .split('\n')
       .map((step) => step.trim())
       .filter(Boolean),
+    steps_mode: form.stepsMode === 'auto' ? null : form.stepsMode,
     materials: form.materials.trim() || null,
     location: form.location.trim() || null,
     deadline: form.deadline.trim() || null,
@@ -289,6 +299,18 @@ async function submitProcess(): Promise<void> {
       <label class="form-field">
         <span>分类</span>
         <el-input v-model="form.category" maxlength="100" placeholder="如 教学事务" />
+      </label>
+
+      <label class="form-field">
+        <span>步骤展示方式</span>
+        <el-select v-model="form.stepsMode" aria-label="步骤展示方式">
+          <el-option label="自动识别" value="auto" />
+          <el-option label="顺序步骤（带阶段标签）" value="ordered" />
+          <el-option label="按类别说明（适用对象/情形）" value="category" />
+        </el-select>
+        <small class="field-hint">
+          时间或流程节点按顺序步骤展示；本科生/研究生等并列口径按类别展示。
+        </small>
       </label>
 
       <label class="form-field is-wide">
