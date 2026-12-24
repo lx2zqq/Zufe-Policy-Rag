@@ -1183,7 +1183,7 @@ async def test_finalize_warns_only_for_cited_expired_and_web_evidence() -> None:
         evidence_warnings=evidence_warnings,
     )
     assert abstained is False
-    assert not any("已过期" in warning for warning in warnings)
+    assert not any("往期归档" in warning for warning in warnings)
     assert EXTERNAL_WEB_WARNING not in warnings
 
     _, _, warnings, _, _ = await finalize_generated_answer(
@@ -1194,7 +1194,10 @@ async def test_finalize_warns_only_for_cited_expired_and_web_evidence() -> None:
         stream_tokens=False,
         evidence_warnings=evidence_warnings,
     )
-    assert any("通知「往期转专业通知」已过期" in warning for warning in warnings)
+    assert any(
+        "通知「往期转专业通知」已归入往期归档，请以教务处最新通知为准。" in warning
+        for warning in warnings
+    )
 
     _, _, warnings, _, _ = await finalize_generated_answer(
         "官网页面显示补办地点在事务大厅[3]。",
@@ -1412,5 +1415,232 @@ async def test_degraded_retrieval_only_keeps_full_expired_warning() -> None:
     )
 
     assert generated.degraded_mode == "retrieval_only"
-    assert any("已过期" in warning for warning in generated.warnings)
+    assert any("往期归档" in warning for warning in generated.warnings)
+    assert any("请以教务处最新通知为准" in warning for warning in generated.warnings)
     assert any("生成服务不可用" in warning for warning in generated.warnings)
+
+
+def test_evidence_prompt_block_includes_publish_year_for_archived_notice() -> None:
+    archived = Evidence(
+        index=1,
+        source_type="时效通知",
+        content="旧版成绩证明模板下载方式。",
+        doc_title="关于成绩证明办理流程的通知",
+        publish_date="2024-03-15",
+        is_expired=True,
+    )
+    block = archived.to_prompt_block()
+    assert "2024年" in block
+    assert "该通知已归入往期归档，请以教务处最新通知为准" in block
+
+
+def test_bm25_notices_keep_forever_and_archive_filtering() -> None:
+    from app.services.retrieval.bm25_index import BM25Index, Bm25NoticeEntry
+
+    index = BM25Index()
+    index.load_entries(
+        [],
+        [
+            Bm25NoticeEntry(
+                chunk_id=1,
+                notice_id=1,
+                title="本学期成绩证明办理通知",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="本学期成绩证明办理流程说明",
+                source_url="https://jwc.zufe.edu.cn/active.htm",
+                publish_date="2026-10-01",
+                fetched_at=None,
+                is_expired=False,
+                keep_forever=False,
+            ),
+            Bm25NoticeEntry(
+                chunk_id=2,
+                notice_id=2,
+                title="长期有效成绩证明模板",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="成绩证明申请表模板长期有效",
+                source_url="https://jwc.zufe.edu.cn/keep.htm",
+                publish_date="2023-09-01",
+                fetched_at=None,
+                is_expired=True,
+                keep_forever=True,
+            ),
+            Bm25NoticeEntry(
+                chunk_id=3,
+                notice_id=3,
+                title="2024年成绩证明往期通知",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="成绩证明办理流程与模板归档记录",
+                source_url="https://jwc.zufe.edu.cn/archive.htm",
+                publish_date="2024-05-01",
+                fetched_at=None,
+                is_expired=True,
+                keep_forever=False,
+            ),
+        ],
+    )
+
+    default_ids = [hit.entry.notice_id for hit in index.search_notices("成绩证明")]
+    assert set(default_ids) == {1, 2}
+
+    historical_ids = [
+        hit.entry.notice_id
+        for hit in index.search_notices("成绩证明", include_expired=True)
+    ]
+    assert set(historical_ids) == {1, 2, 3}
+
+    only_archived_ids = [
+        hit.entry.notice_id
+        for hit in index.search_notices("成绩证明", include_expired=True, only_expired=True)
+    ]
+    assert only_archived_ids == [3]
+
+
+def test_historical_notice_intent_new_keywords() -> None:
+    fixed_today = date(2026, 12, 24)
+    assert has_historical_notice_intent("往期归档里有没有转专业模板", today=fixed_today)
+    assert has_historical_notice_intent("查一下历史通知", today=fixed_today)
+    assert has_historical_notice_intent("前几年奖学金名额怎么分配", today=fixed_today)
+    # 裸词“历史”（如学院名称）不应误触发。
+    assert not has_historical_notice_intent("历史学院转专业要求", today=fixed_today)
+
+
+@pytest.mark.asyncio
+async def test_controlled_archive_fallback_triggers_only_when_needed(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.llm.client import CallMetadata, RerankItem, RerankOutcome
+    from app.services.retrieval.bm25_index import BM25Index, Bm25NoticeEntry
+
+    class _ScoreReranker:
+        is_configured = True
+
+        def __init__(self, score_map: dict[str, float]) -> None:
+            self.score_map = score_map
+
+        async def rerank(
+            self,
+            query: str,
+            documents: list[str],
+            top_n: int,
+        ) -> RerankOutcome:
+            items: list[RerankItem] = []
+            for idx, doc in enumerate(documents):
+                score = 0.05
+                for needle, value in self.score_map.items():
+                    if needle in doc:
+                        score = value
+                        break
+                items.append(RerankItem(index=idx, score=score))
+            items.sort(key=lambda item: -item.score)
+            return RerankOutcome(
+                items=items[:top_n],
+                metadata=CallMetadata(provider="fake", model="fake", latency_ms=1),
+            )
+
+    index = BM25Index()
+    index.load_entries(
+        [],
+        [
+            Bm25NoticeEntry(
+                chunk_id=11,
+                notice_id=11,
+                title="2024年缓考申请表模板通知",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="缓考申请表模板与办理流程归档。",
+                source_url="https://jwc.zufe.edu.cn/archive-high.htm",
+                publish_date="2024-05-10",
+                fetched_at=None,
+                is_expired=True,
+                keep_forever=False,
+            ),
+            Bm25NoticeEntry(
+                chunk_id=12,
+                notice_id=12,
+                title="2024年无关缓考补充说明",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="缓考考场安排。",
+                source_url="https://jwc.zufe.edu.cn/archive-low.htm",
+                publish_date="2024-05-12",
+                fetched_at=None,
+                is_expired=True,
+                keep_forever=False,
+            ),
+            Bm25NoticeEntry(
+                chunk_id=13,
+                notice_id=13,
+                title="长期有效缓考办理指南",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="长期有效的成绩单办理流程。",
+                source_url="https://jwc.zufe.edu.cn/keep-active.htm",
+                publish_date="2022-03-01",
+                fetched_at=None,
+                is_expired=True,
+                keep_forever=True,
+            ),
+        ],
+    )
+
+    async with db_factory() as session:
+        # 场景 1：流程/模板类问题，活跃通知无命中 -> 触发归档兜底，仅保留高相关归档（>=0.5）。
+        retriever = HybridRetriever(
+            session,
+            embedding_client=None,
+            reranker=_ScoreReranker({"缓考申请表模板": 0.82, "考场安排": 0.25}),
+            deepseek=None,
+            bm25=index,
+        )
+        process_slots = extract_slots("缓考申请表模板怎么下载")
+        candidates, trace = await retriever._retrieve_notices(
+            "缓考申请表模板怎么下载",
+            None,
+            slots=process_slots,
+            include_expired=False,
+        )
+        assert trace["archive_fallback_triggered"] is True
+        assert [c.notice_id for c in candidates] == [11]
+        assert candidates[0].is_expired is True
+        block = candidates[0].to_evidence(1).to_prompt_block()
+        assert "2024年" in block
+        assert "该通知已归入往期归档，请以教务处最新通知为准" in block
+
+        # 场景 2：长期有效通知已有高置信度命中 -> 不触发归档兜底。
+        active_hit_retriever = HybridRetriever(
+            session,
+            embedding_client=None,
+            reranker=_ScoreReranker({"长期有效的成绩单办理流程": 0.78, "缓考申请表模板": 0.9}),
+            deepseek=None,
+            bm25=index,
+        )
+        active_candidates, active_trace = await active_hit_retriever._retrieve_notices(
+            "成绩单办理流程是什么",
+            None,
+            slots=extract_slots("成绩单办理流程是什么"),
+            include_expired=False,
+        )
+        assert active_trace["archive_fallback_triggered"] is False
+        assert [c.notice_id for c in active_candidates] == [13]
+        assert active_candidates[0].is_expired is False
+
+        # 场景 3：纯政策问答（非流程/模板/通知类诉求）-> 不触发归档兜底。
+        policy_slots = QuerySlots(intent="policy_qa", include_historical_notices=False)
+        policy_candidates, policy_trace = await retriever._retrieve_notices(
+            "缓考资格定义",
+            None,
+            slots=policy_slots,
+            include_expired=False,
+        )
+        assert policy_trace["archive_fallback_triggered"] is False
+        assert policy_candidates == []

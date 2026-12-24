@@ -380,9 +380,17 @@ class Evidence:
         if self.publish_date:
             lines.append(f"发布日期：{self.publish_date}")
         if self.is_expired:
-            lines.append("时效状态：已过期，仅可作为历史参考")
+            year_hint = (
+                f"（发布年份：{self.publish_date[:4]}年）"
+                if self.publish_date and len(self.publish_date) >= 4
+                else ""
+            )
+            lines.append(f"时效状态：往期归档{year_hint}，仅可作为历史参考")
             if self.source_type in {"时效通知", "办事指南", "校历"}:
-                lines.append("来源说明：该信息来自往期归档通知，本年度请以最新正式通知为准")
+                lines.append(
+                    "来源说明：该信息来自往期归档通知，本年度请以最新正式通知为准；"
+                    "引用该条目作答时必须明确标注发布年份，并注明“该通知已归入往期归档，请以教务处最新通知为准”"
+                )
         if self.source_type == "官网实时检索" or self.status == "external_web":
             lines.append(
                 "来源：学校官网公开页面实时检索（未入本地核验库，请以学校最新正式通知为准）"

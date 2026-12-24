@@ -71,7 +71,7 @@ class NoticeRolloverStats:
             f"- {'将归档' if self.dry_run else '已归档'}：{self.archive_count} 条",
             f"- {'将删除' if self.dry_run else '已删除'}：{self.delete_count} 条",
             f"- {'将级联清理' if self.dry_run else '已级联清理'}切片：{self.deleted_chunk_count} 条",
-            f"- 长期保留跳过：{self.skipped_pinned_count} 条",
+            f"- 长期有效跳过：{self.skipped_pinned_count} 条",
             f"- 办事清单引用跳过：{self.skipped_referenced_count} 条",
             f"- 指南/校历保护：{self.protected_count} 条",
         ]
@@ -79,7 +79,7 @@ class NoticeRolloverStats:
             lines.append("- 被办事清单引用而未删除：")
             lines.extend(f"  - {title}" for title in self.referenced_titles[:20])
         if self.pinned_titles:
-            lines.append("- 长期保留而未处理：")
+            lines.append("- 长期有效而未处理：")
             lines.extend(f"  - {title}" for title in self.pinned_titles[:20])
         if self.warnings:
             lines.append("- 警告：")

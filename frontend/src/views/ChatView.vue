@@ -39,6 +39,7 @@ import {
   formatTokenCount,
 } from '@/utils/display'
 import { runCountUp } from '@/utils/motion'
+import { buildGradeOptions, buildStudentTypeOptions } from '@/utils/grades'
 
 defineOptions({ name: 'ChatView' })
 
@@ -57,30 +58,9 @@ const seenOverviewVersions = reactive({
   assistance: freshness.assistanceRulesVersion,
 })
 
-const gradeOptions = computed(() => {
-  const currentYear = new Date().getFullYear()
-  const values = new Set<string>()
-  // 覆盖近 5 年与次年，避免跨年后年级选项过期。
-  for (let year = currentYear - 4; year <= currentYear + 1; year += 1) {
-    values.add(String(year))
-  }
-  if (auth.user?.grade) {
-    values.add(auth.user.grade)
-  }
-  return Array.from(values).sort()
-})
+const gradeOptions = computed(() => buildGradeOptions(auth.user?.grade))
 
-const BASE_STUDENT_TYPES = ['本科生', '硕士研究生', '博士研究生']
-
-const studentTypes = computed(() => {
-  const current = chat.studentType.trim()
-  // 兼容历史账号资料或追问补充中残留的非预设类别（如“研究生”），避免下拉框空白或失配；
-  // 用户改选预设类别后，历史值会自动从候选中移除。
-  if (current && !BASE_STUDENT_TYPES.includes(current)) {
-    return [current, ...BASE_STUDENT_TYPES]
-  }
-  return BASE_STUDENT_TYPES
-})
+const studentTypes = computed(() => buildStudentTypeOptions(chat.studentType))
 
 const clarificationSlotLabels: Record<string, string> = {
   grade: '年级',
@@ -990,13 +970,13 @@ function tokenTitle(message: ChatMessage): string {
                   <strong>{{ overviewReady.policies ? overviewDisplay.policies : '—' }}</strong>
                   <span>份现行政策</span>
                 </RouterLink>
-                <RouterLink class="overview-pill" to="/processes">
-                  <strong>{{ overviewReady.processes ? overviewDisplay.processes : '—' }}</strong>
-                  <span>项办事清单</span>
-                </RouterLink>
                 <RouterLink class="overview-pill" to="/notices">
                   <strong>{{ overviewReady.notices ? overviewDisplay.notices : '—' }}</strong>
                   <span>条有效通知</span>
+                </RouterLink>
+                <RouterLink class="overview-pill" to="/processes">
+                  <strong>{{ overviewReady.processes ? overviewDisplay.processes : '—' }}</strong>
+                  <span>项办事清单</span>
                 </RouterLink>
               </div>
             </div>

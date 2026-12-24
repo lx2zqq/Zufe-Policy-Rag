@@ -8,7 +8,7 @@ import logging
 import re
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notice import NoticeChunk, NoticeSnapshot
@@ -49,6 +49,31 @@ NOTICE_VECTOR_TOP_K = 20
 NOTICE_BM25_TOP_K = 20
 NOTICE_RERANK_MIN_SCORE = 0.1
 NOTICE_POLICY_QUERY_MIN_SCORE = 0.5
+ARCHIVE_FALLBACK_ACTIVE_CONFIDENCE_THRESHOLD = 0.35
+ARCHIVE_FALLBACK_MIN_RERANK_SCORE = 0.5
+ARCHIVE_FALLBACK_MIN_VECTOR_SCORE = 0.45
+ARCHIVE_FALLBACK_MAX_CANDIDATES = 3
+ARCHIVE_FALLBACK_KEYWORDS = (
+    "流程",
+    "步骤",
+    "材料",
+    "办理",
+    "申请",
+    "模板",
+    "样表",
+    "申请表",
+    "登记表",
+    "汇总表",
+    "下载",
+    "表格",
+    "指南",
+    "通知",
+    "公告",
+    "名单",
+    "安排",
+    "证明",
+    "成绩单",
+)
 POLICY_RERANK_MIN_SCORE = 0.1
 # 整库最高分都只是擦边弱相关时不触发低分保底捞回，避免把噪声扩进候选池。
 POLICY_RERANK_RESCUE_MIN_TOP_SCORE = 0.25
@@ -777,10 +802,77 @@ class HybridRetriever:
         include_expired: bool = False,
         notice_type: str | None = None,
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
+        candidates, trace = await self._retrieve_notices_pass(
+            question,
+            query_embedding,
+            slots=slots,
+            include_expired=include_expired,
+            only_expired=False,
+            notice_type=notice_type,
+        )
+        if (
+            not include_expired
+            and _is_archive_fallback_eligible(question, slots)
+            and not _has_high_confidence_notice_hit(candidates, trace)
+        ):
+            archived_candidates, archive_trace = await self._retrieve_notices_pass(
+                question,
+                query_embedding,
+                slots=slots,
+                include_expired=True,
+                only_expired=True,
+                notice_type=notice_type,
+                min_rerank_score_override=ARCHIVE_FALLBACK_MIN_RERANK_SCORE,
+            )
+            if archive_trace.get("rerank_status") not in {"ok", "fallback_ok"}:
+                # 无精排时仅保留有词面命中或高向量相似度的归档参考，防止无关旧通知进入上下文。
+                archived_candidates = [
+                    candidate
+                    for candidate in archived_candidates
+                    if (candidate.bm25_score is not None and candidate.bm25_score > 0)
+                    or (
+                        candidate.vector_score is not None
+                        and candidate.vector_score >= ARCHIVE_FALLBACK_MIN_VECTOR_SCORE
+                    )
+                ]
+            archived_candidates = archived_candidates[:ARCHIVE_FALLBACK_MAX_CANDIDATES]
+            trace["archive_fallback_trace"] = archive_trace
+            trace["archive_fallback_triggered"] = bool(archived_candidates)
+            trace["archive_fallback_candidates"] = len(archived_candidates)
+            if archived_candidates:
+                existing_keys = {candidate.key for candidate in candidates}
+                merged = list(candidates)
+                for candidate in archived_candidates:
+                    if candidate.key not in existing_keys:
+                        merged.append(candidate)
+                        existing_keys.add(candidate.key)
+                candidates = trim_by_token_budget(merged, budget=NOTICE_TOKEN_BUDGET)
+                trace["final_candidates"] = len(candidates)
+                trace["rerank_fallback"] = bool(
+                    trace.get("rerank_fallback")
+                    or archive_trace.get("rerank_fallback")
+                )
+        else:
+            trace["archive_fallback_triggered"] = False
+            trace["archive_fallback_candidates"] = 0
+        return candidates, trace
+
+    async def _retrieve_notices_pass(
+        self,
+        question: str,
+        query_embedding: list[float] | None,
+        *,
+        slots: QuerySlots,
+        include_expired: bool = False,
+        only_expired: bool = False,
+        notice_type: str | None = None,
+        min_rerank_score_override: float | None = None,
+    ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         trace: dict[str, Any] = {
             "vector_status": "skipped",
             "bm25_status": "skipped",
             "include_expired": include_expired,
+            "only_expired": only_expired,
             "notice_type": notice_type,
             "intent": slots.intent,
         }
@@ -789,6 +881,7 @@ class HybridRetriever:
                 query_embedding,
                 limit=NOTICE_VECTOR_TOP_K,
                 include_expired=include_expired,
+                only_expired=only_expired,
                 notice_type=notice_type,
             ),
             asyncio.to_thread(
@@ -796,6 +889,7 @@ class HybridRetriever:
                 question,
                 top_k=NOTICE_BM25_TOP_K,
                 include_expired=include_expired,
+                only_expired=only_expired,
                 notice_type=notice_type,
             ),
         )
@@ -857,11 +951,14 @@ class HybridRetriever:
         )
         trace.update(rerank_trace)
         if rerank_trace.get("rerank_status") in {"ok", "fallback_ok"}:
-            min_score = (
-                NOTICE_RERANK_MIN_SCORE
-                if slots.intent in {"notice_query", "process_query"}
-                else NOTICE_POLICY_QUERY_MIN_SCORE
-            )
+            if min_rerank_score_override is not None:
+                min_score = min_rerank_score_override
+            else:
+                min_score = (
+                    NOTICE_RERANK_MIN_SCORE
+                    if slots.intent in {"notice_query", "process_query"}
+                    else NOTICE_POLICY_QUERY_MIN_SCORE
+                )
             before_filter = len(reranked)
             reranked = [
                 candidate
@@ -1166,6 +1263,7 @@ class HybridRetriever:
         *,
         limit: int,
         include_expired: bool = False,
+        only_expired: bool = False,
         notice_type: str | None = None,
     ) -> list[RetrievalCandidate]:
         if query_embedding is None:
@@ -1182,8 +1280,18 @@ class HybridRetriever:
             .order_by(distance_expression)
             .limit(limit)
         )
-        if not include_expired:
-            statement = statement.where(NoticeSnapshot.is_expired.is_(False))
+        if only_expired:
+            statement = statement.where(
+                NoticeSnapshot.is_expired.is_(True),
+                NoticeSnapshot.keep_forever.is_(False),
+            )
+        elif not include_expired:
+            statement = statement.where(
+                or_(
+                    NoticeSnapshot.is_expired.is_(False),
+                    NoticeSnapshot.keep_forever.is_(True),
+                )
+            )
         if notice_type is not None:
             statement = statement.where(NoticeSnapshot.notice_type == notice_type)
         rows = (await self.session.execute(statement)).all()
@@ -1194,6 +1302,28 @@ class HybridRetriever:
                 candidate.vector_score = float(1.0 - distance)
             candidates.append(candidate)
         return candidates
+
+
+def _is_archive_fallback_eligible(question: str, slots: QuerySlots) -> bool:
+    if slots.intent in {"notice_query", "process_query"}:
+        return True
+    text = question or ""
+    return any(keyword in text for keyword in ARCHIVE_FALLBACK_KEYWORDS)
+
+
+def _has_high_confidence_notice_hit(
+    candidates: list[RetrievalCandidate],
+    trace: dict[str, Any],
+) -> bool:
+    if not candidates:
+        return False
+    if trace.get("rerank_status") in {"ok", "fallback_ok"}:
+        top_score = max(
+            (candidate.rerank_score for candidate in candidates if candidate.rerank_score is not None),
+            default=0.0,
+        )
+        return top_score >= ARCHIVE_FALLBACK_ACTIVE_CONFIDENCE_THRESHOLD
+    return True
 
 
 def _relevance_scores(candidates: list[RetrievalCandidate]) -> list[float]:
@@ -1429,17 +1559,18 @@ def _candidate_from_bm25_policy(entry: Bm25PolicyEntry) -> RetrievalCandidate:
 
 
 def _candidate_from_bm25_notice(entry: Bm25NoticeEntry) -> RetrievalCandidate:
+    effective_expired = bool(entry.is_expired and not entry.keep_forever)
     return RetrievalCandidate(
         key=_notice_key(entry),
         source_type=NOTICE_SOURCE_TYPES.get(entry.notice_type, "时效通知"),
         content=entry.content or entry.title,
         doc_title=entry.title,
         section_title=entry.section_title,
-        status="expired" if entry.is_expired else "active",
+        status="expired" if effective_expired else "active",
         source_url=entry.source_url,
         fetched_at=entry.fetched_at,
         publish_date=entry.publish_date,
-        is_expired=entry.is_expired,
+        is_expired=effective_expired,
         notice_id=entry.notice_id,
         notice_chunk_id=entry.chunk_id,
         source_portal=entry.source_portal,
@@ -1450,17 +1581,18 @@ def _candidate_from_notice_chunk(
     chunk: NoticeChunk,
     notice: NoticeSnapshot,
 ) -> RetrievalCandidate:
+    effective_expired = bool(notice.is_expired and not notice.keep_forever)
     return RetrievalCandidate(
         key=f"notice_chunk:{chunk.id}",
         source_type=NOTICE_SOURCE_TYPES.get(notice.notice_type, "时效通知"),
         content=(chunk.content or notice.title).strip(),
         doc_title=notice.title,
         section_title=chunk.section_title,
-        status="expired" if notice.is_expired else "active",
+        status="expired" if effective_expired else "active",
         source_url=notice.source_url,
         fetched_at=notice.fetched_at.isoformat() if notice.fetched_at else None,
         publish_date=notice.publish_date.isoformat() if notice.publish_date else None,
-        is_expired=notice.is_expired,
+        is_expired=effective_expired,
         notice_id=notice.id,
         notice_chunk_id=chunk.id,
         source_portal=notice.source_portal,

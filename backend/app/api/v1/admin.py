@@ -57,6 +57,8 @@ from app.schemas.admin import (
     AdminUserUpdateRequest,
     ContentConversionResponse,
     HealthReportResponse,
+    ImportPreviewResponse,
+    ImportPreviewUrlRequest,
     IndexRebuildRequest,
     IndexRebuildResponse,
     NoticeAuthSessionRequest,
@@ -109,6 +111,11 @@ from app.services.admin.policy_admin import (
     update_policy_metadata,
     upload_policy_document,
     upsert_policy_relation,
+)
+from app.services.admin.url_import import (
+    ImportTarget,
+    preview_file_import,
+    preview_url_import,
 )
 from app.services.embedding.service import (
     embed_document_chunks,
@@ -263,6 +270,39 @@ def _feedback_item(
         question=question,
         answer=answer,
     )
+
+
+@router.post(
+    "/import/preview-url",
+    response_model=ImportPreviewResponse,
+    summary="抓取官方网页并自动提取政策/通知预填信息",
+)
+async def preview_import_from_url(
+    payload: ImportPreviewUrlRequest,
+    _: User = Depends(require_admin),
+) -> ImportPreviewResponse:
+    result = await preview_url_import(payload.url, target=payload.target)
+    return ImportPreviewResponse(**asdict(result))
+
+
+@router.post(
+    "/import/preview-file",
+    response_model=ImportPreviewResponse,
+    summary="解析上传文件并返回政策/通知预填信息（不落库）",
+)
+async def preview_import_from_file(
+    file: UploadFile = File(...),
+    target: ImportTarget = Form(default="notice"),
+    _: User = Depends(require_admin),
+) -> ImportPreviewResponse:
+    content = await _read_upload_limited(file, limit=MAX_UPLOAD_BYTES)
+    result = preview_file_import(
+        content,
+        filename=file.filename or "upload.txt",
+        content_type=file.content_type,
+        target=target,
+    )
+    return ImportPreviewResponse(**asdict(result))
 
 
 @router.post(
@@ -1106,7 +1146,9 @@ async def update_notice_auth_session(
             cookie_header=payload.cookie_header,
             storage_state=payload.storage_state,
         )
-        await verify_zufe_cookies(storage_state["cookies"])
+        refreshed_cookies = await verify_zufe_cookies(storage_state["cookies"])
+        if refreshed_cookies:
+            storage_state["cookies"] = refreshed_cookies
     except ZufeAuthError as exc:
         # 探活失败时保持原会话文件不变，避免把可用会话覆盖成无效内容。
         raise AppError(
@@ -1207,8 +1249,12 @@ async def create_notice(
             attachment_links,
         ),
         attachment_links=attachment_links,
-        is_expired=payload.is_expired,
-        is_expired_override=True if payload.is_expired else None,
+        is_expired=False if payload.keep_forever else payload.is_expired,
+        is_expired_override=(
+            None
+            if payload.keep_forever
+            else (True if payload.is_expired else None)
+        ),
         is_pinned=payload.is_pinned,
         keep_forever=payload.keep_forever,
     )
@@ -1295,6 +1341,14 @@ async def patch_notice(
             if value != getattr(notice, field_name):
                 chunks_need_rebuild = True
         setattr(notice, field_name, value)
+    if (
+        "keep_forever" in payload.model_fields_set
+        and payload.keep_forever is True
+        and "is_expired" not in payload.model_fields_set
+    ):
+        # 将往期归档通知设为长期有效时，自动恢复为有效态以便即时参与检索与展示。
+        notice.is_expired = False
+        notice.is_expired_override = False
     if any(
         field_name in payload.model_fields_set
         for field_name in ("title", "content", "attachment_links")

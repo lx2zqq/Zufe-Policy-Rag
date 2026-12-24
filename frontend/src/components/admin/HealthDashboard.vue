@@ -322,9 +322,8 @@ const metrics = computed<KpiItem[]>(() => {
     },
     {
       key: 'expired',
-      label: '已过期通知',
+      label: '往期归档通知',
       value: report.expired_notices,
-      warn: report.expired_notices > 0,
     },
     {
       key: 'feedback',
@@ -672,7 +671,7 @@ watch(
                       {{ SOURCE_PORTAL_LABELS[change.item.source_portal] ?? change.item.source_portal }}
                     </span>
                     <span class="change-date">{{ formatDate(change.item.publish_date) }}</span>
-                    <span v-if="change.item.is_expired" class="change-flag is-expired">已过期</span>
+                    <span v-if="change.item.is_expired" class="change-flag is-expired">往期归档</span>
                     <span
                       v-else-if="isOutsideSemester(change.item)"
                       class="change-flag is-outside"
@@ -1503,8 +1502,9 @@ watch(
 }
 
 .change-flag.is-expired {
-  color: var(--cinnabar);
-  background: var(--cinnabar-faint);
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
 }
 
 .change-flag.is-outside {

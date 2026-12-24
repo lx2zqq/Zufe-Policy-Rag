@@ -227,7 +227,7 @@ export function statusLabel(status: string): string {
     return '有效'
   }
   if (status === 'expired') {
-    return '已过期'
+    return '往期归档'
   }
   if (status === 'external_web') {
     return '未入本地库'

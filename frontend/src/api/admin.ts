@@ -28,6 +28,7 @@ export interface PolicyUploadMetadata {
   category?: string | null
   source_portal: PolicySourcePortal
   source_url?: string | null
+  attachment_url?: string | null
   issue_date?: string | null
   effective_date?: string | null
   status?: PolicyStatus | null
@@ -410,6 +411,54 @@ export interface HealthReportResponse {
   total_notices: number
   bm25: Bm25Health
   bm25_synced: boolean
+}
+
+export type ImportTarget = 'policy' | 'notice'
+
+export interface ImportPreviewResponse {
+  target: ImportTarget
+  title: string | null
+  doc_number: string | null
+  notice_type: Exclude<NoticeType, 'guide'> | null
+  source_portal: NoticeSourcePortal
+  source_url: string | null
+  attachment_url: string | null
+  publish_date: string | null
+  issue_date: string | null
+  effective_date: string | null
+  status: PolicyStatus | null
+  applicable_grades: string[]
+  applicable_student_types: string[]
+  content: string
+  attachment_links: NoticeAttachmentLink[]
+  warnings: string[]
+}
+
+export async function previewImportUrl(
+  url: string,
+  target: ImportTarget,
+): Promise<ImportPreviewResponse> {
+  const { data } = await http.post<ImportPreviewResponse>(
+    '/admin/import/preview-url',
+    { url, target },
+    { timeout: 60_000 },
+  )
+  return data
+}
+
+export async function previewImportFile(
+  file: File,
+  target: ImportTarget,
+): Promise<ImportPreviewResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('target', target)
+  const { data } = await http.post<ImportPreviewResponse>(
+    '/admin/import/preview-file',
+    form,
+    { timeout: 60_000 },
+  )
+  return data
 }
 
 export async function uploadPolicy(

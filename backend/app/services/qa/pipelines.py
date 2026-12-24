@@ -118,8 +118,13 @@ def _evidence_warning_map(evidence: list[Evidence]) -> dict[int, list[str]]:
     for item in evidence:
         item_warnings: list[str] = []
         if item.is_expired:
+            year_prefix = (
+                f"（{item.publish_date[:4]}年发布）"
+                if item.publish_date and len(item.publish_date) >= 4
+                else ""
+            )
             item_warnings.append(
-                f"通知「{item.doc_title}」已过期，仅可作为历史参考。"
+                f"通知「{item.doc_title}」{year_prefix}已归入往期归档，请以教务处最新通知为准。"
             )
         if item.source_type == "官网实时检索" or item.status == "external_web":
             item_warnings.append(EXTERNAL_WEB_WARNING)

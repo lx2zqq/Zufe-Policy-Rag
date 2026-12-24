@@ -6,6 +6,17 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import BrandMark from '@/components/BrandMark.vue'
 import LoginTheater from '@/components/login/LoginTheater.vue'
 import { useAuthStore } from '@/stores/auth'
+import {
+  GRADE_PATTERN,
+  STUDENT_TYPE_OPTIONS,
+  buildGradeOptions,
+} from '@/utils/grades'
+import {
+  PASSWORD_MAX_BYTES,
+  PASSWORD_RULE_HINT,
+  PASSWORD_TOO_LONG_MESSAGE,
+  passwordByteLength,
+} from '@/utils/validation'
 
 type AuthMode = 'login' | 'register'
 
@@ -30,7 +41,8 @@ const registerForm = reactive({
   studentType: '本科生',
 })
 
-const studentTypes = ['本科生', '硕士研究生', '博士研究生']
+const gradeOptions = computed(() => buildGradeOptions())
+const studentTypes = STUDENT_TYPE_OPTIONS
 
 const activeForm = computed(() => (mode.value === 'login' ? loginForm : registerForm))
 const username = computed({
@@ -100,7 +112,7 @@ function resolveError(error: unknown, fallback: string): string {
 }
 
 function passwordTooLong(value: string): boolean {
-  return new TextEncoder().encode(value).length > 72
+  return passwordByteLength(value) > PASSWORD_MAX_BYTES
 }
 
 function handleSubmit(): void {
@@ -125,7 +137,7 @@ async function submitLogin(): Promise<void> {
     return
   }
   if (passwordTooLong(loginForm.password)) {
-    errorMessage.value = '密码过长：UTF-8 编码后不能超过 72 字节'
+    errorMessage.value = PASSWORD_TOO_LONG_MESSAGE
     return
   }
 
@@ -147,7 +159,7 @@ async function submitLogin(): Promise<void> {
 async function submitRegister(): Promise<void> {
   errorMessage.value = ''
   const registerUsername = registerForm.username.trim()
-  const grade = registerForm.grade.trim()
+  const grade = (registerForm.grade ?? '').trim()
 
   if (!/^[a-zA-Z0-9_]{3,50}$/.test(registerUsername)) {
     errorMessage.value = '用户名需为 3–50 位字母、数字或下划线'
@@ -158,11 +170,11 @@ async function submitRegister(): Promise<void> {
     return
   }
   if (passwordTooLong(registerForm.password)) {
-    errorMessage.value = '密码过长：UTF-8 编码后不能超过 72 字节'
+    errorMessage.value = PASSWORD_TOO_LONG_MESSAGE
     return
   }
-  if (grade && !/^\d{4}$/.test(grade)) {
-    errorMessage.value = '年级应为四位数字'
+  if (grade && !GRADE_PATTERN.test(grade)) {
+    errorMessage.value = '请选择有效年级或暂不设置'
     return
   }
 
@@ -332,7 +344,7 @@ onBeforeUnmount(() => {
                 type="password"
                 size="large"
                 :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
-                :placeholder="mode === 'login' ? '密码' : '至少 8 位'"
+                :placeholder="mode === 'login' ? '密码' : PASSWORD_RULE_HINT"
                 show-password
               />
             </label>
@@ -346,13 +358,22 @@ onBeforeUnmount(() => {
                 <div class="field-row">
                   <label class="field">
                     <span>年级</span>
-                    <el-input
+                    <el-select
                       v-model="registerForm.grade"
                       size="large"
-                      maxlength="4"
-                      inputmode="numeric"
-                      placeholder="可留空"
-                    />
+                      clearable
+                      value-on-clear=""
+                      class="full-width"
+                      placeholder="暂不设置"
+                      aria-label="年级"
+                    >
+                      <el-option
+                        v-for="option in gradeOptions"
+                        :key="option"
+                        :label="`${option}级`"
+                        :value="option"
+                      />
+                    </el-select>
                   </label>
 
                   <label class="field">

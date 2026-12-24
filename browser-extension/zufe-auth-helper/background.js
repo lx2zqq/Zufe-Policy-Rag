@@ -1,10 +1,9 @@
 const COOKIE_DOMAIN = 'zufe.edu.cn'
-const JWC_URL = 'https://jwc.zufe.edu.cn/'
-const RELEVANT_COOKIE_DOMAINS = new Set([
-  'jwc.zufe.edu.cn',
-  '.zufe.edu.cn',
-  'zufe.edu.cn',
-])
+const JWC_HTTPS_URL = 'https://jwc.zufe.edu.cn/'
+const JWC_HTTP_URL = 'http://jwc.zufe.edu.cn/'
+const JWC_NOTICE_URL =
+  'https://jwc.zufe.edu.cn/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1026'
+const AUTH_HOST_RE = /(?:auth|cas|ids|sso)/i
 
 function normalizeSameSite(value) {
   if (value === 'lax') {
@@ -17,6 +16,13 @@ function normalizeSameSite(value) {
     return 'None'
   }
   return undefined
+}
+
+function cookieHost(cookie) {
+  return String((cookie && cookie.domain) || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+/, '')
 }
 
 function toPlaywrightCookie(cookie) {
@@ -40,8 +46,8 @@ function isRelevantCookie(cookie, nowSeconds) {
   if (!cookie || !cookie.name || typeof cookie.value !== 'string' || !cookie.value) {
     return false
   }
-  const domain = String(cookie.domain || '').trim().toLowerCase()
-  if (!RELEVANT_COOKIE_DOMAINS.has(domain)) {
+  const host = cookieHost(cookie)
+  if (host !== COOKIE_DOMAIN && !host.endsWith(`.${COOKIE_DOMAIN}`)) {
     return false
   }
   if (typeof cookie.expirationDate === 'number' && cookie.expirationDate <= nowSeconds) {
@@ -50,16 +56,68 @@ function isRelevantCookie(cookie, nowSeconds) {
   return true
 }
 
-async function collectZufeStorageState() {
-  // 同时按父域与教务处页面读取，避免漏掉 host-only Cookie。
-  const [domainCookies, jwcCookies] = await Promise.all([
-    chrome.cookies.getAll({ domain: COOKIE_DOMAIN }),
-    chrome.cookies.getAll({ url: JWC_URL }),
-  ])
+function isJwcOrAuthCookie(cookie) {
+  const host = cookieHost(cookie)
+  return (
+    host === 'jwc.zufe.edu.cn' ||
+    host === COOKIE_DOMAIN ||
+    AUTH_HOST_RE.test(host)
+  )
+}
+
+async function resolveStoreOption(sender) {
+  const tabId = sender && sender.tab && sender.tab.id
+  if (typeof tabId !== 'number' || !chrome.cookies.getAllCookieStores) {
+    return {}
+  }
+  try {
+    const stores = await chrome.cookies.getAllCookieStores()
+    const matched = stores.find(
+      (store) => Array.isArray(store.tabIds) && store.tabIds.includes(tabId),
+    )
+    if (matched && matched.id) {
+      return { storeId: matched.id }
+    }
+  } catch {
+    // 读取商店列表失败时回退默认 store。
+  }
+  return {}
+}
+
+async function queryPartitionedCookies(storeOpt) {
+  try {
+    return await chrome.cookies.getAll({
+      domain: COOKIE_DOMAIN,
+      partitionKey: {},
+      ...storeOpt,
+    })
+  } catch {
+    // 较旧 Chromium 内核不支持 partitionKey 筛选时静默跳过。
+    return []
+  }
+}
+
+async function collectZufeStorageState(sender) {
+  const storeOpt = await resolveStoreOption(sender)
+  // 同时覆盖父域、HTTPS/HTTP 教务处页面与分区存储，避免漏掉非 Secure 或 host-only 状态。
+  const [domainCookies, httpsCookies, httpCookies, noticeCookies, partitionedCookies] =
+    await Promise.all([
+      chrome.cookies.getAll({ domain: COOKIE_DOMAIN, ...storeOpt }),
+      chrome.cookies.getAll({ url: JWC_HTTPS_URL, ...storeOpt }),
+      chrome.cookies.getAll({ url: JWC_HTTP_URL, ...storeOpt }),
+      chrome.cookies.getAll({ url: JWC_NOTICE_URL, ...storeOpt }),
+      queryPartitionedCookies(storeOpt),
+    ])
   const nowSeconds = Date.now() / 1000
   const seen = new Set()
   const cookies = []
-  for (const cookie of [...domainCookies, ...jwcCookies]) {
+  for (const cookie of [
+    ...domainCookies,
+    ...httpsCookies,
+    ...httpCookies,
+    ...noticeCookies,
+    ...partitionedCookies,
+  ]) {
     if (!isRelevantCookie(cookie, nowSeconds)) {
       continue
     }
@@ -76,8 +134,12 @@ async function collectZufeStorageState() {
     seen.add(key)
     cookies.push(toPlaywrightCookie(cookie))
   }
-  if (!cookies.length) {
-    return { ok: false, error: '请先在浏览器中登录教务处网页' }
+  if (!cookies.length || !cookies.some(isJwcOrAuthCookie)) {
+    return {
+      ok: false,
+      errorCode: 'NOT_LOGGED_IN',
+      error: '未检测到教务处登录状态，请先点击第 1 步前往教务处网页完成登录',
+    }
   }
   return {
     ok: true,
@@ -92,12 +154,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) {
     return undefined
   }
-  collectZufeStorageState()
+  collectZufeStorageState(sender)
     .then(sendResponse)
-    .catch((error) => {
+    .catch(() => {
       sendResponse({
         ok: false,
-        error: `读取教务处 Cookie 失败：${(error && error.message) || '未知错误'}`,
+        errorCode: 'PERMISSION_ERROR',
+        error: '扩展读取登录状态失败，请在浏览器扩展管理页重新加载本扩展后重试',
       })
     })
   return true

@@ -58,7 +58,10 @@
             type: 'ZUFE_COOKIES_RESULT',
             requestId,
             ok: false,
-            error: (response && response.error) || '请先在浏览器中登录教务处网页',
+            errorCode: (response && response.errorCode) || 'NOT_LOGGED_IN',
+            error:
+              (response && response.error) ||
+              '未检测到教务处登录状态，请先在浏览器中登录教务处网页',
           })
           return
         }
@@ -74,7 +77,8 @@
           type: 'ZUFE_COOKIES_RESULT',
           requestId,
           ok: false,
-          error: '本地扩展暂时不可用，请刷新页面后重试',
+          errorCode: 'EXTENSION_RELOAD_REQUIRED',
+          error: '本地登录助手连接已断开，请刷新当前页面后重试',
         })
       })
   })

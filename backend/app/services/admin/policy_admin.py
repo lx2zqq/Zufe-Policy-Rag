@@ -111,8 +111,12 @@ async def upload_policy_document(
         if "source_url" in provided_fields
         else (existing.source_url if existing is not None else None)
     )
-    # 网页 source_url 不等于附件地址，更新时只沿用既有 attachment_url。
-    attachment_url = existing.attachment_url if existing is not None else None
+    # 网页 source_url 不等于附件地址；仅在上传元数据显式提供时覆盖 attachment_url。
+    attachment_url = (
+        metadata.attachment_url
+        if "attachment_url" in provided_fields and metadata.attachment_url
+        else (existing.attachment_url if existing is not None else None)
+    )
     issue_date = (
         metadata.issue_date
         or extracted.issue_date

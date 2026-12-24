@@ -17,10 +17,10 @@ import { deleteNotice } from '@/api/admin'
 import { listNotices } from '@/api/notices'
 import ErrorBanner from '@/components/common/ErrorBanner.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
+import PillTabs from '@/components/common/PillTabs.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import NoticeFormDialog from '@/components/notice/NoticeFormDialog.vue'
 import ClauseContent from '@/components/policy/ClauseContent.vue'
-import { useSlidingIndicator } from '@/composables/useSlidingIndicator'
 import type {
   NoticeAttachmentLink,
   NoticeListItem,
@@ -30,6 +30,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useFreshnessStore } from '@/stores/freshness'
 import {
   NOTICE_SOURCE_PORTAL_LABELS,
+  NOTICE_TYPE_LABELS,
   errorMessage,
   formatDate,
   safeExternalUrl,
@@ -70,13 +71,15 @@ const filters = reactive<{
   keyword: '',
 })
 
-const scopeSwitchRef = ref<HTMLElement | null>(null)
 const noticeRevealKey = ref(0)
 let lastNoticeRevealIds = ''
-const { indicatorStyle: scopeIndicatorStyle } = useSlidingIndicator(
-  scopeSwitchRef,
-  () => [filters.scope, scopeOptions.length],
-  { scrollIntoView: true },
+
+const canReset = computed(() =>
+  Boolean(
+    filters.keyword.trim() ||
+      filters.source !== '' ||
+      filters.scope !== 'semester',
+  ),
 )
 
 const route = useRoute()
@@ -846,6 +849,10 @@ function setScope(scope: NoticeScope): void {
   applyFilters()
 }
 
+function handleScopeChange(value: string): void {
+  setScope(value as NoticeScope)
+}
+
 function goToPage(page: number): void {
   if (page < 1 || page > result.value.pages || page === result.value.page) {
     return
@@ -916,11 +923,17 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
     <div class="filter-bar">
       <SearchInput
         v-model="filters.keyword"
-        width="290px"
-        placeholder="搜索通知"
+        placeholder="搜索通知标题或正文"
         @input="scheduleSearch"
         @search="applyFilters"
         @clear="clearSearch"
+      />
+
+      <PillTabs
+        :model-value="filters.scope"
+        :options="scopeOptions"
+        aria-label="通知时效"
+        @change="handleScopeChange"
       />
 
       <el-select
@@ -938,40 +951,26 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
         />
       </el-select>
 
-      <div
-        ref="scopeSwitchRef"
-        class="scope-switch"
-        role="group"
-        aria-label="通知时效"
+      <button
+        type="button"
+        class="reset-button"
+        :disabled="!canReset"
+        @click="resetFilters"
       >
-        <span
-          class="sliding-indicator scope-indicator"
-          :style="scopeIndicatorStyle"
-          aria-hidden="true"
-        ></span>
+        重置
+      </button>
+
+      <div class="toolbar-trailing">
+        <span class="toolbar-count">{{ result.total }} 条</span>
         <button
-          v-for="option in scopeOptions"
-          :key="option.value"
+          v-if="auth.isAdmin"
           type="button"
-          class="scope-option"
-          :class="{ active: filters.scope === option.value }"
-          :aria-pressed="filters.scope === option.value"
-          @click="setScope(option.value)"
+          class="upload-entry-button"
+          @click="openCreateNotice"
         >
-          {{ option.label }}
+          上传通知
         </button>
       </div>
-
-      <button type="button" class="reset-button" @click="resetFilters">重置</button>
-      <el-button
-        v-if="auth.isAdmin"
-        type="primary"
-        size="small"
-        @click="openCreateNotice"
-      >
-        新建通知
-      </el-button>
-      <span class="filter-count">{{ result.total }} 条</span>
     </div>
 
     <div class="notice-layout">
@@ -1024,10 +1023,10 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                   v-if="auth.isAdmin && notice.keep_forever"
                   class="notice-keep-tag"
                 >
-                  长期保留
+                  长期有效
                 </span>
                 <span v-if="notice.is_expired" class="status-tag is-expired notice-expired">
-                  已过期
+                  往期归档
                 </span>
               </p>
             </div>
@@ -1053,38 +1052,25 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
           <article v-if="selectedNotice" :key="selectedNotice.id" class="reader">
             <header class="reader-head">
               <div class="reader-eyebrow">
-                <span class="reader-source">{{ portalLabel(selectedNotice) }}</span>
-                <span class="reader-date">
-                  发布 {{ formatDate(selectedNotice.publish_date) }}
-                </span>
+                <span class="reader-doc">{{ portalLabel(selectedNotice) }}</span>
                 <span v-if="selectedNotice.is_pinned" class="notice-pinned-tag">置顶</span>
                 <span
                   v-if="auth.isAdmin && selectedNotice.keep_forever"
                   class="notice-keep-tag"
                 >
-                  长期保留
+                  长期有效
                 </span>
                 <span v-if="selectedNotice.is_expired" class="status-tag is-expired">
-                  已过期
+                  往期归档
                 </span>
-              </div>
-              <h2>{{ selectedNotice.title }}</h2>
-              <div class="reader-actions">
-                <button
-                  type="button"
-                  class="reader-ask"
-                  @click="askAboutNotice(selectedNotice)"
-                >
-                  针对此通知提问
-                </button>
                 <a
                   v-if="selectedSourceUrl"
-                  class="reader-link"
+                  class="reader-source-link"
                   :href="selectedSourceUrl ?? undefined"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  <span>原文</span>
+                  <span>官方原文</span>
                   <svg viewBox="0 0 12 12" aria-hidden="true">
                     <path
                       d="M4.5 2.5h5v5M9.5 2.5 3 9M2.5 4.8v4.7h4.7"
@@ -1096,24 +1082,37 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                     />
                   </svg>
                 </a>
+              </div>
+              <h2>{{ selectedNotice.title }}</h2>
+              <div class="reader-meta">
+                <span>{{ portalLabel(selectedNotice) }}</span>
+                <span>{{ NOTICE_TYPE_LABELS[selectedNotice.notice_type] ?? selectedNotice.notice_type }}</span>
+                <span>发布 {{ formatDate(selectedNotice.publish_date) }}</span>
+              </div>
+              <div class="reader-actions">
+                <button
+                  type="button"
+                  class="reader-ask"
+                  @click="askAboutNotice(selectedNotice)"
+                >
+                  针对此通知提问
+                </button>
                 <template v-if="auth.isAdmin">
-                  <el-button
-                    class="reader-admin-button"
-                    size="small"
+                  <button
+                    type="button"
+                    class="reader-admin"
                     @click="openEditNotice"
                   >
                     编辑
-                  </el-button>
-                  <el-button
-                    class="reader-admin-button"
-                    size="small"
-                    type="danger"
-                    plain
-                    :loading="deletingNotice"
+                  </button>
+                  <button
+                    type="button"
+                    class="reader-admin is-danger"
+                    :disabled="deletingNotice"
                     @click="removeSelectedNotice"
                   >
-                    删除
-                  </el-button>
+                    {{ deletingNotice ? '删除中…' : '删除' }}
+                  </button>
                 </template>
               </div>
             </header>
@@ -1217,11 +1216,11 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  margin-bottom: 14px;
+  padding: 0 0 14px;
 }
 
 .toolbar-select {
-  width: 132px;
+  width: 138px;
 }
 
 .toolbar-select :deep(.el-select__wrapper) {
@@ -1237,54 +1236,6 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   font-size: 13px;
 }
 
-.scope-switch {
-  position: relative;
-  display: inline-flex;
-  flex: 0 1 auto;
-  gap: 2px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 3px;
-  overflow-x: auto;
-  background: rgba(16, 24, 40, 0.045);
-  border-radius: 999px;
-  box-shadow:
-    inset 0 1px 2px rgba(16, 24, 40, 0.06),
-    inset 0 0 0 1px rgba(16, 24, 40, 0.03);
-  scrollbar-width: none;
-}
-
-.scope-switch::-webkit-scrollbar {
-  display: none;
-}
-
-.scope-option {
-  position: relative;
-  z-index: 1;
-  flex: 0 0 auto;
-  padding: 5px 12px;
-  color: var(--ink-faint);
-  white-space: nowrap;
-  background: transparent;
-  border: 0;
-  border-radius: 999px;
-  font-size: 12.5px;
-  line-height: 1.4;
-  cursor: pointer;
-  transition: color var(--dur) var(--ease);
-}
-
-.scope-option:hover {
-  color: var(--ink-soft);
-}
-
-.scope-option.active {
-  color: var(--ink);
-  background: transparent;
-  box-shadow: none;
-  font-weight: 600;
-}
-
 .reset-button {
   padding: 5px 8px;
   color: var(--ink-faint);
@@ -1298,17 +1249,52 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
     background-color var(--dur-fast) var(--ease);
 }
 
-.reset-button:hover {
+.reset-button:not(:disabled):hover {
   color: var(--ink);
   background: var(--surface-muted);
 }
 
-.filter-count {
+.reset-button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.toolbar-trailing {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
   margin-left: auto;
+}
+
+.toolbar-count {
   color: var(--ink-muted);
   font-family: var(--font-mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.upload-entry-button {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 13px;
+  color: #fff;
+  background: var(--indigo);
+  border: 1px solid var(--indigo);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.upload-entry-button:hover {
+  background: var(--indigo-deep);
+  border-color: var(--indigo-deep);
 }
 
 .notice-layout {
@@ -1382,6 +1368,7 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
 }
 
 .notice-row {
+  position: relative;
   display: flex;
   gap: 10px;
   align-items: flex-start;
@@ -1392,7 +1379,24 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   animation-delay: var(--stagger-delay, 0ms);
   transition:
     background-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
+}
+
+.notice-row::before {
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: 3px;
+  width: 3px;
+  content: '';
+  background: var(--indigo);
+  border-radius: 999px;
+  opacity: 0;
+  transform: scaleY(0.35);
+  transition:
+    opacity var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 
 .notice-row:hover,
@@ -1413,6 +1417,12 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   box-shadow:
     inset 0 0 0 1px rgba(30, 58, 95, 0.2),
     0 5px 14px -12px rgba(30, 58, 95, 0.35);
+  transform: translateY(-1px);
+}
+
+.notice-row.is-selected::before {
+  opacity: 1;
+  transform: scaleY(1);
 }
 
 .notice-main {
@@ -1570,16 +1580,46 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   margin-bottom: 9px;
 }
 
-.reader-source,
-.reader-date {
+.reader-doc {
   padding: 2px 7px;
   color: var(--ink-faint);
-  background: #f7f5f0;
-  border: 1px solid rgba(16, 24, 40, 0.04);
+  background: var(--surface-muted);
+  border: 1px solid rgba(16, 24, 40, 0.05);
   border-radius: 5px;
   font-family: var(--font-mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.reader-source-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 7px;
+  color: var(--indigo);
+  background: var(--indigo-faint);
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.reader-source-link svg {
+  width: 9px;
+  height: 9px;
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.reader-source-link:hover svg {
+  transform: translate(1.5px, -1.5px);
+}
+
+.reader-source-link:hover {
+  color: var(--indigo-deep);
+  background: var(--indigo-soft);
 }
 
 .reader-head h2 {
@@ -1592,32 +1632,32 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
   letter-spacing: 0.005em;
 }
 
+.reader-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  color: var(--ink-faint);
+  font-size: 13px;
+}
+
+.reader-meta span {
+  padding: 2px 7px;
+  background: #f7f5f0;
+  border: 1px solid rgba(16, 24, 40, 0.04);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .reader-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  align-items: center;
   margin-top: 12px;
 }
 
-.reader-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.reader-actions :deep(.el-button.reader-admin-button) {
-  box-sizing: border-box;
-  height: 31px;
-  padding: 0 13px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.reader-ask,
-.reader-link {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
+.reader-actions button {
   height: 31px;
   padding: 0 13px;
   border-radius: 999px;
@@ -1632,42 +1672,54 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
     transform var(--dur-fast) var(--ease);
 }
 
+.reader-actions button:hover:not(:disabled) {
+  box-shadow: 0 4px 10px -8px rgba(30, 58, 95, 0.35);
+  transform: translateY(-1px);
+}
+
+.reader-actions button:active:not(:disabled) {
+  box-shadow: none;
+  transform: translateY(0) scale(0.98);
+}
+
+.reader-actions button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 .reader-ask {
   color: var(--indigo);
   background: var(--indigo-faint);
   border: 1px solid rgba(30, 58, 95, 0.12);
 }
 
-.reader-ask:hover {
+.reader-ask:hover:not(:disabled) {
   color: #fff;
   background: var(--indigo);
   border-color: var(--indigo);
-  box-shadow: 0 4px 10px -8px rgba(30, 58, 95, 0.4);
-  transform: translateY(-1px);
 }
 
-.reader-link {
+.reader-admin {
   color: var(--ink-soft);
   background: var(--surface);
   border: 1px solid var(--line);
 }
 
-.reader-link svg {
-  width: 9px;
-  height: 9px;
-  transition: transform var(--dur-fast) var(--ease);
-}
-
-.reader-link:hover {
+.reader-admin:hover:not(:disabled) {
   color: var(--indigo);
   background: var(--indigo-faint);
   border-color: rgba(30, 58, 95, 0.16);
-  box-shadow: 0 4px 10px -8px rgba(30, 58, 95, 0.35);
-  transform: translateY(-1px);
 }
 
-.reader-link:hover svg {
-  transform: translate(1.5px, -1.5px);
+.reader-admin.is-danger {
+  color: var(--cinnabar);
+  border-color: rgba(184, 59, 42, 0.2);
+}
+
+.reader-admin.is-danger:hover:not(:disabled) {
+  color: #fff;
+  background: var(--cinnabar);
+  border-color: var(--cinnabar);
 }
 
 .reader-section {
@@ -1864,8 +1916,20 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
     gap: 6px;
   }
 
-  .filter-count {
-    display: none;
+  .toolbar-select {
+    flex: 1 1 110px;
+    order: 2;
+    width: auto;
+  }
+
+  .reset-button {
+    order: 2;
+  }
+
+  .toolbar-trailing {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
   }
 
   .workspace-head {
@@ -1887,8 +1951,11 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
     animation: none;
   }
 
-  .reader-ask:hover,
-  .reader-link:hover {
+  .notice-row.is-selected {
+    transform: none;
+  }
+
+  .reader-actions button:hover:not(:disabled) {
     transform: none;
   }
 }

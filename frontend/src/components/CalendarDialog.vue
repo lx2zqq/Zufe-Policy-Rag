@@ -497,7 +497,7 @@ onBeforeUnmount(() => {
               <span>{{ portalLabel }}</span>
               <span aria-hidden="true">·</span>
               <span>{{ formatDate(activeNotice.publish_date) }}</span>
-              <span v-if="activeNotice.is_expired" class="calendar-expired">已过期</span>
+              <span v-if="activeNotice.is_expired" class="calendar-expired">往期归档</span>
             </p>
           </div>
           <span v-if="parsedCalendar?.yearRange" class="calendar-year">
@@ -847,8 +847,9 @@ onBeforeUnmount(() => {
 
 .calendar-expired {
   padding: 1px 6px;
-  color: var(--cinnabar);
-  background: var(--cinnabar-faint);
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
   border-radius: 5px;
   font-size: 11px;
 }

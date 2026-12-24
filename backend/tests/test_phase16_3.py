@@ -66,9 +66,13 @@ class FakeNoticeBM25:
         *,
         top_k: int = 20,
         include_expired: bool = False,
+        only_expired: bool = False,
         notice_type: str | None = None,
     ) -> list[Bm25Hit]:
-        if not include_expired and self.entry.is_expired:
+        archived = self.entry.is_expired and not self.entry.keep_forever
+        if only_expired and not archived:
+            return []
+        if not include_expired and archived:
             return []
         if notice_type is not None and self.entry.notice_type != notice_type:
             return []

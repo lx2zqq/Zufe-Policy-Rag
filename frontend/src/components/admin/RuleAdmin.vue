@@ -56,7 +56,6 @@ const form = reactive({
 
 const validateVisible = ref(false)
 const validatingRule = ref<AdminRuleItem | null>(null)
-const sampleInputsText = ref('{}')
 const validating = ref(false)
 const validateError = ref('')
 const validateResult = ref<AdminRuleValidateResponse | null>(null)
@@ -195,7 +194,7 @@ async function handleSaveRule(): Promise<void> {
       throw new Error('规则标题不能为空')
     }
     if (editMode.value === 'create' && !form.rule_key.trim()) {
-      throw new Error('请在「高级配置（技术人员）」中填写规则标识（rule_key）')
+      throw new Error('请在「详细规则配置」中填写规则标识')
     }
     subjectScope = parseJsonField(form.subject_scope_text, 'subject_scope') as Record<
       string,
@@ -273,7 +272,6 @@ async function handleClone(rule: AdminRuleItem): Promise<void> {
 
 function openValidateDialog(rule: AdminRuleItem): void {
   validatingRule.value = rule
-  sampleInputsText.value = '{}'
   validateError.value = ''
   validateResult.value = null
   validateVisible.value = true
@@ -287,22 +285,9 @@ async function runValidate(): Promise<void> {
   }
   const seq = ++validateSeq
   validateError.value = ''
-  let sampleInputs: Record<string, unknown> | null = null
-  const trimmed = sampleInputsText.value.trim()
-  if (trimmed) {
-    try {
-      sampleInputs = parseJsonField(trimmed, '样例输入') as Record<string, unknown>
-    } catch (err) {
-      if (seq === validateSeq) {
-        validating.value = false
-        validateError.value = err instanceof Error ? err.message : '样例输入 JSON 无效'
-      }
-      return
-    }
-  }
   validating.value = true
   try {
-    const result = await validateAdminRule(targetRule.id, sampleInputs)
+    const result = await validateAdminRule(targetRule.id, null)
     if (seq !== validateSeq || validatingRule.value?.id !== targetRule.id) {
       return
     }
@@ -569,7 +554,7 @@ async function handleDelete(rule: AdminRuleItem): Promise<void> {
         </div>
 
         <details class="advanced-panel">
-          <summary>高级配置（技术人员）</summary>
+          <summary>详细规则配置</summary>
           <div class="advanced-body">
             <div class="form-field">
               <label>规则标识（rule_key）</label>
@@ -623,18 +608,9 @@ async function handleDelete(rule: AdminRuleItem): Promise<void> {
       destroy-on-close
     >
       <div class="dialog-form">
-        <details class="advanced-panel">
-          <summary>高级试算输入（技术人员）</summary>
-          <div class="advanced-body">
-            <div class="form-field">
-              <label>样例条件（JSON，可选）</label>
-              <el-input v-model="sampleInputsText" type="textarea" :rows="4" />
-            </div>
-          </div>
-        </details>
         <div class="validate-actions">
           <el-button size="small" type="primary" :loading="validating" @click="runValidate">
-            开始试算
+            重新试算
           </el-button>
         </div>
 

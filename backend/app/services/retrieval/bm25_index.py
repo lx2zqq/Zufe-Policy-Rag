@@ -100,6 +100,7 @@ class Bm25NoticeEntry:
     publish_date: str | None
     fetched_at: str | None
     is_expired: bool
+    keep_forever: bool = False
 
 
 @dataclass(slots=True)
@@ -222,6 +223,7 @@ class BM25Index:
                 NoticeSnapshot.publish_date,
                 NoticeSnapshot.fetched_at,
                 NoticeSnapshot.is_expired,
+                NoticeSnapshot.keep_forever,
             ).join(
                 NoticeSnapshot,
                 NoticeChunk.notice_id == NoticeSnapshot.id,
@@ -240,6 +242,7 @@ class BM25Index:
                     publish_date=publish_date.isoformat() if publish_date else None,
                     fetched_at=fetched_at.isoformat() if fetched_at else None,
                     is_expired=is_expired,
+                    keep_forever=bool(keep_forever),
                 )
                 for (
                     chunk_id,
@@ -253,6 +256,7 @@ class BM25Index:
                     publish_date,
                     fetched_at,
                     is_expired,
+                    keep_forever,
                 ) in notices
             ]
 
@@ -341,6 +345,7 @@ class BM25Index:
         *,
         top_k: int = 20,
         include_expired: bool = False,
+        only_expired: bool = False,
         notice_type: str | None = None,
     ) -> list[Bm25Hit]:
         tokens = tokenize(query)
@@ -355,7 +360,11 @@ class BM25Index:
         scores = bm25.get_scores(tokens)
         hits: list[Bm25Hit] = []
         for index, entry in enumerate(entries):
-            if entry.is_expired and not include_expired:
+            archived = entry.is_expired and not entry.keep_forever
+            if only_expired:
+                if not archived:
+                    continue
+            elif archived and not include_expired:
                 continue
             if notice_type is not None and entry.notice_type != notice_type:
                 continue

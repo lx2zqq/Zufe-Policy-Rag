@@ -4,7 +4,12 @@ import { computed, ref, watch } from 'vue'
 
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage, formatDateTime } from '@/utils/display'
-import { validateNewPassword } from '@/utils/validation'
+import {
+  GRADE_PATTERN,
+  buildGradeOptions,
+  buildStudentTypeOptions,
+} from '@/utils/grades'
+import { PASSWORD_RULE_HINT, validateNewPassword } from '@/utils/validation'
 
 const props = defineProps<{
   modelValue: boolean
@@ -13,9 +18,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [visible: boolean]
 }>()
-
-const STUDENT_TYPE_OPTIONS = ['本科生', '硕士研究生', '博士研究生']
-const GRADE_PATTERN = /^\d{4}$/
 
 const auth = useAuthStore()
 const activeTab = ref<'profile' | 'password'>('profile')
@@ -31,16 +33,16 @@ const confirmPassword = ref('')
 const changingPassword = ref(false)
 const passwordError = ref('')
 
-const roleLabel = computed(() => (auth.user?.role === 'admin' ? '管理员' : '学生'))
+const isAdmin = computed(() => auth.user?.role === 'admin')
+const roleLabel = computed(() => (isAdmin.value ? '管理员' : '学生'))
+const userInitial = computed(
+  () => auth.user?.username.trim().slice(0, 1).toUpperCase() || '访',
+)
 
-const studentTypeOptions = computed(() => {
-  const current = auth.user?.student_type
-  // 兼容历史账号中非预设的学生类别，避免打开弹窗后显示成空值。
-  if (current && !STUDENT_TYPE_OPTIONS.includes(current)) {
-    return [current, ...STUDENT_TYPE_OPTIONS]
-  }
-  return STUDENT_TYPE_OPTIONS
-})
+const gradeOptions = computed(() => buildGradeOptions(auth.user?.grade))
+const studentTypeOptions = computed(() =>
+  buildStudentTypeOptions(auth.user?.student_type),
+)
 
 watch(
   () => props.modelValue,
@@ -79,9 +81,9 @@ async function saveProfile(): Promise<void> {
     return
   }
   profileError.value = ''
-  const nextGrade = grade.value.trim()
+  const nextGrade = (grade.value ?? '').trim()
   if (nextGrade && !GRADE_PATTERN.test(nextGrade)) {
-    profileError.value = '年级需为 4 位数字，可留空'
+    profileError.value = '请选择有效年级或暂不设置'
     return
   }
   if (!studentType.value) {
@@ -179,35 +181,49 @@ async function submitPassword(): Promise<void> {
     </div>
 
     <div v-if="activeTab === 'profile'" class="profile-panel">
-      <div class="info-grid">
-        <div class="info-item">
-          <span>用户名</span>
-          <strong>{{ auth.user?.username ?? '未登录' }}</strong>
-        </div>
-        <div class="info-item">
-          <span>角色</span>
-          <strong>{{ roleLabel }}</strong>
-        </div>
-        <div class="info-item">
-          <span>注册时间</span>
-          <strong>{{ formatDateTime(auth.user?.created_at) }}</strong>
+      <div class="profile-card">
+        <div class="profile-avatar" aria-hidden="true">{{ userInitial }}</div>
+        <div class="profile-meta">
+          <div class="profile-name-row">
+            <strong class="profile-username">{{ auth.user?.username ?? '未登录' }}</strong>
+            <span
+              class="profile-role-badge"
+              :class="isAdmin ? 'is-admin' : 'is-student'"
+            >
+              {{ roleLabel }}
+            </span>
+          </div>
+          <span class="profile-joined">
+            注册于 {{ formatDateTime(auth.user?.created_at) }}
+          </span>
         </div>
       </div>
 
       <div class="profile-form">
         <label class="form-field">
           <span class="field-label">年级</span>
-          <el-input
+          <el-select
             v-model="grade"
-            maxlength="4"
-            inputmode="numeric"
-            placeholder="如 2024，可留空"
-          />
-          <span class="field-hint">4 位数字，可留空</span>
+            clearable
+            value-on-clear=""
+            placeholder="暂不设置"
+            aria-label="年级"
+          >
+            <el-option
+              v-for="option in gradeOptions"
+              :key="option"
+              :label="`${option}级`"
+              :value="option"
+            />
+          </el-select>
         </label>
         <label class="form-field">
           <span class="field-label">学生类别</span>
-          <el-select v-model="studentType" placeholder="请选择学生类别">
+          <el-select
+            v-model="studentType"
+            placeholder="请选择学生类别"
+            aria-label="学生类别"
+          >
             <el-option
               v-for="option in studentTypeOptions"
               :key="option"
@@ -239,9 +255,9 @@ async function submitPassword(): Promise<void> {
           type="password"
           show-password
           autocomplete="new-password"
-          placeholder="至少 8 位"
+          placeholder="请输入新密码"
         />
-        <span class="field-hint">至少 8 位，UTF-8 编码后不超过 72 字节</span>
+        <span class="field-hint">{{ PASSWORD_RULE_HINT }}</span>
       </label>
       <label class="form-field">
         <span class="field-label">确认新密码</span>
@@ -332,41 +348,96 @@ async function submitPassword(): Promise<void> {
 .profile-panel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
-.info-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1px;
-  overflow: hidden;
-  background: var(--line);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-
-.info-item {
+.profile-card {
   display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, #fbfaf6 0%, #f4f1e9 100%);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 4px 14px -12px rgba(30, 58, 95, 0.28);
+}
+
+.profile-avatar {
+  display: grid;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  color: #fff;
+  background: linear-gradient(155deg, #31577f 0%, var(--indigo) 56%, #17304d 100%);
+  border-radius: 50%;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 14px -8px rgba(30, 58, 95, 0.55);
+  font-family: var(--font-serif);
+  font-size: 18px;
+  font-weight: 600;
+  place-items: center;
+}
+
+.profile-meta {
+  display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
-  padding: 10px 12px;
-  background: var(--surface);
 }
 
-.info-item span {
-  color: var(--ink-faint);
-  font-size: 12px;
+.profile-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
 }
 
-.info-item strong {
+.profile-username {
   overflow: hidden;
   color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.profile-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+.profile-role-badge.is-admin {
+  color: var(--indigo);
+  background: var(--indigo-soft);
+  border-color: rgba(30, 58, 95, 0.14);
+}
+
+.profile-role-badge.is-student {
+  color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.72);
+  border-color: var(--line);
+}
+
+.profile-joined {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
 }
 
 .profile-form {
@@ -390,6 +461,11 @@ async function submitPassword(): Promise<void> {
 
 .form-field :deep(.el-select) {
   width: 100%;
+}
+
+.form-field :deep(.el-select__wrapper) {
+  min-height: 36px;
+  border-radius: 10px;
 }
 
 .field-label {
@@ -418,7 +494,6 @@ async function submitPassword(): Promise<void> {
 }
 
 @media (max-width: 560px) {
-  .info-grid,
   .profile-form {
     grid-template-columns: minmax(0, 1fr);
   }

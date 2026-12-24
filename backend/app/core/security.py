@@ -21,7 +21,7 @@ def validate_password_bytes(password: str) -> None:
         raise AppError(
             status_code=422,
             code="PASSWORD_TOO_LONG",
-            message="密码内容过长，UTF-8 编码后不得超过 72 字节",
+            message="密码过长，请控制在 32 个字符以内",
         )
 
 

@@ -25,7 +25,7 @@ class RegisterRequest(BaseModel):
     @classmethod
     def check_password_bytes(cls, value: str) -> str:
         if len(value.encode("utf-8")) > MAX_PASSWORD_BYTES:
-            raise ValueError("密码 UTF-8 编码后不得超过 72 字节")
+            raise ValueError("密码过长，请控制在 32 个字符以内")
         return value
 
     @field_validator("student_type")
@@ -102,7 +102,7 @@ class ChangePasswordRequest(BaseModel):
     @classmethod
     def check_password_bytes(cls, value: str) -> str:
         if len(value.encode("utf-8")) > MAX_PASSWORD_BYTES:
-            raise ValueError("密码 UTF-8 编码后不得超过 72 字节")
+            raise ValueError("密码过长，请控制在 32 个字符以内")
         return value
 
     @model_validator(mode="after")

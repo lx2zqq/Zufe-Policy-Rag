@@ -1,13 +1,13 @@
 {
   "manifest_version": 3,
   "name": "ZUFE 教务处登录助手",
-  "version": "1.0.0",
-  "description": "在管理后台一键获取已登录的教务处 Cookie，用于同步校内通知。",
+  "version": "1.1.0",
+  "description": "在管理后台一键获取已登录的教务处登录凭证，用于同步校内通知。",
   "permissions": [
     "cookies"
   ],
   "host_permissions": [
-    "https://*.zufe.edu.cn/*"
+    "*://*.zufe.edu.cn/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -16,7 +16,9 @@
     {
       "matches": [
         "http://localhost/*",
-        "http://127.0.0.1/*"
+        "http://127.0.0.1/*",
+        "https://localhost/*",
+        "https://127.0.0.1/*"
       ],
       "js": [
         "content.js"

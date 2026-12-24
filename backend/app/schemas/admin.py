@@ -62,6 +62,7 @@ class PolicyUploadMetadata(BaseModel):
     category: str | None = Field(default=None, max_length=100)
     source_portal: SourcePortal = "open"
     source_url: str | None = Field(default=None, max_length=2000)
+    attachment_url: str | None = Field(default=None, max_length=2000)
     issue_date: date | None = None
     effective_date: date | None = None
     status: PolicyStatus | None = None
@@ -649,13 +650,39 @@ class AdminPasswordResetRequest(BaseModel):
     @classmethod
     def check_password_bytes(cls, value: str) -> str:
         if len(value.encode("utf-8")) > MAX_PASSWORD_BYTES:
-            raise ValueError("密码 UTF-8 编码后不得超过 72 字节")
+            raise ValueError("密码过长，请控制在 32 个字符以内")
         return value
 
 
 class AdminPasswordResetResponse(BaseModel):
     user_id: int
     message: str
+
+
+class ImportPreviewUrlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    url: str = Field(min_length=1, max_length=2000)
+    target: Literal["policy", "notice"]
+
+
+class ImportPreviewResponse(BaseModel):
+    target: Literal["policy", "notice"]
+    title: str | None = None
+    doc_number: str | None = None
+    notice_type: Literal["notice", "calendar"] | None = None
+    source_portal: SourcePortal = "jwc"
+    source_url: str | None = None
+    attachment_url: str | None = None
+    publish_date: date | None = None
+    issue_date: date | None = None
+    effective_date: date | None = None
+    status: PolicyStatus | None = None
+    applicable_grades: list[str] = Field(default_factory=list)
+    applicable_student_types: list[str] = Field(default_factory=list)
+    content: str = ""
+    attachment_links: list[NoticeAttachmentInput] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class HealthReportResponse(BaseModel):

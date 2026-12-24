@@ -337,9 +337,9 @@ a {
 }
 
 .status-tag.is-expired {
-  color: #9a4207;
-  background: #fdf2e6;
-  border-color: rgba(154, 66, 7, 0.16);
+  color: var(--ink-faint);
+  background: var(--surface-muted);
+  border-color: var(--line);
 }
 
 .status-tag.is-web {

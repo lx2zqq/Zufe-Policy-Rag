@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -704,3 +705,113 @@ async def test_invalid_auth_session_does_not_overwrite_file(
     sync_state = json.loads(state_path.read_text(encoding="utf-8"))
     assert sync_state["auth_expired"] is True
     assert sync_state["auth_message"] == "已过期"
+
+
+@pytest.mark.asyncio
+async def test_verify_zufe_cookies_normalizes_bare_parent_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _FakeAsyncClient.instances = []
+    _FakeAsyncClient.response_text = "<html><body><p>校内通知列表</p></body></html>"
+    monkeypatch.setattr(zufe_auth_module.httpx, "AsyncClient", _FakeAsyncClient)
+
+    await verify_zufe_cookies(
+        [{"name": "CASTGC", "value": "tgt", "domain": "zufe.edu.cn", "path": "/"}]
+    )
+
+    client = _FakeAsyncClient.instances[0]
+    assert client.cookies.items == [("CASTGC", "tgt", ".zufe.edu.cn", "/")]
+    assert client.kwargs["headers"]["Referer"] == "https://jwc.zufe.edu.cn/"
+
+
+@pytest.mark.asyncio
+async def test_verify_zufe_cookies_rejects_cas_redirect_without_auth_cookie(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_async_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "jwc.zufe.edu.cn":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://authserver.zufe.edu.cn/cas/login"},
+            )
+        raise AssertionError(f"不应在缺少认证 Cookie 时跳转至 {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        zufe_auth_module.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(transport=transport, **kwargs),
+    )
+
+    with pytest.raises(ZufeAuthError, match="统一身份认证"):
+        await verify_zufe_cookies(
+            [
+                {
+                    "name": "JSESSIONID",
+                    "value": "old",
+                    "domain": "jwc.zufe.edu.cn",
+                    "path": "/",
+                }
+            ]
+        )
+
+
+@pytest.mark.asyncio
+async def test_verify_zufe_cookies_follows_cas_silent_sso_and_returns_refreshed_cookies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_async_client = httpx.AsyncClient
+    visited: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        visited.append(f"{request.url.host}{request.url.path}")
+        if request.url.host == "jwc.zufe.edu.cn" and "ticket=ST-1" not in str(request.url):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://authserver.zufe.edu.cn/cas/login"},
+            )
+        if request.url.host == "authserver.zufe.edu.cn":
+            assert "CASTGC=valid-tgt" in request.headers.get("cookie", "")
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": (
+                        f"{zufe_auth_module.DEFAULT_LOGIN_PORTAL_URL}&ticket=ST-1"
+                    )
+                },
+            )
+        return httpx.Response(
+            200,
+            text="<html><title>校内通知</title><body>列表</body></html>",
+            headers={"Set-Cookie": "JSESSIONID=fresh-sid; Path=/"},
+        )
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        zufe_auth_module.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(transport=transport, **kwargs),
+    )
+
+    refreshed = await verify_zufe_cookies(
+        [
+            {
+                "name": "CASTGC",
+                "value": "valid-tgt",
+                "domain": "authserver.zufe.edu.cn",
+                "path": "/",
+            }
+        ]
+    )
+
+    assert visited == [
+        "jwc.zufe.edu.cn/list.jsp",
+        "authserver.zufe.edu.cn/cas/login",
+        "jwc.zufe.edu.cn/list.jsp",
+    ]
+    assert refreshed is not None
+    cookie_map = {item["name"]: item for item in refreshed}
+    assert cookie_map["CASTGC"]["value"] == "valid-tgt"
+    assert cookie_map["JSESSIONID"]["value"] == "fresh-sid"

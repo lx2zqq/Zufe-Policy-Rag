@@ -13,7 +13,12 @@ import PaginationBar from '@/components/common/PaginationBar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { errorMessage, formatDate } from '@/utils/display'
-import { validateNewPassword } from '@/utils/validation'
+import {
+  GRADE_PATTERN,
+  buildGradeOptions,
+  buildStudentTypeOptions,
+} from '@/utils/grades'
+import { PASSWORD_RULE_HINT, validateNewPassword } from '@/utils/validation'
 
 const emit = defineEmits<{
   changed: []
@@ -29,9 +34,6 @@ const roleOptions: Array<{ value: UserRole | ''; label: string }> = [
   { value: 'student', label: ROLE_LABELS.student },
   { value: 'admin', label: ROLE_LABELS.admin },
 ]
-
-const STUDENT_TYPE_OPTIONS = ['本科生', '硕士研究生', '博士研究生']
-const GRADE_PATTERN = /^\d{4}$/
 
 const auth = useAuthStore()
 const result = ref({
@@ -65,13 +67,11 @@ const resetError = ref('')
 const resetTarget = ref<AdminUserItem | null>(null)
 const resetForm = reactive({ newPassword: '', confirmPassword: '' })
 
-const editStudentTypeOptions = computed(() => {
-  const current = editTarget.value?.student_type
-  if (current && !STUDENT_TYPE_OPTIONS.includes(current)) {
-    return [current, ...STUDENT_TYPE_OPTIONS]
-  }
-  return STUDENT_TYPE_OPTIONS
-})
+const editGradeOptions = computed(() => buildGradeOptions(editTarget.value?.grade))
+
+const editStudentTypeOptions = computed(() =>
+  buildStudentTypeOptions(editTarget.value?.student_type),
+)
 
 onMounted(() => {
   void loadUsers()
@@ -138,9 +138,9 @@ async function saveEdit(): Promise<void> {
     return
   }
   editError.value = ''
-  const nextGrade = editForm.grade.trim()
+  const nextGrade = (editForm.grade ?? '').trim()
   if (nextGrade && !GRADE_PATTERN.test(nextGrade)) {
-    editError.value = '年级需为 4 位数字，可留空'
+    editError.value = '请选择有效年级或暂不设置'
     return
   }
 
@@ -409,13 +409,20 @@ async function toggleActive(user: AdminUserItem): Promise<void> {
 
       <div class="form-field">
         <span class="field-label">年级</span>
-        <el-input
+        <el-select
           v-model="editForm.grade"
-          maxlength="4"
-          inputmode="numeric"
-          placeholder="如 2024，可留空"
-        />
-        <span class="field-hint">4 位数字，可留空</span>
+          clearable
+          value-on-clear=""
+          placeholder="暂不设置"
+          aria-label="年级"
+        >
+          <el-option
+            v-for="option in editGradeOptions"
+            :key="option"
+            :label="`${option}级`"
+            :value="option"
+          />
+        </el-select>
       </div>
 
       <div class="form-field">
@@ -468,7 +475,7 @@ async function toggleActive(user: AdminUserItem): Promise<void> {
           autocomplete="new-password"
           placeholder="至少 8 位"
         />
-        <span class="field-hint">至少 8 位，UTF-8 编码后不超过 72 字节</span>
+        <span class="field-hint">{{ PASSWORD_RULE_HINT }}</span>
       </div>
       <div class="form-field">
         <span class="field-label">确认新密码</span>

@@ -1,10 +1,16 @@
 """认证闭环测试：注册、登录、JWT 鉴权与管理员种子账号。"""
 
+import pytest
 from httpx import AsyncClient
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.errors import AppError
+from app.core.security import validate_password_bytes
 from app.models.user import User
+from app.schemas.admin import AdminPasswordResetRequest
+from app.schemas.auth import ChangePasswordRequest, RegisterRequest
 from app.services.admin_seed import seed_admin
 
 
@@ -218,6 +224,8 @@ async def test_update_profile_and_change_password(client: AsyncClient) -> None:
         headers=headers,
     )
     assert too_long_bytes.status_code == 422
+    assert "UTF-8" not in too_long_bytes.text
+    assert "72" not in too_long_bytes.text
 
     changed = await client.post(
         "/api/v1/auth/change-password",
@@ -241,3 +249,27 @@ async def test_update_profile_and_change_password(client: AsyncClient) -> None:
         json={"username": "profile_user", "password": "NewSecurePass456"},
     )
     assert new_login.status_code == 200
+
+
+def test_password_too_long_message_is_user_friendly() -> None:
+    over_limit = "密" * 25
+    with pytest.raises(AppError) as exc_info:
+        validate_password_bytes(over_limit)
+    assert "32 个字符以内" in exc_info.value.message
+    assert "UTF-8" not in exc_info.value.message
+    assert "72" not in exc_info.value.message
+
+    for model_cls, payload in (
+        (RegisterRequest, {"username": "valid_user", "password": over_limit}),
+        (
+            ChangePasswordRequest,
+            {"current_password": "OldPassword1", "new_password": over_limit},
+        ),
+        (AdminPasswordResetRequest, {"new_password": over_limit}),
+    ):
+        with pytest.raises(ValidationError) as val_exc:
+            model_cls.model_validate(payload)
+        text = str(val_exc.value)
+        assert "32 个字符以内" in text
+        assert "UTF-8" not in text
+        assert "72 字节" not in text

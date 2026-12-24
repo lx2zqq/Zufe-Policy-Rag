@@ -14,7 +14,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 
@@ -49,8 +49,16 @@ AUTH_URL_MARKERS = (
 LOGIN_POLL_SECONDS = 2.0
 DEFAULT_LOGIN_TIMEOUT_SECONDS = 600
 AUTH_VERIFY_TIMEOUT_SECONDS = 15.0
+MAX_VERIFY_REDIRECTS = 6
+REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 DEFAULT_COOKIE_DOMAIN = "jwc.zufe.edu.cn"
 DEFAULT_COOKIE_PATH = "/"
+BROWSER_REQUEST_HEADERS = {
+    "User-Agent": BROWSER_USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Referer": "https://jwc.zufe.edu.cn/",
+}
 COOKIE_ATTRIBUTE_NAMES = {
     "path",
     "domain",
@@ -307,8 +315,101 @@ def parse_auth_session_input(
     return normalize_storage_state(storage_state)
 
 
-async def verify_zufe_cookies(cookies: list[dict[str, Any]]) -> None:
-    """请求教务处登录页验证会话；无效时抛出带明确原因的 ZufeAuthError。"""
+def load_saved_zufe_cookies(
+    state_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """读取本地已保存的教务处会话 Cookie，文件不存在或异常时返回空列表。"""
+
+    path = resolve_auth_state_path(state_path)
+    if not path.exists():
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        normalized = normalize_storage_state(payload)
+    except (OSError, ValueError, ZufeAuthError) as exc:
+        logger.warning("读取教务处已保存会话失败 path=%s err=%s", path, exc)
+        return []
+    return list(normalized.get("cookies") or [])
+
+
+def _is_zufe_host(host: str) -> bool:
+    cleaned = host.lower().rstrip(".")
+    return cleaned == "zufe.edu.cn" or cleaned.endswith(".zufe.edu.cn")
+
+
+def _normalize_verify_domain(domain: str | None) -> str:
+    cleaned = str(domain or DEFAULT_COOKIE_DOMAIN).strip() or DEFAULT_COOKIE_DOMAIN
+    if cleaned.lower() == "zufe.edu.cn":
+        # Python cookiejar 中裸父域不会匹配子域，校验时统一补前导点。
+        return ".zufe.edu.cn"
+    return cleaned
+
+
+def _cookie_matches_host(cookie_domain: str, target_host: str) -> bool:
+    domain = cookie_domain.lower().rstrip(".")
+    host = target_host.lower().rstrip(".")
+    if not domain or not host:
+        return False
+    if domain.startswith("."):
+        suffix = domain[1:]
+        return host == suffix or host.endswith(f".{suffix}")
+    return host == domain
+
+
+def _merge_jar_cookies(
+    jar: Any,
+    base_cookies: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """将重定向/探活过程中刷新的 *.zufe.edu.cn Cookie 与原始列表合并去重。"""
+
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for cookie in base_cookies:
+        name = str(cookie.get("name") or "").strip()
+        if not name:
+            continue
+        domain = _normalize_verify_domain(cookie.get("domain"))
+        path = str(cookie.get("path") or DEFAULT_COOKIE_PATH).strip() or DEFAULT_COOKIE_PATH
+        entry = dict(cookie)
+        entry["domain"] = domain
+        entry["path"] = path
+        merged[(domain.lower(), path, name)] = entry
+
+    for item in jar:
+        name = str(getattr(item, "name", "") or "").strip()
+        value = getattr(item, "value", None)
+        domain = str(getattr(item, "domain", "") or "").strip()
+        path = str(getattr(item, "path", "") or DEFAULT_COOKIE_PATH).strip() or DEFAULT_COOKIE_PATH
+        if not name or value is None or not domain:
+            continue
+        if not _is_zufe_host(domain.lstrip(".")):
+            continue
+        normalized_domain = _normalize_verify_domain(domain)
+        entry = {
+            "name": name,
+            "value": str(value),
+            "domain": normalized_domain,
+            "path": path,
+        }
+        expires = getattr(item, "expires", None)
+        if expires is not None:
+            try:
+                entry["expires"] = float(expires)
+            except (TypeError, ValueError):
+                pass
+        if getattr(item, "secure", None) is not None:
+            entry["secure"] = bool(item.secure)
+        merged[(normalized_domain.lower(), path, name)] = entry
+
+    return list(merged.values())
+
+
+async def verify_zufe_cookies(
+    cookies: list[dict[str, Any]],
+) -> list[dict[str, Any]] | None:
+    """请求教务处登录页验证会话；无效时抛出带明确原因的 ZufeAuthError。
+
+    若底层客户端暴露 cookie jar，则返回合并刷新后的 Cookie 列表供持久化复用。
+    """
 
     usable_cookies = [
         cookie for cookie in cookies if str(cookie.get("name") or "").strip()
@@ -316,21 +417,56 @@ async def verify_zufe_cookies(cookies: list[dict[str, Any]]) -> None:
     if not usable_cookies:
         raise ZufeAuthError("没有可用于验证的登录凭证")
 
+    normalized_domains = [
+        _normalize_verify_domain(cookie.get("domain")) for cookie in usable_cookies
+    ]
+    current_url = DEFAULT_LOGIN_PORTAL_URL
     try:
         async with httpx.AsyncClient(
             follow_redirects=False,
             timeout=AUTH_VERIFY_TIMEOUT_SECONDS,
-            headers={"User-Agent": BROWSER_USER_AGENT},
+            headers=dict(BROWSER_REQUEST_HEADERS),
         ) as client:
             # 按各自 domain/path 装载，避免多子域名同名 Cookie 互相覆盖。
-            for cookie in usable_cookies:
+            for cookie, domain in zip(usable_cookies, normalized_domains, strict=True):
                 client.cookies.set(
                     str(cookie["name"]),
                     str(cookie.get("value", "")),
-                    domain=str(cookie.get("domain") or DEFAULT_COOKIE_DOMAIN),
+                    domain=domain,
                     path=str(cookie.get("path") or DEFAULT_COOKIE_PATH),
                 )
-            response = await client.get(DEFAULT_LOGIN_PORTAL_URL)
+            response: httpx.Response | None = None
+            for hop in range(MAX_VERIFY_REDIRECTS + 1):
+                response = await client.get(current_url)
+                if response.status_code not in REDIRECT_STATUS_CODES:
+                    break
+                location = response.headers.get("location", "")
+                if not location:
+                    raise ZufeAuthError(
+                        f"登录凭证已失效：登录页返回 HTTP {response.status_code}"
+                    )
+                next_url = urljoin(current_url, location)
+                parsed_next = urlparse(next_url)
+                next_host = (parsed_next.hostname or "").lower().rstrip(".")
+                if parsed_next.scheme not in {"http", "https"} or not _is_zufe_host(
+                    next_host
+                ):
+                    raise ZufeAuthError("登录凭证已失效：页面跳转到了非校内地址")
+                if _is_auth_url(next_url) and not any(
+                    _cookie_matches_host(domain, next_host)
+                    for domain in normalized_domains
+                ):
+                    raise ZufeAuthError("登录凭证已失效：页面跳转到了统一身份认证")
+                if hop >= MAX_VERIFY_REDIRECTS:
+                    raise ZufeAuthError("登录凭证校验未通过：页面重定向次数过多")
+                current_url = next_url
+            assert response is not None
+            jar = getattr(client.cookies, "jar", None)
+            refreshed = (
+                _merge_jar_cookies(jar, usable_cookies) if jar is not None else None
+            )
+    except ZufeAuthError:
+        raise
     except httpx.HTTPError as exc:
         raise ZufeAuthError(f"登录页探活请求失败：{exc}") from exc
 
@@ -341,6 +477,7 @@ async def verify_zufe_cookies(cookies: list[dict[str, Any]]) -> None:
         raise ZufeAuthError(f"登录凭证已失效：登录页返回 HTTP {response.status_code}")
     if _looks_like_cas_login_page(response.text):
         raise ZufeAuthError("登录凭证已失效：登录页内容仍包含统一身份认证入口")
+    return refreshed
 
 
 def _login_completed(current_url: str, portal_url: str) -> bool:
