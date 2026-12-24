@@ -595,11 +595,8 @@ watch(
   display: grid;
   grid-template-columns: 84px minmax(0, 1fr);
   gap: 14px;
-  max-width: 100%;
   padding: 13px 10px 13px 7px;
   margin: 0 -10px;
-  overflow: hidden;
-  text-overflow: ellipsis;
   border-bottom: 1px solid var(--line);
   border-left: 3px solid transparent;
   border-radius: 8px;
