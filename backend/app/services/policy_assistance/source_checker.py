@@ -142,7 +142,7 @@ async def check_sources_payload(
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})
                 continue
-            if notice.is_expired:
+            if notice.is_expired and not notice.keep_forever:
                 reason = f"关联通知/指南《{notice.title}》已标记过期"
                 reasons.append(reason)
                 details.append({"source_key": source_key, "ok": False, "reason": reason})

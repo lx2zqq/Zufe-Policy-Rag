@@ -266,6 +266,10 @@ def _extract_html_attachments(
         host = (parsed.hostname or "").lower().rstrip(".")
         if (
             parsed.scheme not in {"http", "https"}
+            or parsed.username
+            or parsed.password
+            or "\\" in absolute
+            or any(ch.isspace() for ch in absolute)
             or not _is_zufe_host(host)
             or _is_ip_literal(host)
             or absolute in seen
@@ -360,9 +364,8 @@ async def _fetch_validated_bytes(
     client: httpx.AsyncClient,
     cookie_domains: list[str],
 ) -> tuple[bytes, str, str]:
-    current = url
+    current = await validate_import_url(url)
     for hop in range(MAX_IMPORT_REDIRECTS + 1):
-        current = await validate_import_url(current)
         if _is_auth_url(current):
             parsed_auth = urlparse(current)
             auth_host = (parsed_auth.hostname or "").lower().rstrip(".")
@@ -370,16 +373,17 @@ async def _fetch_validated_bytes(
                 raise _auth_required_error()
         async with client.stream("GET", current, follow_redirects=False) as response:
             if response.status_code in REDIRECT_STATUS_CODES:
-                location = response.headers.get("location", "")
+                location = response.headers.get("location", "").strip()
                 if not location:
                     raise AppError(
                         422,
                         "IMPORT_FETCH_FAILED",
                         f"页面跳转地址缺失（HTTP {response.status_code}）",
                     )
+                # 先校验重定向目标域名与解析 IP，避免外域或内网 /login 误报为校内登录过期。
+                next_url = await validate_import_url(urljoin(current, location))
                 if hop >= MAX_IMPORT_REDIRECTS:
                     raise AppError(422, "IMPORT_FETCH_FAILED", "页面跳转次数过多，无法识别")
-                next_url = urljoin(current, location)
                 if _is_auth_url(next_url):
                     next_host = (urlparse(next_url).hostname or "").lower().rstrip(".")
                     if not any(_cookie_matches_host(d, next_host) for d in cookie_domains):
@@ -430,6 +434,7 @@ async def _fetch_with_saved_cookies(
     owns_client = client is None
     active_client = client or httpx.AsyncClient(
         follow_redirects=False,
+        trust_env=False,
         timeout=IMPORT_TIMEOUT_SECONDS,
         headers=dict(BROWSER_REQUEST_HEADERS),
     )
@@ -514,6 +519,10 @@ async def preview_url_import(
                         client=active_client,
                         cookie_domains=cookie_domains,
                     )
+                    if _is_html_response(att_final_url, att_type):
+                        att_decoded, _ = _decode_html_bytes(att_data)
+                        if _looks_like_cas_login_page(att_decoded):
+                            raise _auth_required_error()
                     att_name = Path(urlparse(att_final_url).path).name or "attachment.pdf"
                     att_parsed = parse_document(
                         att_data,

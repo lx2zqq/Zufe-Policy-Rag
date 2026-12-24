@@ -718,3 +718,229 @@ async def test_custom_task_create_with_note_and_due_at(
     )
     assert cleared.status_code == 200
     assert cleared.json()["due_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_enable_archived_rule_lifecycle_conflicts_and_source_checks(
+    phase2_db: async_sessionmaker[AsyncSession],
+    phase2_client: AsyncClient,
+) -> None:
+    seeded = await _seed_all_p0_corpus(phase2_db)
+    admin_h = _auth(seeded["admin_token"])
+    stu_h = _auth(seeded["stu_token"])
+
+    rules_resp = await phase2_client.get(
+        "/api/v1/admin/assistance/rules",
+        headers=admin_h,
+    )
+    assert rules_resp.status_code == 200
+    rules_by_key = {item["rule_key"]: item for item in rules_resp.json()}
+    makeup_v1 = rules_by_key["makeup_exam"]
+    defer_rule = rules_by_key["defer_exam"]
+
+    # 1. 鉴权：匿名 401 / 学生 403
+    enable_url = f"/api/v1/admin/assistance/rules/{makeup_v1['id']}/enable"
+    assert (await phase2_client.post(enable_url)).status_code == 401
+    assert (await phase2_client.post(enable_url, headers=stu_h)).status_code == 403
+
+    # 2. 对 active 规则调用 enable 返回 409
+    active_err = await phase2_client.post(enable_url, headers=admin_h)
+    assert active_err.status_code == 409
+    assert active_err.json()["code"] == "RULE_ALREADY_ACTIVE"
+
+    # 3. 对 draft 规则调用 enable 返回 409 RULE_NOT_ARCHIVED
+    clone_resp = await phase2_client.post(
+        "/api/v1/admin/assistance/rules",
+        headers=admin_h,
+        json={"base_rule_id": makeup_v1["id"], "title": "补考规则第2版"},
+    )
+    assert clone_resp.status_code == 200
+    makeup_v2 = clone_resp.json()
+    draft_err = await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{makeup_v2['id']}/enable",
+        headers=admin_h,
+    )
+    assert draft_err.status_code == 409
+    assert draft_err.json()["code"] == "RULE_NOT_ARCHIVED"
+
+    # 4. 停用 makeup_v1 后重新启用 -> 恢复 active 并重新出现在学生场景目录
+    arch_v1 = await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{makeup_v1['id']}/archive",
+        headers=admin_h,
+    )
+    assert arch_v1.status_code == 200
+    assert arch_v1.json()["status"] == "archived"
+
+    re_enabled = await phase2_client.post(enable_url, headers=admin_h)
+    assert re_enabled.status_code == 200, re_enabled.text
+    assert re_enabled.json()["status"] == "active"
+
+    catalog = await phase2_client.get("/api/v1/assistance/scenarios")
+    assert "makeup_exam" in {item["rule_key"] for item in catalog.json()}
+
+    # 5. 同 rule_key 已有 active 时启用另一 archived 版本 -> 409 RULE_ACTIVE_CONFLICT
+    pub_v2 = await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{makeup_v2['id']}/publish",
+        headers=admin_h,
+    )
+    assert pub_v2.status_code == 200
+    conflict = await phase2_client.post(enable_url, headers=admin_h)
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "RULE_ACTIVE_CONFLICT"
+    assert "补考规则第2版" in conflict.json()["message"]
+
+    # 6. 绑定政策被废止时拒绝重新启用，且消息友好不含原始英文状态词
+    await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{makeup_v2['id']}/archive",
+        headers=admin_h,
+    )
+    async with phase2_db() as session:
+        doc_311 = await session.get(PolicyDocument, seeded["doc_311_id"])
+        assert doc_311 is not None
+        doc_311.status = "repealed"
+        await session.commit()
+
+    repealed_err = await phase2_client.post(enable_url, headers=admin_h)
+    assert repealed_err.status_code == 409
+    assert repealed_err.json()["code"] == "RULE_SOURCES_INVALID"
+    assert "已废止" in repealed_err.json()["message"]
+    assert "repealed" not in repealed_err.json()["message"]
+
+    async with phase2_db() as session:
+        still_archived = await session.get(PolicyRule, makeup_v1["id"])
+        assert still_archived is not None
+        assert still_archived.status == "archived"
+
+        # 恢复 doc_311，改为测试关联通知过期（keep_forever=False 拒绝，keep_forever=True 放行）
+        doc_311 = await session.get(PolicyDocument, seeded["doc_311_id"])
+        assert doc_311 is not None
+        doc_311.status = "effective"
+        notice = await session.get(NoticeSnapshot, seeded["notice_7136_id"])
+        assert notice is not None
+        notice.is_expired = True
+        notice.keep_forever = False
+        await session.commit()
+
+    await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{defer_rule['id']}/archive",
+        headers=admin_h,
+    )
+    notice_expired_err = await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{defer_rule['id']}/enable",
+        headers=admin_h,
+    )
+    assert notice_expired_err.status_code == 409
+    assert notice_expired_err.json()["code"] == "RULE_SOURCES_INVALID"
+
+    async with phase2_db() as session:
+        notice = await session.get(NoticeSnapshot, seeded["notice_7136_id"])
+        assert notice is not None
+        notice.keep_forever = True
+        await session.commit()
+
+    keep_forever_ok = await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{defer_rule['id']}/enable",
+        headers=admin_h,
+    )
+    assert keep_forever_ok.status_code == 200, keep_forever_ok.text
+    assert keep_forever_ok.json()["status"] == "active"
+
+    # 7. 规则结构损坏时返回 422 且保持 archived
+    async with phase2_db() as session:
+        broken_rule = await session.get(PolicyRule, makeup_v1["id"])
+        assert broken_rule is not None
+        broken_rule.expression_json = {"op": "unknown_op"}
+        await session.commit()
+
+    broken_err = await phase2_client.post(enable_url, headers=admin_h)
+    assert broken_err.status_code == 422
+    assert "规则结构校验未通过" in broken_err.json()["message"]
+
+
+@pytest.mark.asyncio
+async def test_validate_rule_returns_is_draft_and_supports_date_fields(
+    phase2_db: async_sessionmaker[AsyncSession],
+    phase2_client: AsyncClient,
+) -> None:
+    seeded = await _seed_all_p0_corpus(phase2_db)
+    admin_h = _auth(seeded["admin_token"])
+
+    rules_resp = await phase2_client.get(
+        "/api/v1/admin/assistance/rules",
+        headers=admin_h,
+    )
+    makeup = next(
+        item for item in rules_resp.json() if item["rule_key"] == "makeup_exam"
+    )
+
+    # sample_inputs={} 返回 sample_preview 且包含 is_draft=True
+    empty_val = await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{makeup['id']}/validate",
+        headers=admin_h,
+        json={"sample_inputs": {}},
+    )
+    assert empty_val.status_code == 200, empty_val.text
+    preview = empty_val.json()["sample_preview"]
+    assert preview is not None
+    assert preview["is_draft"] is True
+    assert preview["overall_status"] == "incomplete"
+    assert preview["items"]
+
+    # 创建含 date 字段的规则并验证日期解析/校验
+    date_rule_resp = await phase2_client.post(
+        "/api/v1/admin/assistance/rules",
+        headers=admin_h,
+        json={
+            "rule_key": "date_trial_rule",
+            "title": "日期字段试算测试规则",
+            "scenario": "defer_exam",
+            "input_schema_json": {
+                "fields": [
+                    {
+                        "key": "apply_date",
+                        "label": "申请日期",
+                        "type": "date",
+                        "required": True,
+                    }
+                ]
+            },
+            "expression_json": {
+                "op": "eq",
+                "condition_key": "check_date",
+                "label": "申请日期为指定日",
+                "field": "apply_date",
+                "value": "2026-12-24",
+                "source_keys": ["s1"],
+            },
+            "sources_json": [
+                {
+                    "source_key": "s1",
+                    "kind": "policy",
+                    "document_id": seeded["doc_311_id"],
+                    "title": "浙江财经大学本科生课程考核管理办法",
+                    "clause_number": "第二十八条",
+                    "excerpt": "第二十八条 测试节选",
+                }
+            ],
+            "actions_json": {},
+        },
+    )
+    assert date_rule_resp.status_code == 200, date_rule_resp.text
+    date_rule_id = date_rule_resp.json()["id"]
+
+    ok_val = await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{date_rule_id}/validate",
+        headers=admin_h,
+        json={"sample_inputs": {"apply_date": "2026-12-24"}},
+    )
+    assert ok_val.status_code == 200
+    assert ok_val.json()["sample_preview"]["overall_status"] == "satisfied"
+    assert ok_val.json()["sample_preview"]["is_draft"] is False
+
+    bad_val = await phase2_client.post(
+        f"/api/v1/admin/assistance/rules/{date_rule_id}/validate",
+        headers=admin_h,
+        json={"sample_inputs": {"apply_date": "not-a-date"}},
+    )
+    assert bad_val.status_code == 422
+    assert "有效日期" in bad_val.json()["message"]

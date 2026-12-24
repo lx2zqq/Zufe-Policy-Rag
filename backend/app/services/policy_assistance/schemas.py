@@ -66,7 +66,7 @@ class InputFieldSpec(BaseModel):
 
     key: str
     label: str
-    type: Literal["boolean", "select", "number", "integer", "text"]
+    type: Literal["boolean", "select", "number", "integer", "date", "text"]
     required: bool = True
     options: list[FieldOption] = Field(default_factory=list)
     min_value: float | None = None

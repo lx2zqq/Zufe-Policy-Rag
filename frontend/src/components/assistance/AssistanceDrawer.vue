@@ -726,6 +726,18 @@ function goTasks(): void {
               @update:model-value="handleNumberInput(field, $event)"
             />
 
+            <el-date-picker
+              v-else-if="field.type === 'date'"
+              :id="`assist-${field.key}`"
+              type="date"
+              value-format="YYYY-MM-DD"
+              clearable
+              :model-value="typeof formValues[field.key] === 'string' ? (formValues[field.key] as string) : ''"
+              placeholder="未填写（请选择日期）"
+              style="width: 100%"
+              @update:model-value="handleSelectChange(field.key, $event)"
+            />
+
             <el-input
               v-else
               :id="`assist-${field.key}`"

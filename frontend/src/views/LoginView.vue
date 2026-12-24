@@ -7,9 +7,10 @@ import BrandMark from '@/components/BrandMark.vue'
 import LoginTheater from '@/components/login/LoginTheater.vue'
 import { useAuthStore } from '@/stores/auth'
 import {
-  GRADE_PATTERN,
   STUDENT_TYPE_OPTIONS,
   buildGradeOptions,
+  normalizeGradeInput,
+  validateGradeInput,
 } from '@/utils/grades'
 import {
   PASSWORD_MAX_BYTES,
@@ -41,7 +42,7 @@ const registerForm = reactive({
   studentType: '本科生',
 })
 
-const gradeOptions = computed(() => buildGradeOptions())
+const gradeOptions = computed(() => buildGradeOptions(registerForm.grade))
 const studentTypes = STUDENT_TYPE_OPTIONS
 
 const activeForm = computed(() => (mode.value === 'login' ? loginForm : registerForm))
@@ -156,10 +157,22 @@ async function submitLogin(): Promise<void> {
   }
 }
 
+function handleRegisterGradeChange(value: string | null | undefined): void {
+  const normalized = normalizeGradeInput(value)
+  if (!normalized) {
+    registerForm.grade = ''
+    errorMessage.value = ''
+    return
+  }
+  const error = validateGradeInput(normalized)
+  registerForm.grade = normalized
+  errorMessage.value = error ?? ''
+}
+
 async function submitRegister(): Promise<void> {
   errorMessage.value = ''
   const registerUsername = registerForm.username.trim()
-  const grade = (registerForm.grade ?? '').trim()
+  const grade = normalizeGradeInput(registerForm.grade)
 
   if (!/^[a-zA-Z0-9_]{3,50}$/.test(registerUsername)) {
     errorMessage.value = '用户名需为 3–50 位字母、数字或下划线'
@@ -173,10 +186,12 @@ async function submitRegister(): Promise<void> {
     errorMessage.value = PASSWORD_TOO_LONG_MESSAGE
     return
   }
-  if (grade && !GRADE_PATTERN.test(grade)) {
-    errorMessage.value = '请选择有效年级或暂不设置'
+  const gradeError = validateGradeInput(grade)
+  if (gradeError) {
+    errorMessage.value = gradeError
     return
   }
+  registerForm.grade = grade
 
   submitting.value = true
   try {
@@ -363,9 +378,13 @@ onBeforeUnmount(() => {
                       size="large"
                       clearable
                       value-on-clear=""
+                      filterable
+                      allow-create
+                      default-first-option
                       class="full-width"
-                      placeholder="暂不设置"
+                      placeholder="选择或输入年份"
                       aria-label="年级"
+                      @change="handleRegisterGradeChange"
                     >
                       <el-option
                         v-for="option in gradeOptions"

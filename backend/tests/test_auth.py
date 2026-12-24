@@ -1,5 +1,7 @@
 """认证闭环测试：注册、登录、JWT 鉴权与管理员种子账号。"""
 
+from datetime import date
+
 import pytest
 from httpx import AsyncClient
 from pydantic import ValidationError
@@ -9,8 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.errors import AppError
 from app.core.security import validate_password_bytes
 from app.models.user import User
-from app.schemas.admin import AdminPasswordResetRequest
-from app.schemas.auth import ChangePasswordRequest, RegisterRequest
+from app.schemas.admin import AdminPasswordResetRequest, AdminUserUpdateRequest
+from app.schemas.auth import (
+    ChangePasswordRequest,
+    ProfileUpdateRequest,
+    RegisterRequest,
+)
+from app.schemas.grade import normalize_and_validate_grade
+from app.schemas.qa import AskRequest
 from app.services.admin_seed import seed_admin
 
 
@@ -273,3 +281,84 @@ def test_password_too_long_message_is_user_friendly() -> None:
         assert "32 个字符以内" in text
         assert "UTF-8" not in text
         assert "72 字节" not in text
+
+
+def test_grade_normalization_and_validation_across_schemas() -> None:
+    today = date(2026, 12, 24)
+    assert normalize_and_validate_grade(None, today=today) is None
+    assert normalize_and_validate_grade("   ", today=today) is None
+    assert normalize_and_validate_grade("2019", today=today) == "2019"
+    assert normalize_and_validate_grade(" 2019级 ", today=today) == "2019"
+    assert normalize_and_validate_grade("2027级", today=today) == "2027"
+
+    for bad_format in ("24", "abc", "2022年"):
+        with pytest.raises(ValueError, match="请输入 4 位入学年份，例如 2022"):
+            normalize_and_validate_grade(bad_format, today=today)
+
+    for out_of_range in ("1999", "2099"):
+        with pytest.raises(ValueError, match="入学年份需在 2000–2027 之间"):
+            normalize_and_validate_grade(out_of_range, today=today)
+
+    reg = RegisterRequest(username="grade_ok", password="SecurePass123", grade="2019级")
+    assert reg.grade == "2019"
+    prof = ProfileUpdateRequest(grade=" 2021级 ")
+    assert prof.grade == "2021"
+    admin_upd = AdminUserUpdateRequest(grade="2018")
+    assert admin_upd.grade == "2018"
+    ask = AskRequest(question="奖学金条件", grade="2020级")
+    assert ask.grade == "2020"
+    ask_blank = AskRequest(question="奖学金条件", grade="")
+    assert ask_blank.grade is None
+
+    for model_cls, payload in (
+        (RegisterRequest, {"username": "grade_bad", "password": "SecurePass123", "grade": "24"}),
+        (ProfileUpdateRequest, {"grade": "1999"}),
+        (AdminUserUpdateRequest, {"grade": "2099"}),
+        (AskRequest, {"question": "奖学金", "grade": "abc"}),
+    ):
+        with pytest.raises(ValidationError) as exc_info:
+            model_cls.model_validate(payload)
+        assert any(
+            marker in str(exc_info.value)
+            for marker in ("请输入 4 位入学年份，例如 2022", "入学年份需在 2000–")
+        )
+
+
+async def test_register_and_profile_accept_custom_grade_and_suffix(
+    client: AsyncClient,
+) -> None:
+    reg = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "custom_grade_user",
+            "password": "SecurePass123",
+            "grade": "2019级",
+            "student_type": "本科生",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    assert reg.json()["user"]["grade"] == "2019"
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    upd = await client.patch(
+        "/api/v1/auth/me",
+        json={"grade": "2015级"},
+        headers=headers,
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["grade"] == "2015"
+
+    cleared = await client.patch(
+        "/api/v1/auth/me",
+        json={"grade": ""},
+        headers=headers,
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["grade"] is None
+
+    out_of_range = await client.patch(
+        "/api/v1/auth/me",
+        json={"grade": "1999"},
+        headers=headers,
+    )
+    assert out_of_range.status_code == 422

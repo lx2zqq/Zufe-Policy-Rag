@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -373,6 +374,24 @@ def validate_user_input(
             dec = _to_decimal(raw_val, field_label=field.label, field_key=field.key)
             _check_numeric_bounds(field, dec)
             normalized[field.key] = str(dec)
+        elif field.type == "date":
+            if not isinstance(raw_val, str):
+                raise AppError(
+                    422,
+                    "INVALID_INPUT",
+                    f"字段「{field.label}」必须为有效日期（YYYY-MM-DD）",
+                    detail=[{"field": field.key, "message": "必须为有效日期（YYYY-MM-DD）"}],
+                )
+            try:
+                parsed_date = date.fromisoformat(raw_val.strip())
+            except ValueError as exc:
+                raise AppError(
+                    422,
+                    "INVALID_INPUT",
+                    f"字段「{field.label}」必须为有效日期（YYYY-MM-DD）",
+                    detail=[{"field": field.key, "message": "必须为有效日期（YYYY-MM-DD）"}],
+                ) from exc
+            normalized[field.key] = parsed_date.isoformat()
         else:
             if not isinstance(raw_val, str):
                 raise AppError(

@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.grade import normalize_and_validate_grade
+
 QaMode = Literal["G0", "G1", "G2", "G3"]
 QaRecordStatus = Literal["streaming", "completed", "aborted", "failed"]
 RequestQaMode = Literal["AUTO", "G0", "G1", "G2", "G3"]
@@ -18,7 +20,7 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     session_id: int | None = Field(default=None, gt=0)
     mode: RequestQaMode = "AUTO"
-    grade: str | None = Field(default=None, pattern=r"^\d{4}$")
+    grade: str | None = Field(default=None)
     student_type: str | None = Field(default=None, max_length=20)
     # 区分提问框主动选择的学生类别与账号默认资料；仅显式选择覆盖问题中的群体词。
     student_type_explicit: bool = False
@@ -27,6 +29,11 @@ class AskRequest(BaseModel):
         default=None,
         description="A1/A2/A3 消融配置；设置后按对应基础模式执行并忽略 mode。",
     )
+
+    @field_validator("grade", mode="before")
+    @classmethod
+    def validate_grade(cls, value: object) -> str | None:
+        return normalize_and_validate_grade(value)
 
     @field_validator("question")
     @classmethod

@@ -22,6 +22,7 @@ from app.services.policy_assistance.admin_service import (
     archive_admin_rule,
     create_or_clone_rule,
     delete_admin_rule,
+    enable_admin_rule,
     list_admin_rules,
     publish_admin_rule,
     recheck_admin_sources,
@@ -140,6 +141,24 @@ async def post_publish_admin_rule(
     admin_user: User = Depends(require_admin),
 ) -> AdminRuleItem:
     data = await publish_admin_rule(
+        db,
+        admin_user=admin_user,
+        rule_id=rule_id,
+    )
+    return AdminRuleItem.model_validate(data)
+
+
+@router.post(
+    "/rules/{rule_id}/enable",
+    response_model=AdminRuleItem,
+    summary="重新启用已停用版本的核对规则",
+)
+async def post_enable_admin_rule(
+    rule_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+) -> AdminRuleItem:
+    data = await enable_admin_rule(
         db,
         admin_user=admin_user,
         rule_id=rule_id,

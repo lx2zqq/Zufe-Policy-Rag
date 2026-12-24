@@ -33,7 +33,7 @@ export interface VisibilityPredicate {
 export interface InputFieldSpec {
   key: string
   label: string
-  type: 'boolean' | 'select' | 'number' | 'integer' | 'text'
+  type: 'boolean' | 'select' | 'number' | 'integer' | 'date' | 'text'
   required: boolean
   options: FieldOption[]
   min_value?: number | null
@@ -406,6 +406,13 @@ export async function validateAdminRule(
 export async function publishAdminRule(ruleId: number): Promise<AdminRuleItem> {
   const { data } = await http.post<AdminRuleItem>(
     `/admin/assistance/rules/${ruleId}/publish`,
+  )
+  return data
+}
+
+export async function enableAdminRule(ruleId: number): Promise<AdminRuleItem> {
+  const { data } = await http.post<AdminRuleItem>(
+    `/admin/assistance/rules/${ruleId}/enable`,
   )
   return data
 }

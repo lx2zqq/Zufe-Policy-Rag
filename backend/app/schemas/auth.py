@@ -8,13 +8,19 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.security import MAX_PASSWORD_BYTES
+from app.schemas.grade import normalize_and_validate_grade
 
 
 class RegisterRequest(BaseModel):
     username: str = Field(min_length=3, max_length=50, pattern=r"^[a-zA-Z0-9_]+$")
     password: str = Field(min_length=8, max_length=72)
-    grade: str | None = Field(default=None, pattern=r"^\d{4}$")
+    grade: str | None = Field(default=None)
     student_type: str = Field(default="本科生", min_length=1, max_length=20)
+
+    @field_validator("grade", mode="before")
+    @classmethod
+    def validate_grade(cls, value: object) -> str | None:
+        return normalize_and_validate_grade(value)
 
     @field_validator("username")
     @classmethod
@@ -62,16 +68,13 @@ class UserPublic(BaseModel):
 class ProfileUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    grade: str | None = Field(default=None, pattern=r"^\d{4}$")
+    grade: str | None = Field(default=None)
     student_type: str | None = Field(default=None, min_length=1, max_length=20)
 
     @field_validator("grade", mode="before")
     @classmethod
-    def blank_grade_to_none(cls, value: object) -> object:
-        if isinstance(value, str):
-            stripped = value.strip()
-            return stripped or None
-        return value
+    def validate_grade(cls, value: object) -> str | None:
+        return normalize_and_validate_grade(value)
 
     @field_validator("student_type")
     @classmethod

@@ -50,6 +50,11 @@ from app.services.qa.process_matcher import (
     _checklist_matches_student_type,
     match_process_checklists,
 )
+from app.services.retrieval.hybrid_retriever import (
+    ARCHIVE_FALLBACK_POLICY_CONFIDENCE_THRESHOLD,
+    HybridRetriever,
+    _has_current_period_marker,
+)
 from app.services.retrieval.official_web_search import (
     official_web_search_available,
     search_official_web,
@@ -609,13 +614,31 @@ async def _search_notices_and_calendar(
         student_type_hint=state.slots.student_type,
     )
     slots.intent = "notice_query"
-    bundle = await context.retriever.retrieve_notices_only(
-        args.query,
-        slots=slots,
-        include_expired=not args.only_active,
-        notice_type=args.notice_type,
-        top_k=args.top_k,
-    )
+    if args.only_active and isinstance(context.retriever, HybridRetriever):
+        has_high_policy_evidence = any(
+            item.source_type == "正式政策"
+            and (item.score or 0.0) >= ARCHIVE_FALLBACK_POLICY_CONFIDENCE_THRESHOLD
+            for item in state.evidence_pool
+        )
+        suppress_archive_fallback = has_high_policy_evidence or _has_current_period_marker(
+            state.question
+        )
+        bundle = await context.retriever.retrieve_notices_only(
+            args.query,
+            slots=slots,
+            include_expired=False,
+            notice_type=args.notice_type,
+            top_k=args.top_k,
+            suppress_archive_fallback=suppress_archive_fallback,
+        )
+    else:
+        bundle = await context.retriever.retrieve_notices_only(
+            args.query,
+            slots=slots,
+            include_expired=not args.only_active,
+            notice_type=args.notice_type,
+            top_k=args.top_k,
+        )
     if bundle.trace.get("status") == "disabled_by_ablation":
         return ToolResult(
             tool_name="search_notices_and_calendar",

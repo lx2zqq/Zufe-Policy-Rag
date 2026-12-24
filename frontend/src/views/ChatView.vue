@@ -58,7 +58,9 @@ const seenOverviewVersions = reactive({
   assistance: freshness.assistanceRulesVersion,
 })
 
-const gradeOptions = computed(() => buildGradeOptions(auth.user?.grade))
+const gradeOptions = computed(() =>
+  buildGradeOptions([auth.user?.grade, chat.grade]),
+)
 
 const studentTypes = computed(() => buildStudentTypeOptions(chat.studentType))
 

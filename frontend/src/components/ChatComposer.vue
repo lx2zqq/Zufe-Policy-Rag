@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { ElMessage } from 'element-plus'
 import { nextTick, onMounted, ref, watch } from 'vue'
 
 import type { RequestQaMode } from '@/api/qa'
+import { normalizeGradeInput, validateGradeInput } from '@/utils/grades'
 
 const props = defineProps<{
   modelValue: string
@@ -27,6 +29,7 @@ const emit = defineEmits<{
 const modeOptions: RequestQaMode[] = ['AUTO', 'G3', 'G2', 'G1', 'G0']
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const modeOpen = ref(false)
+const gradeSelectKey = ref(0)
 
 onMounted(() => {
   void nextTick(() => resizeTextarea())
@@ -82,11 +85,23 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-function handleGradeChange(value: string | null): void {
-  emit('update:grade', value ?? '')
+function handleGradeChange(value: string | null | undefined): void {
+  const normalized = normalizeGradeInput(value)
+  if (!normalized) {
+    emit('update:grade', '')
+    return
+  }
+  const error = validateGradeInput(normalized)
+  if (error) {
+    ElMessage.warning(error)
+    // 重置选择器内部输入文本，避免非法年份滞留在筛选框中。
+    gradeSelectKey.value += 1
+    return
+  }
+  emit('update:grade', normalized)
 }
 
-function handleStudentTypeChange(value: string | null): void {
+function handleStudentTypeChange(value: string | null | undefined): void {
   emit('update:studentType', value ?? '')
 }
 
@@ -124,10 +139,15 @@ function handlePrimaryAction(): void {
     <div class="composer-toolbar">
       <div class="toolbar-left">
         <el-select
+          :key="gradeSelectKey"
           class="composer-select is-grade"
           :model-value="grade"
           placeholder="年级"
           clearable
+          value-on-clear=""
+          filterable
+          allow-create
+          default-first-option
           aria-label="年级"
           @change="handleGradeChange"
         >
@@ -143,6 +163,8 @@ function handlePrimaryAction(): void {
           class="composer-select"
           :model-value="studentType"
           placeholder="学生类别"
+          clearable
+          value-on-clear=""
           aria-label="学生类别"
           @change="handleStudentTypeChange"
         >
@@ -299,11 +321,11 @@ function handlePrimaryAction(): void {
 
 .composer-select {
   flex: 0 0 auto;
-  width: 126px;
+  width: 130px;
 }
 
 .composer-select.is-grade {
-  width: 108px;
+  width: 118px;
 }
 
 .composer-select :deep(.el-select__wrapper) {
@@ -474,11 +496,11 @@ function handlePrimaryAction(): void {
   }
 
   .composer-select {
-    width: 118px;
+    width: 122px;
   }
 
   .composer-select.is-grade {
-    width: 102px;
+    width: 110px;
   }
 }
 

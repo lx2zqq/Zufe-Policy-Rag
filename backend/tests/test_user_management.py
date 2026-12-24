@@ -815,3 +815,74 @@ async def test_verify_zufe_cookies_follows_cas_silent_sso_and_returns_refreshed_
     cookie_map = {item["name"]: item for item in refreshed}
     assert cookie_map["CASTGC"]["value"] == "valid-tgt"
     assert cookie_map["JSESSIONID"]["value"] == "fresh-sid"
+
+
+@pytest.mark.asyncio
+async def test_admin_update_custom_grade_and_qa_explicit_null_slots(
+    user_db: async_sessionmaker[AsyncSession],
+) -> None:
+    ids = await _seed(user_db)
+    admin_state = {"user": _user(ids["admin"], "admin")}
+    async with _client(user_db, admin_state) as client:
+        updated = await client.patch(
+            f"/api/v1/admin/users/{ids['student']}",
+            json={"grade": "2019级"},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["user"]["grade"] == "2019"
+
+        cleared = await client.patch(
+            f"/api/v1/admin/users/{ids['student']}",
+            json={"grade": ""},
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["user"]["grade"] is None
+
+        invalid = await client.patch(
+            f"/api/v1/admin/users/{ids['student']}",
+            json={"grade": "1999"},
+        )
+        assert invalid.status_code == 422
+
+    class _CapturingQaService(FakeQaService):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[dict[str, Any]] = []
+
+        async def ask(self, db: AsyncSession, **kwargs: Any) -> SimpleNamespace:
+            self.calls.append(kwargs)
+            return await super().ask(db, **kwargs)
+
+    capturing = _CapturingQaService()
+    student_user = User(
+        id=ids["student"],
+        username="student",
+        password_hash="not-used",
+        role="student",
+        grade="2023",
+        student_type="本科生",
+        is_active=True,
+    )
+    student_state = {"user": student_user}
+    async with _client(user_db, student_state, qa_service=capturing) as client:
+        # 省略字段时沿用用户资料默认值
+        omitted = await client.post("/api/v1/qa/ask", json={"question": "奖学金条件"})
+        assert omitted.status_code == 200
+        # 显式传 null 时表示不限，不回退到用户资料
+        explicit_null = await client.post(
+            "/api/v1/qa/ask",
+            json={"question": "奖学金条件", "grade": None, "student_type": None},
+        )
+        assert explicit_null.status_code == 200
+        # 传入带“级”的自定义年份时规范化为 4 位年份
+        custom_year = await client.post(
+            "/api/v1/qa/ask",
+            json={"question": "奖学金条件", "grade": "2018级"},
+        )
+        assert custom_year.status_code == 200
+
+    assert capturing.calls[0]["grade"] == "2023"
+    assert capturing.calls[0]["student_type"] == "本科生"
+    assert capturing.calls[1]["grade"] is None
+    assert capturing.calls[1]["student_type"] is None
+    assert capturing.calls[2]["grade"] == "2018"

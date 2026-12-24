@@ -14,9 +14,10 @@ import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { errorMessage, formatDate } from '@/utils/display'
 import {
-  GRADE_PATTERN,
   buildGradeOptions,
   buildStudentTypeOptions,
+  normalizeGradeInput,
+  validateGradeInput,
 } from '@/utils/grades'
 import { PASSWORD_RULE_HINT, validateNewPassword } from '@/utils/validation'
 
@@ -67,7 +68,9 @@ const resetError = ref('')
 const resetTarget = ref<AdminUserItem | null>(null)
 const resetForm = reactive({ newPassword: '', confirmPassword: '' })
 
-const editGradeOptions = computed(() => buildGradeOptions(editTarget.value?.grade))
+const editGradeOptions = computed(() =>
+  buildGradeOptions([editTarget.value?.grade, editForm.grade]),
+)
 
 const editStudentTypeOptions = computed(() =>
   buildStudentTypeOptions(editTarget.value?.student_type),
@@ -132,17 +135,31 @@ function openEdit(user: AdminUserItem): void {
   editVisible.value = true
 }
 
+function handleEditGradeChange(value: string | null | undefined): void {
+  const normalized = normalizeGradeInput(value)
+  if (!normalized) {
+    editForm.grade = ''
+    editError.value = ''
+    return
+  }
+  const error = validateGradeInput(normalized)
+  editForm.grade = normalized
+  editError.value = error ?? ''
+}
+
 async function saveEdit(): Promise<void> {
   const target = editTarget.value
   if (!target || editSaving.value) {
     return
   }
   editError.value = ''
-  const nextGrade = (editForm.grade ?? '').trim()
-  if (nextGrade && !GRADE_PATTERN.test(nextGrade)) {
-    editError.value = '请选择有效年级或暂不设置'
+  const nextGrade = normalizeGradeInput(editForm.grade)
+  const gradeError = validateGradeInput(nextGrade)
+  if (gradeError) {
+    editError.value = gradeError
     return
   }
+  editForm.grade = nextGrade
 
   const payload: AdminUserUpdate = {}
   if (editForm.role !== target.role) {
@@ -413,8 +430,12 @@ async function toggleActive(user: AdminUserItem): Promise<void> {
           v-model="editForm.grade"
           clearable
           value-on-clear=""
-          placeholder="暂不设置"
+          filterable
+          allow-create
+          default-first-option
+          placeholder="选择或输入年份"
           aria-label="年级"
+          @change="handleEditGradeChange"
         >
           <el-option
             v-for="option in editGradeOptions"

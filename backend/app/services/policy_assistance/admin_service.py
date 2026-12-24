@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -21,6 +22,16 @@ from app.services.policy_assistance.source_checker import (
     check_sources_payload,
     recheck_all_active_rules,
 )
+
+
+def _format_source_reason_for_display(reason: str) -> str:
+    """将来源校验原因转换为面向管理员的通俗中文说明。"""
+
+    return (
+        reason.replace("效力状态已变更为 repealed", "已废止")
+        .replace("效力状态已变更为 pending_review", "处于待审核状态")
+        .replace("（content_hash 变更）", "（正文内容已更新）")
+    )
 
 
 async def _serialize_admin_rule(
@@ -292,6 +303,7 @@ async def validate_admin_rule(
             "title": rule.title,
             "scenario": rule.scenario,
             "overall_status": output.overall_status,
+            "is_draft": output.is_draft,
             "result_summary": output.result_summary,
             "items": [item.model_dump() for item in output.items],
             "missing_fields": output.missing_fields,
@@ -367,6 +379,90 @@ async def publish_admin_rule(
     rule.review_note = None
     rule.updated_by = admin_user.id
     await db.commit()
+    await db.refresh(rule)
+    return await _serialize_admin_rule(db, rule)
+
+
+async def enable_admin_rule(
+    db: AsyncSession,
+    *,
+    admin_user: User,
+    rule_id: int,
+) -> dict[str, Any]:
+    """重新启用已停用规则：校验同 key 冲突、规则结构及关联来源有效性。"""
+
+    rule = await db.get(PolicyRule, rule_id)
+    if rule is None:
+        raise AppError(404, "RULE_NOT_FOUND", "核对规则不存在")
+    if rule.status == "active":
+        raise AppError(409, "RULE_ALREADY_ACTIVE", "该版本规则已处于生效状态")
+    if rule.status != "archived":
+        raise AppError(
+            409,
+            "RULE_NOT_ARCHIVED",
+            "仅已停用状态的规则支持重新启用，草稿或待复核规则请直接发布",
+        )
+
+    existing_active = await db.scalar(
+        select(PolicyRule)
+        .where(
+            PolicyRule.rule_key == rule.rule_key,
+            PolicyRule.id != rule.id,
+            PolicyRule.status == "active",
+        )
+        .limit(1)
+    )
+    if existing_active is not None:
+        raise AppError(
+            409,
+            "RULE_ACTIVE_CONFLICT",
+            f"同一核对场景下已有生效中的规则「{existing_active.title}」（第 {existing_active.revision} 版），请先停用现行版本后再重新启用",
+            detail={
+                "active_rule_id": existing_active.id,
+                "active_revision": existing_active.revision,
+            },
+        )
+
+    try:
+        validate_rule_definition(
+            dict(rule.input_schema_json or {}),
+            dict(rule.expression_json or {}),
+            list(rule.sources_json or []),
+            dict(rule.actions_json or {}),
+        )
+    except AppError as exc:
+        raise AppError(
+            422,
+            exc.code,
+            f"规则结构校验未通过，无法重新启用：{exc.message}。请先复制草稿修正后再发布",
+            detail=exc.detail,
+        ) from exc
+
+    source_check = await check_sources_payload(db, list(rule.sources_json or []))
+    if not source_check.ok:
+        display_reasons = "；".join(
+            _format_source_reason_for_display(reason)
+            for reason in source_check.reasons
+        )
+        raise AppError(
+            409,
+            "RULE_SOURCES_INVALID",
+            f"关联政策或通知来源已失效，无法重新启用（{display_reasons}）。请先复制草稿并更新依据来源后再发布",
+            detail={"reasons": source_check.reasons},
+        )
+
+    rule.status = "active"
+    rule.review_note = None
+    rule.updated_by = admin_user.id
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "RULE_ACTIVE_CONFLICT",
+            "同一核对场景下已有生效中的规则，请先停用现行版本后再重新启用",
+        ) from exc
     await db.refresh(rule)
     return await _serialize_admin_rule(db, rule)
 

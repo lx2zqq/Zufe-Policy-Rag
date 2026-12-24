@@ -50,9 +50,23 @@ NOTICE_BM25_TOP_K = 20
 NOTICE_RERANK_MIN_SCORE = 0.1
 NOTICE_POLICY_QUERY_MIN_SCORE = 0.5
 ARCHIVE_FALLBACK_ACTIVE_CONFIDENCE_THRESHOLD = 0.35
-ARCHIVE_FALLBACK_MIN_RERANK_SCORE = 0.5
-ARCHIVE_FALLBACK_MIN_VECTOR_SCORE = 0.45
-ARCHIVE_FALLBACK_MAX_CANDIDATES = 3
+ARCHIVE_FALLBACK_MIN_RERANK_SCORE = 0.6
+ARCHIVE_FALLBACK_MIN_VECTOR_SCORE = 0.65
+ARCHIVE_FALLBACK_MIN_BM25_SCORE = 2.0
+ARCHIVE_FALLBACK_POLICY_CONFIDENCE_THRESHOLD = 0.6
+ARCHIVE_FALLBACK_POLICY_MIN_VECTOR_SCORE = 0.55
+ARCHIVE_FALLBACK_OUTPERFORM_MARGIN = 0.2
+ARCHIVE_FALLBACK_MAX_CANDIDATES = 2
+ARCHIVE_FALLBACK_CURRENT_PERIOD_MARKERS = (
+    "本学期",
+    "这学期",
+    "当前学期",
+    "今年",
+    "本年度",
+    "本学年",
+    "最新",
+    "近期",
+)
 ARCHIVE_FALLBACK_KEYWORDS = (
     "流程",
     "步骤",
@@ -189,12 +203,25 @@ class HybridRetriever:
             version_context,
         )
         if self.include_notices:
-            notice_candidates, notice_trace = await self._retrieve_notices(
-                expanded_question,
-                query_embedding,
-                slots=slots,
-                include_expired=slots.include_historical_notices,
+            policy_high_confidence = _has_high_confidence_policy_hit(
+                policy_candidates,
+                policy_trace,
             )
+            if policy_high_confidence:
+                notice_candidates, notice_trace = await self._retrieve_notices(
+                    expanded_question,
+                    query_embedding,
+                    slots=slots,
+                    include_expired=slots.include_historical_notices,
+                    suppress_archive_fallback=True,
+                )
+            else:
+                notice_candidates, notice_trace = await self._retrieve_notices(
+                    expanded_question,
+                    query_embedding,
+                    slots=slots,
+                    include_expired=slots.include_historical_notices,
+                )
         else:
             notice_candidates = []
             notice_trace = {
@@ -284,6 +311,7 @@ class HybridRetriever:
         include_expired: bool = False,
         notice_type: str | None = None,
         top_k: int | None = None,
+        suppress_archive_fallback: bool = False,
     ) -> RetrievalBundle:
         """供 G3 search_notices_and_calendar 工具调用的通知专用通道。"""
 
@@ -303,6 +331,7 @@ class HybridRetriever:
             slots=slots,
             include_expired=include_expired,
             notice_type=notice_type,
+            suppress_archive_fallback=suppress_archive_fallback,
         )
         trace["notices"] = notice_trace
         trace["rerank_fallback"] = bool(notice_trace.get("rerank_fallback"))
@@ -801,6 +830,7 @@ class HybridRetriever:
         slots: QuerySlots,
         include_expired: bool = False,
         notice_type: str | None = None,
+        suppress_archive_fallback: bool = False,
     ) -> tuple[list[RetrievalCandidate], dict[str, Any]]:
         candidates, trace = await self._retrieve_notices_pass(
             question,
@@ -810,11 +840,34 @@ class HybridRetriever:
             only_expired=False,
             notice_type=notice_type,
         )
+        if suppress_archive_fallback:
+            trace["archive_fallback_suppressed_by_policy"] = True
+            trace["archive_fallback_triggered"] = False
+            trace["archive_fallback_candidates"] = 0
+            return candidates, trace
         if (
             not include_expired
-            and _is_archive_fallback_eligible(question, slots)
+            and _is_archive_fallback_eligible(
+                question,
+                slots,
+                notice_type=notice_type,
+            )
             and not _has_high_confidence_notice_hit(candidates, trace)
         ):
+            required_rerank_score = ARCHIVE_FALLBACK_MIN_RERANK_SCORE
+            if candidates and trace.get("rerank_status") in {"ok", "fallback_ok"}:
+                active_top_score = max(
+                    (
+                        candidate.rerank_score
+                        for candidate in candidates
+                        if candidate.rerank_score is not None
+                    ),
+                    default=0.0,
+                )
+                required_rerank_score = max(
+                    ARCHIVE_FALLBACK_MIN_RERANK_SCORE,
+                    active_top_score + ARCHIVE_FALLBACK_OUTPERFORM_MARGIN,
+                )
             archived_candidates, archive_trace = await self._retrieve_notices_pass(
                 question,
                 query_embedding,
@@ -822,21 +875,16 @@ class HybridRetriever:
                 include_expired=True,
                 only_expired=True,
                 notice_type=notice_type,
-                min_rerank_score_override=ARCHIVE_FALLBACK_MIN_RERANK_SCORE,
+                min_rerank_score_override=required_rerank_score,
             )
             if archive_trace.get("rerank_status") not in {"ok", "fallback_ok"}:
-                # 无精排时仅保留有词面命中或高向量相似度的归档参考，防止无关旧通知进入上下文。
-                archived_candidates = [
-                    candidate
-                    for candidate in archived_candidates
-                    if (candidate.bm25_score is not None and candidate.bm25_score > 0)
-                    or (
-                        candidate.vector_score is not None
-                        and candidate.vector_score >= ARCHIVE_FALLBACK_MIN_VECTOR_SCORE
-                    )
-                ]
+                # 无精排时按通知粒度筛选高向量或强 BM25 命中，避免误删首段补全切片。
+                archived_candidates = _filter_degraded_archive_candidates(
+                    archived_candidates
+                )
             archived_candidates = archived_candidates[:ARCHIVE_FALLBACK_MAX_CANDIDATES]
             trace["archive_fallback_trace"] = archive_trace
+            trace["archive_fallback_min_rerank_score"] = required_rerank_score
             trace["archive_fallback_triggered"] = bool(archived_candidates)
             trace["archive_fallback_candidates"] = len(archived_candidates)
             if archived_candidates:
@@ -1304,11 +1352,84 @@ class HybridRetriever:
         return candidates
 
 
-def _is_archive_fallback_eligible(question: str, slots: QuerySlots) -> bool:
+def _has_current_period_marker(text: str | None) -> bool:
+    content = text or ""
+    return any(marker in content for marker in ARCHIVE_FALLBACK_CURRENT_PERIOD_MARKERS)
+
+
+def _is_archive_fallback_eligible(
+    question: str,
+    slots: QuerySlots,
+    *,
+    notice_type: str | None = None,
+) -> bool:
+    text = question or ""
+    if notice_type == "calendar" or "校历" in text:
+        return False
+    if _has_current_period_marker(text):
+        return False
     if slots.intent in {"notice_query", "process_query"}:
         return True
-    text = question or ""
     return any(keyword in text for keyword in ARCHIVE_FALLBACK_KEYWORDS)
+
+
+def _has_high_confidence_policy_hit(
+    candidates: list[RetrievalCandidate],
+    trace: dict[str, Any],
+) -> bool:
+    if not candidates:
+        return False
+    if trace.get("rerank_status") in {"ok", "fallback_ok"}:
+        top_score = max(
+            (
+                candidate.rerank_score
+                for candidate in candidates
+                if candidate.rerank_score is not None
+            ),
+            default=0.0,
+        )
+        return top_score >= ARCHIVE_FALLBACK_POLICY_CONFIDENCE_THRESHOLD
+    if trace.get("anchored"):
+        return True
+    return any(
+        (
+            candidate.vector_score is not None
+            and candidate.vector_score >= ARCHIVE_FALLBACK_POLICY_MIN_VECTOR_SCORE
+        )
+        or (
+            candidate.bm25_score is not None
+            and candidate.bm25_score >= ARCHIVE_FALLBACK_MIN_BM25_SCORE
+        )
+        for candidate in candidates
+    )
+
+
+def _filter_degraded_archive_candidates(
+    candidates: list[RetrievalCandidate],
+) -> list[RetrievalCandidate]:
+    def _meets_threshold(candidate: RetrievalCandidate) -> bool:
+        return (
+            candidate.vector_score is not None
+            and candidate.vector_score >= ARCHIVE_FALLBACK_MIN_VECTOR_SCORE
+        ) or (
+            candidate.bm25_score is not None
+            and candidate.bm25_score >= ARCHIVE_FALLBACK_MIN_BM25_SCORE
+        )
+
+    qualifying_notice_ids = {
+        candidate.notice_id
+        for candidate in candidates
+        if candidate.notice_id is not None and _meets_threshold(candidate)
+    }
+    return [
+        candidate
+        for candidate in candidates
+        if (
+            candidate.notice_id in qualifying_notice_ids
+            if candidate.notice_id is not None
+            else _meets_threshold(candidate)
+        )
+    ]
 
 
 def _has_high_confidence_notice_hit(

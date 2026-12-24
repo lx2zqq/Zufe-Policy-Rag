@@ -84,6 +84,27 @@ def _to_ask_response(payload: AskRequest, result: object) -> AskResponse:
     )
 
 
+def _resolve_request_slots(
+    payload: AskRequest,
+    current_user: User,
+) -> tuple[str | None, str | None, bool]:
+    """区分字段未传（沿用用户资料）与显式传 null/空（表示不限）。"""
+
+    resolved_grade = (
+        payload.grade if "grade" in payload.model_fields_set else current_user.grade
+    )
+    resolved_student_type = (
+        payload.student_type
+        if "student_type" in payload.model_fields_set
+        else current_user.student_type
+    )
+    return (
+        resolved_grade,
+        resolved_student_type,
+        bool(resolved_student_type) and payload.student_type_explicit,
+    )
+
+
 @router.post("/ask", response_model=AskResponse, summary="同步政策问答")
 async def ask(
     payload: AskRequest,
@@ -94,15 +115,17 @@ async def ask(
 ) -> AskResponse:
     await rate_limiter.check(current_user.id, current_user.role)
     mode, ablation = _request_mode(payload, current_user)
+    resolved_grade, resolved_student_type, student_type_explicit = (
+        _resolve_request_slots(payload, current_user)
+    )
     result = await service.ask(
         db,
         question=payload.question,
         mode=mode,
         session_id=payload.session_id,
-        grade=payload.grade or current_user.grade,
-        student_type=payload.student_type or current_user.student_type,
-        student_type_explicit=bool(payload.student_type)
-        and payload.student_type_explicit,
+        grade=resolved_grade,
+        student_type=resolved_student_type,
+        student_type_explicit=student_type_explicit,
         user_id=current_user.id,
         clarification_asked=payload.clarification_asked,
         ablation=ablation,
@@ -157,6 +180,9 @@ async def stream(
     )
     await rate_limiter.check(current_user.id, current_user.role)
     mode, ablation = _request_mode(payload, current_user)
+    resolved_grade, resolved_student_type, student_type_explicit = (
+        _resolve_request_slots(payload, current_user)
+    )
 
     if hasattr(service, "start_stream"):
         # 在返回 SSE 之前完成占位会话/记录落库并启动后台生成任务。
@@ -165,10 +191,9 @@ async def stream(
             question=payload.question,
             mode=mode,
             session_id=session_id,
-            grade=payload.grade or current_user.grade,
-            student_type=payload.student_type or current_user.student_type,
-            student_type_explicit=bool(payload.student_type)
-            and payload.student_type_explicit,
+            grade=resolved_grade,
+            student_type=resolved_student_type,
+            student_type_explicit=student_type_explicit,
             user_id=current_user.id,
             clarification_asked=payload.clarification_asked,
             ablation=ablation,
@@ -202,10 +227,9 @@ async def stream(
                 question=payload.question,
                 mode=mode,
                 session_id=session_id,
-                grade=payload.grade or current_user.grade,
-                student_type=payload.student_type or current_user.student_type,
-                student_type_explicit=bool(payload.student_type)
-                and payload.student_type_explicit,
+                grade=resolved_grade,
+                student_type=resolved_student_type,
+                student_type_explicit=student_type_explicit,
                 user_id=current_user.id,
                 clarification_asked=payload.clarification_asked,
                 ablation=ablation,

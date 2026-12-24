@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.core.security import MAX_PASSWORD_BYTES
 from app.schemas.auth import UserPublic
 from app.schemas.feedback import AdminStatus, IssueTag, Rating
+from app.schemas.grade import normalize_and_validate_grade
 from app.schemas.notices import (
     AttachmentInputLink,
     NoticeAttachmentInput,
@@ -614,17 +615,14 @@ class AdminUserUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     role: Literal["student", "admin"] | None = None
-    grade: str | None = Field(default=None, pattern=r"^\d{4}$")
+    grade: str | None = Field(default=None)
     student_type: str | None = Field(default=None, min_length=1, max_length=20)
     is_active: bool | None = None
 
     @field_validator("grade", mode="before")
     @classmethod
-    def blank_grade_to_none(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            stripped = value.strip()
-            return stripped or None
-        return value
+    def validate_grade(cls, value: object) -> str | None:
+        return normalize_and_validate_grade(value)
 
     @model_validator(mode="after")
     def require_change(self) -> AdminUserUpdateRequest:

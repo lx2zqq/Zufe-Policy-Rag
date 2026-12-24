@@ -383,3 +383,188 @@ async def test_import_preview_endpoints_enforce_admin_auth() -> None:
         )
         assert response.status_code == 200, response.text
         assert response.json()["title"] == "测试通知标题"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "redirect_target",
+    [
+        "https://evil.example.com/payload",
+        "//evil.example.com/payload",
+        "https://evil.example.com/login",
+        "http://127.0.0.1/cas/login",
+    ],
+)
+async def test_preview_url_import_blocks_all_redirect_codes_to_disallowed_targets(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+    redirect_target: str,
+) -> None:
+    async def fake_resolve(_host: str, _port: int) -> list[str]:
+        return ["202.101.172.35"]
+
+    monkeypatch.setattr(url_import_module, "_resolve_host_ips", fake_resolve)
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        return httpx.Response(status_code, headers={"Location": redirect_target})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(AppError) as exc_info:
+            await preview_url_import(
+                "https://jwc.zufe.edu.cn/info/1001.htm",
+                target="notice",
+                client=client,
+            )
+
+    assert exc_info.value.code == "INVALID_IMPORT_URL"
+    assert requested_urls == ["https://jwc.zufe.edu.cn/info/1001.htm"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "private_ip",
+    ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "::ffff:127.0.0.1"],
+)
+async def test_preview_url_import_blocks_multi_hop_redirect_to_private_zufe_dns(
+    monkeypatch: pytest.MonkeyPatch,
+    private_ip: str,
+) -> None:
+    async def fake_resolve(host: str, _port: int) -> list[str]:
+        if host == "internal.zufe.edu.cn":
+            return [private_ip]
+        return ["202.101.172.35"]
+
+    monkeypatch.setattr(url_import_module, "_resolve_host_ips", fake_resolve)
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        if request.url.host == "jwc.zufe.edu.cn":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://open.zufe.edu.cn/step2.htm"},
+            )
+        if request.url.host == "open.zufe.edu.cn":
+            return httpx.Response(
+                307,
+                headers={"Location": "https://internal.zufe.edu.cn/secret.htm"},
+            )
+        raise AssertionError(f"不应向内网目标发起请求：{request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(AppError) as exc_info:
+            await preview_url_import(
+                "https://jwc.zufe.edu.cn/info/1001.htm",
+                target="notice",
+                client=client,
+            )
+
+    assert exc_info.value.code == "INVALID_IMPORT_URL"
+    assert requested_urls == [
+        "https://jwc.zufe.edu.cn/info/1001.htm",
+        "https://open.zufe.edu.cn/step2.htm",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attachment_mode", "expect_warning_fragment"),
+    [
+        ("private_dns", "主附件自动解析未成功"),
+        ("redirect_external", "主附件自动解析未成功"),
+        ("redirect_private", "主附件自动解析未成功"),
+        ("cas_html", "主附件自动解析未成功"),
+    ],
+)
+async def test_preview_url_import_revalidates_embedded_policy_attachment(
+    monkeypatch: pytest.MonkeyPatch,
+    attachment_mode: str,
+    expect_warning_fragment: str,
+) -> None:
+    async def fake_resolve(host: str, _port: int) -> list[str]:
+        if host == "secret.zufe.edu.cn":
+            return ["10.0.0.8"]
+        return ["202.101.172.35"]
+
+    monkeypatch.setattr(url_import_module, "_resolve_host_ips", fake_resolve)
+    attachment_href = (
+        "https://secret.zufe.edu.cn/files/policy.pdf"
+        if attachment_mode == "private_dns"
+        else "/files/policy.pdf"
+    )
+    stub_html = f"""
+    <html>
+      <head><title>测试政策</title></head>
+      <body>
+        <h1>测试政策</h1>
+        <div id="vsb_content">
+          <p>详见附件。</p>
+          <p><a href="{attachment_href}">附件：政策正文.pdf</a></p>
+        </div>
+      </body>
+    </html>
+    """
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        if request.url.path.endswith("/stub.htm"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html; charset=utf-8"},
+                text=stub_html,
+            )
+        if request.url.host == "secret.zufe.edu.cn":
+            raise AssertionError("内网附件域名不应收到 HTTP 请求")
+        if attachment_mode == "redirect_external":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://attacker.example.com/policy.pdf"},
+            )
+        if attachment_mode == "redirect_private":
+            return httpx.Response(
+                307,
+                headers={"Location": "https://secret.zufe.edu.cn/policy.pdf"},
+            )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            text="<html><head><title>统一身份认证平台</title></head><body>登录</body></html>",
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await preview_url_import(
+            "https://open.zufe.edu.cn/info/stub.htm",
+            target="policy",
+            client=client,
+        )
+
+    assert result.attachment_url is None
+    assert "统一身份认证" not in result.content
+    assert any(expect_warning_fragment in w for w in result.warnings)
+    if attachment_mode == "private_dns":
+        assert requested_urls == ["https://open.zufe.edu.cn/info/stub.htm"]
+
+
+def test_extract_html_attachments_filters_external_and_credentialed_urls() -> None:
+    html = """
+    <html><body><div id="vsb_content">
+      <a href="/files/valid.pdf">有效附件.pdf</a>
+      <a href="https://evil.example.com/bad.pdf">外站附件.pdf</a>
+      <a href="https://user:pass@open.zufe.edu.cn/cred.pdf">带凭证附件.pdf</a>
+      <img src="/images/ok.png" alt="正常图片" />
+      <img src="https://evil.example.com/track.png" alt="外站图片" />
+      <img src="https://user:pass@jwc.zufe.edu.cn/cred.png" alt="带凭证图片" />
+    </div></body></html>
+    """.encode()
+    attachments = url_import_module._extract_html_attachments(
+        html,
+        "https://jwc.zufe.edu.cn/info/1001.htm",
+    )
+    assert attachments == [
+        {"name": "有效附件.pdf", "url": "https://jwc.zufe.edu.cn/files/valid.pdf"},
+        {"name": "通知原图", "url": "https://jwc.zufe.edu.cn/images/ok.png"},
+    ]

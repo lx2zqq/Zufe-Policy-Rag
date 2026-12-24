@@ -1644,3 +1644,334 @@ async def test_controlled_archive_fallback_triggers_only_when_needed(
         )
         assert policy_trace["archive_fallback_triggered"] is False
         assert policy_candidates == []
+
+
+@pytest.mark.asyncio
+async def test_archive_fallback_tightened_boundaries_and_policy_suppression(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.agent.state import EVIDENCE_PRIORITY_BROAD
+    from app.services.llm.client import CallMetadata, RerankItem, RerankOutcome
+    from app.services.retrieval.bm25_index import (
+        BM25Index,
+        Bm25NoticeEntry,
+        Bm25PolicyEntry,
+    )
+    from app.services.retrieval.hybrid_retriever import (
+        ARCHIVE_FALLBACK_MAX_CANDIDATES,
+        ARCHIVE_FALLBACK_MIN_BM25_SCORE,
+        ARCHIVE_FALLBACK_MIN_RERANK_SCORE,
+        ARCHIVE_FALLBACK_MIN_VECTOR_SCORE,
+        _filter_degraded_archive_candidates,
+    )
+    from app.services.retrieval.types import RetrievalCandidate
+
+    assert ARCHIVE_FALLBACK_MIN_RERANK_SCORE == 0.6
+    assert ARCHIVE_FALLBACK_MIN_VECTOR_SCORE == 0.65
+    assert ARCHIVE_FALLBACK_MAX_CANDIDATES == 2
+
+    class _ScoreReranker:
+        is_configured = True
+
+        def __init__(self, score_map: dict[str, float]) -> None:
+            self.score_map = score_map
+
+        async def rerank(
+            self,
+            query: str,
+            documents: list[str],
+            top_n: int,
+        ) -> RerankOutcome:
+            items: list[RerankItem] = []
+            for idx, doc in enumerate(documents):
+                score = 0.05
+                for needle, value in self.score_map.items():
+                    if needle in doc:
+                        score = value
+                        break
+                items.append(RerankItem(index=idx, score=score))
+            items.sort(key=lambda item: -item.score)
+            return RerankOutcome(
+                items=items[:top_n],
+                metadata=CallMetadata(provider="fake", model="fake", latency_ms=1),
+            )
+
+    index = BM25Index()
+    index.load_entries(
+        [
+            Bm25PolicyEntry(
+                chunk_id=101,
+                document_id=1,
+                title="浙江财经大学本科生缓考管理办法",
+                doc_number="浙财大〔2026〕311号",
+                clause_number="第二十八条",
+                section_title=None,
+                content="缓考办理流程与申请材料规定。",
+                status="effective",
+                source_url="https://open.zufe.edu.cn/311.pdf",
+                source_portal="open",
+            ),
+            # BM25Okapi 对单文档全命中词的 IDF 为负，补充无关文档以模拟真实多文档语料。
+            Bm25PolicyEntry(
+                chunk_id=102,
+                document_id=2,
+                title="浙江财经大学公寓管理办法",
+                doc_number="浙财大〔2025〕10号",
+                clause_number="第一条",
+                section_title=None,
+                content="宿舍卫生与安全管理规定。",
+                status="effective",
+                source_url="https://open.zufe.edu.cn/10.pdf",
+                source_portal="open",
+            ),
+            Bm25PolicyEntry(
+                chunk_id=103,
+                document_id=3,
+                title="浙江财经大学学籍管理实施细则",
+                doc_number="浙财大〔2025〕20号",
+                clause_number="第三条",
+                section_title=None,
+                content="新生入学资格复查要求。",
+                status="effective",
+                source_url="https://open.zufe.edu.cn/20.pdf",
+                source_portal="open",
+            ),
+        ],
+        [
+            Bm25NoticeEntry(
+                chunk_id=201,
+                notice_id=21,
+                title="2024年缓考办理流程通知",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="往期缓考办理流程与申请材料归档。",
+                source_url="https://jwc.zufe.edu.cn/arch-21.htm",
+                publish_date="2024-05-10",
+                fetched_at=None,
+                is_expired=True,
+                keep_forever=False,
+            ),
+            Bm25NoticeEntry(
+                chunk_id=202,
+                notice_id=22,
+                title="2026年缓考弱相关安排",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="本学期缓考考场安排说明。",
+                source_url="https://jwc.zufe.edu.cn/active-22.htm",
+                publish_date="2026-12-01",
+                fetched_at=None,
+                is_expired=False,
+                keep_forever=False,
+            ),
+            Bm25NoticeEntry(
+                chunk_id=203,
+                notice_id=23,
+                title="2026年寒假放假安排通知",
+                section_title=None,
+                source_portal="jwc",
+                notice_type="notice",
+                content="宿舍封校与值班安排说明。",
+                source_url="https://jwc.zufe.edu.cn/active-23.htm",
+                publish_date="2026-12-10",
+                fetched_at=None,
+                is_expired=False,
+                keep_forever=False,
+            ),
+            Bm25NoticeEntry(
+                chunk_id=204,
+                notice_id=24,
+                title="2024年奖学金公示归档",
+                section_title=None,
+                source_portal="xsgl",
+                notice_type="notice",
+                content="国家奖学金评审公示名单。",
+                source_url="https://xsgl.zufe.edu.cn/arch-24.htm",
+                publish_date="2024-10-10",
+                fetched_at=None,
+                is_expired=True,
+                keep_forever=False,
+            ),
+            Bm25NoticeEntry(
+                chunk_id=205,
+                notice_id=25,
+                title="2026年校园文化节公告",
+                section_title=None,
+                source_portal="xsgl",
+                notice_type="notice",
+                content="艺术展演报名方式与场地。",
+                source_url="https://xsgl.zufe.edu.cn/active-25.htm",
+                publish_date="2026-11-15",
+                fetched_at=None,
+                is_expired=False,
+                keep_forever=False,
+            ),
+        ],
+    )
+
+    async with db_factory() as session:
+        # 1. 正式政策高分命中（0.85 >= 0.60）时，retrieve() 抑制往期归档兜底
+        policy_strong_retriever = HybridRetriever(
+            session,
+            embedding_client=None,
+            reranker=_ScoreReranker(
+                {"缓考办理流程与申请材料规定": 0.85, "往期缓考办理流程": 0.9}
+            ),
+            deepseek=None,
+            bm25=index,
+        )
+        bundle = await policy_strong_retriever.retrieve(
+            "缓考办理流程是什么",
+            extract_slots("缓考办理流程是什么"),
+            VersionContext(valid_doc_ids=[1]),
+        )
+        assert bundle.policy_evidence
+        assert bundle.trace["notices"]["archive_fallback_suppressed_by_policy"] is True
+        assert bundle.trace["notices"]["archive_fallback_triggered"] is False
+        assert bundle.notice_evidence == []
+
+        # 2. 本学期/今年/校历查询禁止触发往期归档兜底
+        high_arch_retriever = HybridRetriever(
+            session,
+            embedding_client=None,
+            reranker=_ScoreReranker({"往期缓考办理流程": 0.95}),
+            deepseek=None,
+            bm25=index,
+        )
+        for q, ntype in (
+            ("本学期缓考通知什么时候发", None),
+            ("今年缓考办理流程通知", None),
+            ("缓考校历时间安排", "calendar"),
+        ):
+            _, t = await high_arch_retriever._retrieve_notices(
+                q,
+                None,
+                slots=extract_slots(q),
+                include_expired=False,
+                notice_type=ntype,
+            )
+            assert t["archive_fallback_triggered"] is False, q
+
+        # 3. 临界低分归档（0.52 < 0.60）被拦截
+        borderline_retriever = HybridRetriever(
+            session,
+            embedding_client=None,
+            reranker=_ScoreReranker({"往期缓考办理流程": 0.52}),
+            deepseek=None,
+            bm25=index,
+        )
+        border_cands, border_trace = await borderline_retriever._retrieve_notices(
+            "缓考申请表模板怎么下载",
+            None,
+            slots=extract_slots("缓考申请表模板怎么下载"),
+            include_expired=False,
+        )
+        assert border_trace["archive_fallback_triggered"] is False
+        assert border_cands == []
+
+        # 4. 活跃通道存在弱命中（0.30）时，归档候选（0.48 / 0.45 均低于 0.60；且 0.62 低于 0.30+0.2=0.50? max(0.6,0.5)=0.6）
+        # 使用 active=0.34 -> 需 >= 0.60；再测 active=0.45 时 _has_high_confidence_notice_hit 直接阻止兜底
+        weak_active_retriever = HybridRetriever(
+            session,
+            embedding_client=None,
+            reranker=_ScoreReranker({"本学期缓考考场安排": 0.30, "往期缓考办理流程": 0.58}),
+            deepseek=None,
+            bm25=index,
+        )
+        weak_cands, weak_trace = await weak_active_retriever._retrieve_notices(
+            "缓考安排通知",
+            None,
+            slots=extract_slots("缓考安排通知"),
+            include_expired=False,
+        )
+        assert weak_trace["archive_fallback_triggered"] is False
+        assert [c.notice_id for c in weak_cands] == [22]
+
+        # 5. 无精排降级分支：过滤弱 BM25(<2.0) 与低向量(<0.65)，保留高分通知的首段补全切片
+        degraded_candidates = [
+            RetrievalCandidate(
+                key="notice_chunk:1",
+                source_type="时效通知",
+                content="首段补全",
+                doc_title="强命中归档通知",
+                notice_id=90,
+                notice_chunk_id=1,
+                bm25_score=None,
+                vector_score=None,
+                is_expired=True,
+            ),
+            RetrievalCandidate(
+                key="notice_chunk:2",
+                source_type="时效通知",
+                content="正文命中",
+                doc_title="强命中归档通知",
+                notice_id=90,
+                notice_chunk_id=2,
+                bm25_score=ARCHIVE_FALLBACK_MIN_BM25_SCORE + 0.5,
+                vector_score=0.2,
+                is_expired=True,
+            ),
+            RetrievalCandidate(
+                key="notice_chunk:3",
+                source_type="时效通知",
+                content="弱命中归档",
+                doc_title="弱命中归档通知",
+                notice_id=91,
+                notice_chunk_id=3,
+                bm25_score=0.8,
+                vector_score=0.5,
+                is_expired=True,
+            ),
+        ]
+        filtered = _filter_degraded_archive_candidates(degraded_candidates)
+        assert [c.notice_chunk_id for c in filtered] == [1, 2]
+
+        # 6. G3 search_notices_and_calendar(only_active=True) 在证据池已有高分正式政策或含“本学期”时抑制兜底
+        registry = build_default_registry()
+        ctx = ToolContext(
+            db=session,
+            retriever=high_arch_retriever,
+            version_resolver=VersionResolver(),
+        )
+        state_with_policy = AgentState(
+            question="缓考办理流程是什么",
+            slots=QuerySlots(intent="process_query"),
+        )
+        state_with_policy.add_evidence(
+            [
+                Evidence(
+                    index=1,
+                    source_type="正式政策",
+                    content="缓考办理流程与申请材料规定。",
+                    doc_title="浙江财经大学本科生缓考管理办法",
+                    score=0.88,
+                )
+            ],
+            priority=EVIDENCE_PRIORITY_BROAD,
+            source_tool="search_policy",
+        )
+        res_suppressed = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "缓考办理流程", "only_active": True},
+            state=state_with_policy,
+            context=ctx,
+        )
+        assert res_suppressed.data["trace"]["notices"][
+            "archive_fallback_suppressed_by_policy"
+        ] is True
+
+        state_current_term = AgentState(
+            question="本学期缓考办理流程通知",
+            slots=QuerySlots(intent="notice_query"),
+        )
+        res_term = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "缓考办理流程", "only_active": True},
+            state=state_current_term,
+            context=ctx,
+        )
+        assert res_term.data["trace"]["notices"][
+            "archive_fallback_suppressed_by_policy"
+        ] is True

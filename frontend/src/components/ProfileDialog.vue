@@ -5,9 +5,10 @@ import { computed, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage, formatDateTime } from '@/utils/display'
 import {
-  GRADE_PATTERN,
   buildGradeOptions,
   buildStudentTypeOptions,
+  normalizeGradeInput,
+  validateGradeInput,
 } from '@/utils/grades'
 import { PASSWORD_RULE_HINT, validateNewPassword } from '@/utils/validation'
 
@@ -39,7 +40,9 @@ const userInitial = computed(
   () => auth.user?.username.trim().slice(0, 1).toUpperCase() || '访',
 )
 
-const gradeOptions = computed(() => buildGradeOptions(auth.user?.grade))
+const gradeOptions = computed(() =>
+  buildGradeOptions([auth.user?.grade, grade.value]),
+)
 const studentTypeOptions = computed(() =>
   buildStudentTypeOptions(auth.user?.student_type),
 )
@@ -76,16 +79,35 @@ function close(): void {
   handleVisibleChange(false)
 }
 
+function handleGradeChange(value: string | null | undefined): void {
+  const normalized = normalizeGradeInput(value)
+  if (!normalized) {
+    grade.value = ''
+    profileError.value = ''
+    return
+  }
+  const error = validateGradeInput(normalized)
+  if (error) {
+    grade.value = normalized
+    profileError.value = error
+    return
+  }
+  grade.value = normalized
+  profileError.value = ''
+}
+
 async function saveProfile(): Promise<void> {
   if (!auth.user || savingProfile.value) {
     return
   }
   profileError.value = ''
-  const nextGrade = (grade.value ?? '').trim()
-  if (nextGrade && !GRADE_PATTERN.test(nextGrade)) {
-    profileError.value = '请选择有效年级或暂不设置'
+  const nextGrade = normalizeGradeInput(grade.value)
+  const gradeError = validateGradeInput(nextGrade)
+  if (gradeError) {
+    profileError.value = gradeError
     return
   }
+  grade.value = nextGrade
   if (!studentType.value) {
     profileError.value = '请选择学生类别'
     return
@@ -206,8 +228,12 @@ async function submitPassword(): Promise<void> {
             v-model="grade"
             clearable
             value-on-clear=""
-            placeholder="暂不设置"
+            filterable
+            allow-create
+            default-first-option
+            placeholder="选择或输入年份"
             aria-label="年级"
+            @change="handleGradeChange"
           >
             <el-option
               v-for="option in gradeOptions"
