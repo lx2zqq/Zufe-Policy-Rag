@@ -12,6 +12,7 @@ import csv
 import json
 import os
 import random
+import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -23,13 +24,36 @@ try:  # 包导入
     from eval.metrics import (
         MODE_ORDER,
         answer_label,
+        citation_keys,
         compute_metrics,
         gold_keys,
+        is_refusal,
+        matched_and_missing_keywords,
+        retrieved_keys,
+        rule_answer_label,
     )
-    from eval.validate_dataset import validate_file
+    from eval.validate_dataset import (
+        normalize_doc_number,
+        normalize_url,
+        validate_file,
+    )
 except ImportError:  # 脚本入口：python eval/run_eval.py
-    from metrics import MODE_ORDER, answer_label, compute_metrics, gold_keys
-    from validate_dataset import validate_file
+    from metrics import (
+        MODE_ORDER,
+        answer_label,
+        citation_keys,
+        compute_metrics,
+        gold_keys,
+        is_refusal,
+        matched_and_missing_keywords,
+        retrieved_keys,
+        rule_answer_label,
+    )
+    from validate_dataset import (
+        normalize_doc_number,
+        normalize_url,
+        validate_file,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET = REPO_ROOT / "eval" / "dataset" / "test_seed.jsonl"
@@ -62,9 +86,19 @@ NOTICE_SOURCE = {
     2: "时效通知",
     3: "时效通知",
     4: "时效通知",
+    6: "时效通知",
     8: "时效通知",
     10: "时效通知",
+    57: "时效通知",
 }
+BUSINESS_KEY_FIELDS = (
+    "gold_doc_numbers",
+    "gold_source_urls",
+    "gold_notice_urls",
+    "forbidden_doc_numbers",
+    "forbidden_source_urls",
+)
+VALID_JUDGE_LABELS = frozenset({"完全正确", "部分正确", "错误"})
 
 
 # ---------------------------------------------------------------------------
@@ -227,59 +261,316 @@ async def _judge_answer(
         return None, f"Judge 调用失败，已回退规则评分：{type(exc).__name__}"
 
 
+def _enforce_offline_isolation(*, apply_to_settings: bool = False) -> dict[str, Any]:
+    """强制关闭官网实时检索与后台通知同步，防止 .env 缓存配置污染离线评测。"""
+
+    os.environ["OFFICIAL_WEB_SEARCH_ENABLED"] = "false"
+    os.environ["NOTICE_SYNC_ENABLED"] = "false"
+    if apply_to_settings:
+        from app.core.config import settings
+        from app.services.retrieval.official_web_search import (
+            official_web_search_configured,
+        )
+
+        settings.official_web_search_enabled = False
+        settings.notice_sync_enabled = False
+        if settings.official_web_search_enabled or official_web_search_configured():
+            raise RuntimeError("离线评测隔离失败：official_web_search 仍处于启用状态")
+    return {
+        "official_web_search_enabled": False,
+        "notice_sync_enabled": False,
+        "disable_web_search": True,
+    }
+
+
+def _get_git_commit_info() -> dict[str, Any]:
+    """读取当前仓库 Git SHA 与工作区脏状态；无 git 环境时安全降级。"""
+
+    def _run_git(*git_args: str) -> str:
+        completed = subprocess.run(
+            ["git", *git_args],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        if completed.returncode != 0:
+            return ""
+        return completed.stdout.strip()
+
+    try:
+        sha = _run_git("rev-parse", "HEAD")
+        short_sha = _run_git("rev-parse", "--short", "HEAD")
+        dirty = bool(_run_git("status", "--porcelain"))
+    except Exception:
+        return {"git_commit": "unknown", "git_commit_short": "unknown", "git_dirty": False}
+    return {
+        "git_commit": sha or "unknown",
+        "git_commit_short": short_sha or (sha[:7] if sha else "unknown"),
+        "git_dirty": dirty,
+    }
+
+
+async def _collect_corpus_stats(session: Any) -> dict[str, Any]:
+    """统计评测时刻数据库有效政策、切片、通知与 Alembic 版本。"""
+
+    from sqlalchemy import func, select, text
+
+    from app.models.notice import NoticeChunk, NoticeSnapshot
+    from app.models.policy import PolicyChunk, PolicyDocument
+
+    policy_status_rows = (
+        await session.execute(
+            select(PolicyDocument.status, func.count(PolicyDocument.id)).group_by(
+                PolicyDocument.status
+            )
+        )
+    ).all()
+    policy_by_status = {str(status): int(count) for status, count in policy_status_rows}
+    policy_chunks_total = int(
+        (await session.execute(select(func.count(PolicyChunk.id)))).scalar_one() or 0
+    )
+    policy_chunks_null_emb = int(
+        (
+            await session.execute(
+                select(func.count(PolicyChunk.id)).where(PolicyChunk.embedding.is_(None))
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    notice_rows = (
+        await session.execute(
+            select(
+                NoticeSnapshot.notice_type,
+                NoticeSnapshot.is_expired,
+                func.count(NoticeSnapshot.id),
+            ).group_by(NoticeSnapshot.notice_type, NoticeSnapshot.is_expired)
+        )
+    ).all()
+    notice_by_type: dict[str, int] = defaultdict(int)
+    notice_active = 0
+    notice_expired = 0
+    for notice_type, is_expired, count in notice_rows:
+        qty = int(count)
+        notice_by_type[str(notice_type)] += qty
+        if is_expired:
+            notice_expired += qty
+        else:
+            notice_active += qty
+    notice_chunks_total = int(
+        (await session.execute(select(func.count(NoticeChunk.id)))).scalar_one() or 0
+    )
+    notice_chunks_null_emb = int(
+        (
+            await session.execute(
+                select(func.count(NoticeChunk.id)).where(NoticeChunk.embedding.is_(None))
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    alembic_version = "unknown"
+    try:
+        version_row = (
+            await session.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
+        ).scalar_one_or_none()
+        if version_row:
+            alembic_version = str(version_row)
+    except Exception:
+        await session.rollback()
+
+    return {
+        "alembic_version": alembic_version,
+        "policy_documents_total": sum(policy_by_status.values()),
+        "policy_documents_effective": policy_by_status.get("effective", 0),
+        "policy_documents_repealed": policy_by_status.get("repealed", 0),
+        "policy_documents_pending_review": policy_by_status.get("pending_review", 0),
+        "policy_chunks_total": policy_chunks_total,
+        "policy_chunks_null_embedding": policy_chunks_null_emb,
+        "notice_snapshots_total": notice_active + notice_expired,
+        "notice_snapshots_active": notice_active,
+        "notice_snapshots_expired": notice_expired,
+        "notice_snapshots_by_type": dict(sorted(notice_by_type.items())),
+        "notice_chunks_total": notice_chunks_total,
+        "notice_chunks_null_embedding": notice_chunks_null_emb,
+    }
+
+
+def _build_experiment_metadata(
+    *,
+    dataset_path: Path,
+    modes: list[str],
+    judge_mode: str,
+    dry_run: bool,
+    isolation: dict[str, Any],
+    models: dict[str, str],
+    corpus: dict[str, Any] | None = None,
+    business_key_mapping: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    git_info = _get_git_commit_info()
+    return {
+        **git_info,
+        "evaluated_at": datetime.now(UTC).isoformat(),
+        "dataset": str(dataset_path),
+        "modes": list(modes),
+        "judge_mode": judge_mode,
+        "dry_run": dry_run,
+        "official_web_search_enabled": bool(isolation.get("official_web_search_enabled", False)),
+        "notice_sync_enabled": bool(isolation.get("notice_sync_enabled", False)),
+        "disable_web_search": bool(isolation.get("disable_web_search", True)),
+        "models": models,
+        "corpus": corpus or {},
+        "business_key_mapping": business_key_mapping or {},
+    }
+
+
+async def _map_business_keys(
+    session: Any,
+    records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """按文号/URL 动态解析 gold_doc_ids、gold_notice_ids 与 forbidden_doc_ids。
+
+    若某题在对应字段声明了业务键且全部成功解析，则以业务键解析结果权威替换数字 ID，
+    避免自增 ID 漂移污染评测指标；无业务键时保持原有数字 ID 不变。
+    """
+
+    from sqlalchemy import select
+
+    from app.models.notice import NoticeSnapshot
+    from app.models.policy import PolicyDocument
+
+    doc_rows = await session.execute(
+        select(PolicyDocument.id, PolicyDocument.doc_number, PolicyDocument.source_url)
+    )
+    doc_ids_by_number: dict[str, list[int]] = defaultdict(list)
+    doc_ids_by_url: dict[str, list[int]] = defaultdict(list)
+    for doc_id, doc_number, source_url in doc_rows.all():
+        if doc_number:
+            normalized = normalize_doc_number(str(doc_number))
+            if normalized:
+                doc_ids_by_number[normalized].append(int(doc_id))
+        if source_url:
+            normalized_url = normalize_url(str(source_url))
+            if normalized_url:
+                doc_ids_by_url[normalized_url].append(int(doc_id))
+
+    notice_rows = await session.execute(
+        select(NoticeSnapshot.id, NoticeSnapshot.source_url)
+    )
+    notice_ids_by_url: dict[str, list[int]] = defaultdict(list)
+    for notice_id, source_url in notice_rows.all():
+        if source_url:
+            normalized_url = normalize_url(str(source_url))
+            if normalized_url:
+                notice_ids_by_url[normalized_url].append(int(notice_id))
+
+    resolved = 0
+    unresolved = 0
+    unresolved_keys: list[str] = []
+    replaced_fields: list[str] = []
+
+    def _resolve_doc_field(
+        record: dict[str, Any],
+        *,
+        id_field: str,
+        number_field: str,
+        url_field: str,
+        label: str,
+    ) -> None:
+        nonlocal resolved, unresolved
+        numbers = list(record.get(number_field) or [])
+        urls = list(record.get(url_field) or [])
+        if not numbers and not urls:
+            return
+        field_ids: set[int] = set()
+        field_unresolved = 0
+        for number in numbers:
+            matched = doc_ids_by_number.get(normalize_doc_number(str(number))) or []
+            if matched:
+                field_ids.update(matched)
+                resolved += 1
+            else:
+                field_unresolved += 1
+                unresolved += 1
+                unresolved_keys.append(f"{record.get('id')}: {label}文号 {number}")
+        for url in urls:
+            matched = doc_ids_by_url.get(normalize_url(str(url))) or []
+            if matched:
+                field_ids.update(matched)
+                resolved += 1
+            else:
+                field_unresolved += 1
+                unresolved += 1
+                unresolved_keys.append(f"{record.get('id')}: {label}URL {url}")
+        existing = {int(item) for item in record.get(id_field) or []}
+        if field_unresolved == 0:
+            if existing and existing != field_ids:
+                replaced_fields.append(
+                    f"{record.get('id')}.{id_field}: {sorted(existing)} -> {sorted(field_ids)}"
+                )
+            record[id_field] = sorted(field_ids)
+        else:
+            record[id_field] = sorted(existing | field_ids)
+
+    for record in records:
+        _resolve_doc_field(
+            record,
+            id_field="gold_doc_ids",
+            number_field="gold_doc_numbers",
+            url_field="gold_source_urls",
+            label="",
+        )
+        _resolve_doc_field(
+            record,
+            id_field="forbidden_doc_ids",
+            number_field="forbidden_doc_numbers",
+            url_field="forbidden_source_urls",
+            label="禁用",
+        )
+        notice_urls = list(record.get("gold_notice_urls") or [])
+        if notice_urls:
+            notice_ids: set[int] = set()
+            notice_unresolved = 0
+            for url in notice_urls:
+                matched = notice_ids_by_url.get(normalize_url(str(url))) or []
+                if matched:
+                    notice_ids.update(matched)
+                    resolved += 1
+                else:
+                    notice_unresolved += 1
+                    unresolved += 1
+                    unresolved_keys.append(f"{record.get('id')}: 通知 URL {url}")
+            existing_notices = {int(item) for item in record.get("gold_notice_ids") or []}
+            if notice_unresolved == 0:
+                if existing_notices and existing_notices != notice_ids:
+                    replaced_fields.append(
+                        f"{record.get('id')}.gold_notice_ids: "
+                        f"{sorted(existing_notices)} -> {sorted(notice_ids)}"
+                    )
+                record["gold_notice_ids"] = sorted(notice_ids)
+            else:
+                record["gold_notice_ids"] = sorted(existing_notices | notice_ids)
+
+    return {
+        "resolved": resolved,
+        "unresolved": unresolved,
+        "unresolved_keys": unresolved_keys,
+        "replaced_fields": replaced_fields,
+    }
+
+
 async def _map_gold_doc_business_keys(
     session: Any,
     records: list[dict[str, Any]],
 ) -> tuple[int, int, list[str]]:
-    """把 gold_doc_numbers / gold_source_urls 映射为数据库 ID，并保留原有 gold_doc_ids。"""
+    """兼容旧调用方：返回 (resolved, unresolved, unresolved_keys)。"""
 
-    from sqlalchemy import select
-
-    from app.models.policy import PolicyDocument
-    from app.services.ingestion.metadata_extractor import normalize_doc_number
-
-    rows = await session.execute(
-        select(PolicyDocument.id, PolicyDocument.doc_number, PolicyDocument.source_url)
-    )
-    ids_by_number: dict[str, list[int]] = defaultdict(list)
-    ids_by_url: dict[str, list[int]] = defaultdict(list)
-    for doc_id, doc_number, source_url in rows.all():
-        if doc_number:
-            try:
-                normalized = normalize_doc_number(str(doc_number))
-            except (TypeError, ValueError):
-                normalized = str(doc_number).strip()
-            if normalized:
-                ids_by_number[normalized].append(int(doc_id))
-        if source_url:
-            ids_by_url[str(source_url).strip()].append(int(doc_id))
-
-    resolved = unresolved = 0
-    unresolved_keys: list[str] = []
-    for record in records:
-        ids = {int(item) for item in record.get("gold_doc_ids") or []}
-        for number in record.get("gold_doc_numbers") or []:
-            try:
-                normalized = normalize_doc_number(str(number))
-            except (TypeError, ValueError):
-                normalized = str(number).strip()
-            matched = ids_by_number.get(normalized) or []
-            if matched:
-                ids.update(matched)
-                resolved += 1
-            else:
-                unresolved += 1
-                unresolved_keys.append(f"{record.get('id')}: 文号 {number}")
-        for url in record.get("gold_source_urls") or []:
-            matched = ids_by_url.get(str(url).strip()) or []
-            if matched:
-                ids.update(matched)
-                resolved += 1
-            else:
-                unresolved += 1
-                unresolved_keys.append(f"{record.get('id')}: URL {url}")
-        record["gold_doc_ids"] = sorted(ids)
-    return resolved, unresolved, unresolved_keys
+    stats = await _map_business_keys(session, records)
+    return int(stats["resolved"]), int(stats["unresolved"]), list(stats["unresolved_keys"])
 
 
 # ---------------------------------------------------------------------------
@@ -553,6 +844,51 @@ def _fmt_ms(value: Any) -> str:
     return "N/A" if value is None else f"{float(value):.0f}"
 
 
+def _format_metadata_lines(metadata: dict[str, Any] | None) -> list[str]:
+    if not metadata:
+        return []
+    commit = metadata.get("git_commit") or "unknown"
+    dirty_suffix = " (dirty)" if metadata.get("git_dirty") else ""
+    models = metadata.get("models") or {}
+    corpus = metadata.get("corpus") or {}
+    lines = [
+        f"- Git Commit：`{commit}`{dirty_suffix}",
+        f"- 评测时间：{metadata.get('evaluated_at') or datetime.now(UTC).isoformat()}",
+        f"- 评分模式：`judge={metadata.get('judge_mode', 'rule')}`",
+        "- 离线隔离："
+        f"`official_web_search_enabled={str(bool(metadata.get('official_web_search_enabled', False))).lower()}`，"
+        f"`notice_sync_enabled={str(bool(metadata.get('notice_sync_enabled', False))).lower()}`",
+    ]
+    if models:
+        model_parts = [
+            f"{label}={value}"
+            for label, value in (
+                ("chat", models.get("chat_model")),
+                ("judge", models.get("judge_model")),
+                ("embedding", models.get("embedding_model")),
+                ("rerank", models.get("rerank_model")),
+            )
+            if value
+        ]
+        if model_parts:
+            lines.append(f"- 模型配置：{'，'.join(f'`{part}`' for part in model_parts)}")
+    if corpus:
+        lines.append(
+            "- 数据库语料："
+            f"有效政策 {corpus.get('policy_documents_effective', 0)} / "
+            f"政策总数 {corpus.get('policy_documents_total', 0)}，"
+            f"政策切片 {corpus.get('policy_chunks_total', 0)}"
+            f"（未向量化 {corpus.get('policy_chunks_null_embedding', 0)}），"
+            f"通知快照 {corpus.get('notice_snapshots_total', 0)}"
+            f"（有效 {corpus.get('notice_snapshots_active', 0)} / "
+            f"归档 {corpus.get('notice_snapshots_expired', 0)}），"
+            f"通知切片 {corpus.get('notice_chunks_total', 0)}"
+            f"（未向量化 {corpus.get('notice_chunks_null_embedding', 0)}），"
+            f"Alembic `{corpus.get('alembic_version', 'unknown')}`"
+        )
+    return lines
+
+
 def write_summary_table(
     path: Path,
     *,
@@ -561,6 +897,7 @@ def write_summary_table(
     modes: list[str],
     result: dict[str, Any],
     dry_run: bool,
+    metadata: dict[str, Any] | None = None,
 ) -> None:
     summary = result["summary"]
     lines = [
@@ -571,7 +908,12 @@ def write_summary_table(
         f"{sum(1 for item in records if item.get('is_answerable'))} / 不可回答 "
         f"{sum(1 for item in records if not item.get('is_answerable'))}）",
         f"- 模式：{', '.join(modes)}",
-        f"- 生成时间：{datetime.now(UTC).isoformat()}",
+        *_format_metadata_lines(metadata),
+        *(
+            []
+            if metadata
+            else [f"- 生成时间：{datetime.now(UTC).isoformat()}"]
+        ),
         "- 数据来源：**DRY-RUN 离线模拟，仅用于评测管线冒烟，不能作为论文实验结论**"
         if dry_run
         else "- 数据来源：真实模型与数据库调用",
@@ -663,6 +1005,30 @@ def write_summary_table(
             ]
         )
 
+    if any(
+        int((summary.get(mode) or {}).get("judge_compared_count") or 0) > 0
+        for mode in modes
+    ):
+        lines.extend(
+            [
+                "",
+                "## 规则评分 vs LLM Judge 对照",
+                "",
+                "| 模式 | 最终完全正确率(Judge优先) | 纯规则完全正确率 | Judge已评数 | 分歧数 | 一致率 |",
+                "| :--- | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for mode in modes:
+            metrics = summary.get(mode, {})
+            lines.append(
+                f"| {mode} | "
+                f"{_fmt(metrics.get('full_correct_rate'), percent=True)} | "
+                f"{_fmt(metrics.get('rule_full_correct_rate'), percent=True)} | "
+                f"{metrics.get('judge_compared_count', 0)} | "
+                f"{metrics.get('judge_rule_disagreement_count', 0)} | "
+                f"{_fmt(metrics.get('judge_rule_agreement_rate'), percent=True)} |"
+            )
+
     if "G2" in summary:
         lines.extend(
             [
@@ -691,10 +1057,17 @@ def write_summary_table(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def write_stats_tests(path: Path, result: dict[str, Any], *, dry_run: bool) -> None:
+def write_stats_tests(
+    path: Path,
+    result: dict[str, Any],
+    *,
+    dry_run: bool,
+    metadata: dict[str, Any] | None = None,
+) -> None:
     payload = {
         "dry_run": dry_run,
         "generated_at": datetime.now(UTC).isoformat(),
+        "metadata": metadata or {},
         "modes": result["modes"],
         "summary": result["summary"],
         "mcnemar": result["mcnemar"],
@@ -704,6 +1077,190 @@ def write_stats_tests(path: Path, result: dict[str, Any], *, dry_run: bool) -> N
         },
     }
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _compact_text(text: str | None, limit: int = 420) -> str:
+    cleaned = " ".join(str(text or "").replace("\r", "\n").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[:limit] + "…"
+
+
+def _format_evidence_key(key: tuple[str, int]) -> str:
+    return f"{'政策' if key[0] == 'policy' else '通知'}#{key[1]}"
+
+
+def _format_evidence_item(item: dict[str, Any]) -> str:
+    kind = f"政策#{item['doc_id']}" if item.get("doc_id") is not None else f"通知#{item.get('notice_id')}"
+    title = _compact_text(item.get("doc_title") or "", limit=60)
+    status = item.get("status") or "-"
+    expired_tag = " [已过期]" if item.get("is_expired") else ""
+    return f"{kind}({item.get('source_type') or '-'}, {status}{expired_tag}) {title}".strip()
+
+
+def write_error_analysis(
+    path: Path,
+    *,
+    predictions: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+    modes: list[str],
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """自动生成错题与规则/Judge 分歧诊断报告 error_analysis.md。"""
+
+    records_by_id = {record["id"]: record for record in records}
+    by_mode: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for prediction in predictions:
+        if prediction.get("id") in records_by_id and prediction.get("mode") in modes:
+            by_mode[str(prediction["mode"])].append(prediction)
+
+    lines = [
+        "# 评测错题与分歧诊断报告",
+        "",
+        *_format_metadata_lines(metadata),
+        "",
+        "## 各模式概览",
+        "",
+        "| 模式 | 样本 | 完全正确 | 部分正确 | 错误 | 报错数 | 规则/Judge分歧数 | 一致率 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    total_flagged = 0
+    total_disagreements = 0
+    per_mode_flagged: dict[str, list[dict[str, Any]]] = {}
+
+    for mode in modes:
+        mode_preds = sorted(by_mode.get(mode, []), key=lambda item: str(item.get("id", "")))
+        full_count = partial_count = wrong_count = error_count = 0
+        compared = disagreements = 0
+        flagged: list[dict[str, Any]] = []
+        for prediction in mode_preds:
+            record = records_by_id[prediction["id"]]
+            final_lbl = answer_label(prediction, record)
+            rule_lbl = rule_answer_label(prediction, record)
+            judge_lbl = prediction.get("judge_label")
+            has_judge = judge_lbl in VALID_JUDGE_LABELS
+            is_disagreement = bool(has_judge and judge_lbl != rule_lbl)
+            if has_judge:
+                compared += 1
+            if is_disagreement:
+                disagreements += 1
+            if prediction.get("error"):
+                error_count += 1
+            if final_lbl == "完全正确":
+                full_count += 1
+            elif final_lbl == "部分正确":
+                partial_count += 1
+            else:
+                wrong_count += 1
+            if final_lbl != "完全正确" or is_disagreement:
+                flagged.append(
+                    {
+                        "prediction": prediction,
+                        "record": record,
+                        "final_label": final_lbl,
+                        "rule_label": rule_lbl,
+                        "judge_label": judge_lbl if has_judge else None,
+                        "is_disagreement": is_disagreement,
+                    }
+                )
+        agreement_text = (
+            f"{((compared - disagreements) / compared) * 100:.1f}%"
+            if compared
+            else "N/A"
+        )
+        lines.append(
+            f"| {mode} | {len(mode_preds)} | {full_count} | {partial_count} | "
+            f"{wrong_count} | {error_count} | {disagreements} | {agreement_text} |"
+        )
+        total_flagged += len(flagged)
+        total_disagreements += disagreements
+        per_mode_flagged[mode] = flagged
+
+    for mode in modes:
+        flagged = per_mode_flagged.get(mode, [])
+        lines.extend(["", f"## {mode}（需复核 {len(flagged)} 题）", ""])
+        if not flagged:
+            lines.append("全部样本完全正确且无规则/Judge 分歧。")
+            continue
+        for entry in flagged:
+            prediction = entry["prediction"]
+            record = entry["record"]
+            final_lbl = entry["final_label"]
+            rule_lbl = entry["rule_label"]
+            judge_lbl = entry["judge_label"]
+            disagreement_badge = " [分歧]" if entry["is_disagreement"] else ""
+            answerable_tag = "可回答" if record.get("is_answerable", True) else "不可回答"
+            lines.append(
+                f"### {record['id']}（{record.get('category', '-')} | {answerable_tag}）"
+                f"— 最终：{final_lbl} / 规则：{rule_lbl} / "
+                f"Judge：{judge_lbl or 'N/A'}{disagreement_badge}"
+            )
+            lines.append("")
+            lines.append(f"- **问题**：{record.get('question', '')}")
+            lines.append(f"- **标准答案**：{_compact_text(record.get('gold_answer'), limit=300)}")
+            gold_kw = record.get("gold_keywords") or []
+            if gold_kw:
+                hit_kw, miss_kw = matched_and_missing_keywords(prediction.get("answer"), gold_kw)
+                lines.append(
+                    f"- **关键词**：命中 {hit_kw or '[]'}；缺失 {miss_kw or '[]'}"
+                )
+            answer_preview = _compact_text(prediction.get("answer"), limit=420) or "（空）"
+            lines.append(f"- **模型回答摘要**：{answer_preview}")
+            citations = prediction.get("citations") or []
+            abstained = bool(prediction.get("abstained"))
+            refusal_detected = is_refusal(prediction.get("answer"))
+            status_parts = [
+                f"abstained={abstained}",
+                f"is_refusal={refusal_detected}",
+                f"citations={len(citations)}",
+                f"latency_ms={prediction.get('latency_ms', 'N/A')}",
+                f"degraded={bool(prediction.get('degraded'))}",
+            ]
+            if prediction.get("error"):
+                status_parts.append(f"error={_compact_text(prediction.get('error'), limit=160)}")
+            lines.append(f"- **状态**：{', '.join(status_parts)}")
+
+            gold = gold_keys(record)
+            if gold:
+                ret_top5 = set(retrieved_keys(prediction, limit=5))
+                cit_set = set(citation_keys(prediction))
+                ret_hit = sorted(_format_evidence_key(k) for k in gold & ret_top5)
+                ret_miss = sorted(_format_evidence_key(k) for k in gold - ret_top5)
+                cit_hit = sorted(_format_evidence_key(k) for k in gold & cit_set)
+                cit_miss = sorted(_format_evidence_key(k) for k in gold - cit_set)
+                gold_text = sorted(_format_evidence_key(k) for k in gold)
+                lines.append(
+                    f"- **Gold 证据**：{gold_text}；"
+                    f"Top-5 检索命中 {ret_hit or '[]'} / 缺失 {ret_miss or '[]'}；"
+                    f"引用命中 {cit_hit or '[]'} / 缺失 {cit_miss or '[]'}"
+                )
+            if citations:
+                cite_items = [_format_evidence_item(item) for item in citations[:6]]
+                lines.append(f"- **实际引用**：{'；'.join(cite_items)}")
+            retrieved_items = prediction.get("retrieved") or []
+            if retrieved_items:
+                ret_preview = [_format_evidence_item(item) for item in retrieved_items[:5]]
+                lines.append(f"- **检索 Top-5**：{'；'.join(ret_preview)}")
+            trace = prediction.get("trace") or {}
+            routing = trace.get("routing") or {}
+            tools = prediction.get("agent_tools") or []
+            if routing or tools:
+                route_info = []
+                if routing:
+                    route_info.append(
+                        f"target={routing.get('target_mode')}, "
+                        f"exec={trace.get('execution_mode')}, "
+                        f"escalated={bool(routing.get('escalated_from_g2'))}"
+                    )
+                if tools:
+                    route_info.append(f"tools={tools}")
+                lines.append(f"- **路由/工具**：{'；'.join(route_info)}")
+            if prediction.get("judge_reason"):
+                lines.append(f"- **Judge 理由**：{prediction['judge_reason']}")
+            lines.append("")
+
+    path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return {"flagged_count": total_flagged, "disagreement_count": total_disagreements}
 
 
 def write_human_review_sample(
@@ -783,8 +1340,8 @@ def parse_modes(raw: str) -> list[str]:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    # 离线评测默认关闭官网实时检索，确保结果可复现且不触发外网请求。
-    os.environ["OFFICIAL_WEB_SEARCH_ENABLED"] = "false"
+    # 离线评测强制关闭官网实时检索与定时同步，确保结果可复现且不触发外网请求。
+    isolation = _enforce_offline_isolation(apply_to_settings=False)
     dataset_path = Path(args.dataset).resolve()
     records = load_dataset(dataset_path)
     records = records[: args.limit] if args.limit else records
@@ -805,9 +1362,14 @@ async def _run(args: argparse.Namespace) -> int:
     selected_ids = {record["id"] for record in records}
 
     real_resources: dict[str, Any] = {}
+    models_info: dict[str, str] = {"chat_model": "dry-run"}
+    corpus_stats: dict[str, Any] = {}
+    business_key_mapping: dict[str, Any] = {}
     if not args.dry_run:
         sys.path.insert(0, str(REPO_ROOT / "backend"))
         try:
+            isolation = _enforce_offline_isolation(apply_to_settings=True)
+            from app.core.config import settings
             from app.core.database import AsyncSessionLocal
             from app.services.llm import build_llm_clients
             from app.services.qa.service import QAService
@@ -817,14 +1379,23 @@ async def _run(args: argparse.Namespace) -> int:
             return 1
         clients = build_llm_clients()
         judge_client = None
+        judge_model_name = ""
         if args.judge == "llm":
             judge_model = os.environ.get("EVAL_JUDGE_MODEL", "").strip()
             if judge_model and judge_model != clients.deepseek.model:
                 from app.services.llm import DeepSeekClient
 
                 judge_client = DeepSeekClient(model=judge_model)
+                judge_model_name = judge_model
             else:
                 judge_client = clients.deepseek
+                judge_model_name = clients.deepseek.model
+        models_info = {
+            "chat_model": clients.deepseek.model,
+            "judge_model": judge_model_name or ("rule" if args.judge == "rule" else "none"),
+            "embedding_model": settings.zhipu_embedding_model,
+            "rerank_model": settings.rerank_model,
+        }
         real_resources = {
             "session_factory": AsyncSessionLocal,
             "service": QAService(
@@ -844,20 +1415,57 @@ async def _run(args: argparse.Namespace) -> int:
         if not args.dry_run:
             async with real_resources["session_factory"]() as session:
                 await real_resources["bm25"].rebuild_from_db(session)
+                corpus_stats = await _collect_corpus_stats(session)
             if any(
-                record.get("gold_doc_numbers") or record.get("gold_source_urls")
+                record.get(field_name)
                 for record in records
+                for field_name in BUSINESS_KEY_FIELDS
             ):
                 async with real_resources["session_factory"]() as session:
-                    resolved, unresolved, unresolved_keys = await _map_gold_doc_business_keys(
-                        session, records
-                    )
+                    business_key_mapping = await _map_business_keys(session, records)
                 print(
-                    f"业务键映射 gold 文档：成功 {resolved}，未匹配 {unresolved}",
+                    f"业务键映射：成功 {business_key_mapping['resolved']}，"
+                    f"未匹配 {business_key_mapping['unresolved']}",
                     file=sys.stderr,
                 )
-                for key in unresolved_keys[:10]:
+                for replaced in business_key_mapping.get("replaced_fields", [])[:10]:
+                    print(f"业务键校准：{replaced}", file=sys.stderr)
+                for key in business_key_mapping.get("unresolved_keys", [])[:10]:
                     print(f"数据集提示：未能映射 {key}", file=sys.stderr)
+
+            # 若 --resume 时缓存记录缺少 Judge 结论，则原地补评并重写 JSONL。
+            if args.judge == "llm" and args.resume and cache:
+                records_by_id = {record["id"]: record for record in records}
+                backfilled = 0
+                for mode in modes:
+                    for record in records:
+                        row = cache.get((record["id"], mode))
+                        if (
+                            row is None
+                            or row.get("error")
+                            or row.get("judge_label") in VALID_JUDGE_LABELS
+                            or row.get("judge_reason")
+                        ):
+                            continue
+                        label, reason = await _judge_answer(
+                            real_resources["judge_client"],
+                            records_by_id[record["id"]],
+                            str(row.get("answer") or ""),
+                        )
+                        row["judge_reason"] = reason
+                        if label is not None:
+                            row["judge_label"] = label
+                        backfilled += 1
+                if backfilled:
+                    predictions_path.write_text(
+                        "\n".join(
+                            json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                            for item in cache.values()
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    print(f"已为续跑缓存补评 LLM Judge {backfilled} 条", file=sys.stderr)
 
         with predictions_path.open("a", encoding="utf-8") as fh:
             if not args.dry_run:
@@ -904,6 +1512,16 @@ async def _run(args: argparse.Namespace) -> int:
                 await judge_client.aclose()
             await real_resources["clients"].aclose()
 
+    metadata = _build_experiment_metadata(
+        dataset_path=dataset_path,
+        modes=modes,
+        judge_mode=args.judge,
+        dry_run=args.dry_run,
+        isolation=isolation,
+        models=models_info,
+        corpus=corpus_stats,
+        business_key_mapping=business_key_mapping,
+    )
     predictions = [
         prediction
         for (question_id, mode), prediction in cache.items()
@@ -923,8 +1541,21 @@ async def _run(args: argparse.Namespace) -> int:
         modes=modes,
         result=result,
         dry_run=args.dry_run,
+        metadata=metadata,
     )
-    write_stats_tests(out_dir / "stats_tests.json", result, dry_run=args.dry_run)
+    write_stats_tests(
+        out_dir / "stats_tests.json",
+        result,
+        dry_run=args.dry_run,
+        metadata=metadata,
+    )
+    write_error_analysis(
+        out_dir / "error_analysis.md",
+        predictions=predictions,
+        records=records,
+        modes=modes,
+        metadata=metadata,
+    )
     write_human_review_sample(
         out_dir / "human_review_sample.csv",
         predictions,
@@ -935,6 +1566,7 @@ async def _run(args: argparse.Namespace) -> int:
     print(f"新增预测 {new_predictions} 条，报告目录：{out_dir}")
     print(f"- {out_dir / 'summary_table.md'}")
     print(f"- {out_dir / 'stats_tests.json'}")
+    print(f"- {out_dir / 'error_analysis.md'}")
     print(f"- {out_dir / 'human_review_sample.csv'}")
     print(f"- {predictions_path}")
     return 0

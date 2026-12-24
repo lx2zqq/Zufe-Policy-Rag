@@ -154,11 +154,15 @@ async def evaluate_rag_online(
     """连接真实数据库与外部模型，调用 QAService.evaluate() 进行对照评估。"""
 
     os.environ["OFFICIAL_WEB_SEARCH_ENABLED"] = "false"
+    os.environ["NOTICE_SYNC_ENABLED"] = "false"
     from app.core.config import settings
     from app.core.database import AsyncSessionLocal
     from app.services.llm import build_llm_clients
     from app.services.qa.service import QAService
     from app.services.retrieval.bm25_index import bm25_index
+
+    settings.official_web_search_enabled = False
+    settings.notice_sync_enabled = False
 
     if not settings.deepseek_api_key:
         raise RuntimeError("在线对照需要配置 DEEPSEEK_API_KEY")

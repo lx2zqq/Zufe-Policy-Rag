@@ -8,7 +8,9 @@ import json
 import os
 import re
 import sys
-from collections import Counter
+import unicodedata
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,14 +37,18 @@ REQUIRED_FIELDS = {
     "is_answerable": bool,
 }
 OPTIONAL_FIELDS = {
-    # gold_doc_ids 可被业务键替代，由 run_eval.py 在真实评测时映射为数据库 ID。
+    # gold_doc_ids / gold_notice_ids / forbidden_doc_ids 可被业务键替代，
+    # 由 run_eval.py 在真实评测时动态映射为数据库 ID。
     "gold_doc_ids": list,
     "gold_doc_numbers": list,
     "gold_source_urls": list,
     "gold_notice_ids": list,
+    "gold_notice_urls": list,
     "gold_keywords": list,
     "tags": list,
     "forbidden_doc_ids": list,
+    "forbidden_doc_numbers": list,
+    "forbidden_source_urls": list,
     "expected_tools": list,
     "expected_tool_args": dict,
 }
@@ -110,6 +116,22 @@ def _database_url() -> str | None:
     if urlsplit(raw).scheme not in {"postgres", "postgresql"}:
         return None
     return raw
+
+
+def normalize_doc_number(value: str) -> str:
+    """将全角/半角括号与空格归一，与入库文号归一化规则保持一致。"""
+
+    normalized = unicodedata.normalize("NFKC", str(value))
+    normalized = re.sub(r"\s+", "", normalized)
+    normalized = re.sub(r"[\[\(（［【]", "〔", normalized)
+    normalized = re.sub(r"[\]\)）］】]", "〕", normalized)
+    return normalized
+
+
+def normalize_url(value: str) -> str:
+    """去除首尾空白，保持 URL 精确匹配。"""
+
+    return str(value).strip()
 
 
 def _check_list_of(type_name: str, value: Any) -> bool:
@@ -180,6 +202,9 @@ def validate_record(
     for field_name in (
         "gold_doc_numbers",
         "gold_source_urls",
+        "gold_notice_urls",
+        "forbidden_doc_numbers",
+        "forbidden_source_urls",
         "gold_clauses",
         "gold_keywords",
         "tags",
@@ -193,15 +218,16 @@ def validate_record(
     answerable = record.get("is_answerable")
     gold_docs = record.get("gold_doc_ids") or []
     gold_notices = record.get("gold_notice_ids") or []
-    # 业务键允许在真实评测时动态映射为数据库 ID，因此也可作为 gold 文档来源。
+    # 业务键允许在真实评测时动态映射为数据库 ID，因此也可作为 gold 文档/通知来源。
     gold_doc_keys = (record.get("gold_doc_numbers") or []) + (
         record.get("gold_source_urls") or []
     )
+    gold_notice_keys = record.get("gold_notice_urls") or []
     gold_answer = str(record.get("gold_answer") or "").strip()
     if answerable is True:
         if not gold_answer:
             report.errors.append(f"{location} 可回答题 gold_answer 不能为空")
-        if not gold_docs and not gold_notices and not gold_doc_keys:
+        if not gold_docs and not gold_notices and not gold_doc_keys and not gold_notice_keys:
             report.errors.append(f"{location} 可回答题至少需要一个 gold 文档或通知")
         if expected_source == "无":
             report.errors.append(f"{location} 可回答题 expected_source_type 不能为“无”")
@@ -209,10 +235,16 @@ def validate_record(
             report.errors.append(
                 f"{location} 期望正式政策但 gold_doc_ids/gold_doc_numbers/gold_source_urls 均为空"
             )
-        if expected_source in {"时效通知", "办事指南", "校历"} and not gold_notices:
-            report.errors.append(f"{location} 期望通知类来源但 gold_notice_ids 为空")
+        if (
+            expected_source in {"时效通知", "办事指南", "校历"}
+            and not gold_notices
+            and not gold_notice_keys
+        ):
+            report.errors.append(
+                f"{location} 期望通知类来源但 gold_notice_ids/gold_notice_urls 均为空"
+            )
     elif answerable is False:
-        if gold_docs or gold_notices or gold_doc_keys:
+        if gold_docs or gold_notices or gold_doc_keys or gold_notice_keys:
             report.errors.append(f"{location} 不可回答题不应设置 gold 文档/通知")
         if expected_source != "无":
             report.errors.append(f"{location} 不可回答题 expected_source_type 应为“无”")
@@ -274,6 +306,198 @@ def _clause_core(value: str) -> str:
     return match.group(1) if match else value.strip()
 
 
+def _resolve_doc_business_keys(
+    question_id: Any,
+    *,
+    numbers: Sequence[str],
+    urls: Sequence[str],
+    doc_ids_by_number: Mapping[str, Sequence[int]],
+    doc_ids_by_url: Mapping[str, Sequence[int]],
+    label: str,
+    report: ValidationReport,
+) -> tuple[set[int], bool]:
+    resolved_ids: set[int] = set()
+    all_resolved = True
+    for number in numbers:
+        matched = doc_ids_by_number.get(normalize_doc_number(number)) or []
+        if matched:
+            resolved_ids.update(int(item) for item in matched)
+        else:
+            all_resolved = False
+            report.errors.append(f"{question_id}: {label}文号 {number!r} 未在数据库中匹配")
+    for url in urls:
+        matched = doc_ids_by_url.get(normalize_url(url)) or []
+        if matched:
+            resolved_ids.update(int(item) for item in matched)
+        else:
+            all_resolved = False
+            report.errors.append(f"{question_id}: {label}来源 URL {url!r} 未在数据库中匹配")
+    return resolved_ids, all_resolved
+
+
+def validate_records_against_db_rows(
+    records: list[dict[str, Any]],
+    *,
+    documents: Mapping[int, Mapping[str, Any]],
+    notices: Mapping[int, Mapping[str, Any]],
+    clauses_by_doc: Mapping[int, set[str]],
+    report: ValidationReport,
+) -> None:
+    """对照数据库快照校验数字 ID、业务键解析及二者是否发生漂移。"""
+
+    doc_ids_by_number: dict[str, list[int]] = defaultdict(list)
+    doc_ids_by_url: dict[str, list[int]] = defaultdict(list)
+    for doc_id, row in documents.items():
+        doc_number = row.get("doc_number")
+        if doc_number:
+            normalized_number = normalize_doc_number(str(doc_number))
+            if normalized_number:
+                doc_ids_by_number[normalized_number].append(int(doc_id))
+        source_url = row.get("source_url")
+        if source_url:
+            normalized_url = normalize_url(str(source_url))
+            if normalized_url:
+                doc_ids_by_url[normalized_url].append(int(doc_id))
+
+    notice_ids_by_url: dict[str, list[int]] = defaultdict(list)
+    for notice_id, row in notices.items():
+        source_url = row.get("source_url")
+        if source_url:
+            normalized_url = normalize_url(str(source_url))
+            if normalized_url:
+                notice_ids_by_url[normalized_url].append(int(notice_id))
+
+    for record in records:
+        question_id = record.get("id")
+        gold_doc_ids = [int(item) for item in record.get("gold_doc_ids") or []]
+        gold_doc_numbers = list(record.get("gold_doc_numbers") or [])
+        gold_source_urls = list(record.get("gold_source_urls") or [])
+        for doc_id in gold_doc_ids:
+            if doc_id not in documents:
+                report.errors.append(f"{question_id}: gold_doc_id {doc_id} 不存在于数据库")
+                continue
+            document = documents[doc_id]
+            if record.get("expected_source_type") == "正式政策" and document.get("status") not in {
+                "effective",
+                "pending_review",
+                "repealed",
+            }:
+                report.warnings.append(
+                    f"{question_id}: 文档 {doc_id} 状态异常 {document.get('status')}"
+                )
+        has_gold_doc_keys = bool(gold_doc_numbers or gold_source_urls)
+        resolved_gold_doc_ids: set[int] = set()
+        gold_doc_keys_ok = True
+        if has_gold_doc_keys:
+            resolved_gold_doc_ids, gold_doc_keys_ok = _resolve_doc_business_keys(
+                question_id,
+                numbers=gold_doc_numbers,
+                urls=gold_source_urls,
+                doc_ids_by_number=doc_ids_by_number,
+                doc_ids_by_url=doc_ids_by_url,
+                label="gold ",
+                report=report,
+            )
+            if gold_doc_keys_ok and gold_doc_ids and set(gold_doc_ids) != resolved_gold_doc_ids:
+                report.errors.append(
+                    f"{question_id}: gold_doc_ids {sorted(set(gold_doc_ids))} 与业务键解析结果 "
+                    f"{sorted(resolved_gold_doc_ids)} 不一致"
+                )
+        effective_gold_doc_ids = (
+            resolved_gold_doc_ids if has_gold_doc_keys and gold_doc_keys_ok else set(gold_doc_ids)
+        )
+
+        gold_notice_ids = [int(item) for item in record.get("gold_notice_ids") or []]
+        gold_notice_urls = list(record.get("gold_notice_urls") or [])
+        for notice_id in gold_notice_ids:
+            if notice_id not in notices:
+                report.errors.append(f"{question_id}: gold_notice_id {notice_id} 不存在于数据库")
+        has_gold_notice_keys = bool(gold_notice_urls)
+        resolved_gold_notice_ids: set[int] = set()
+        gold_notice_keys_ok = True
+        if has_gold_notice_keys:
+            for url in gold_notice_urls:
+                matched = notice_ids_by_url.get(normalize_url(url)) or []
+                if matched:
+                    resolved_gold_notice_ids.update(int(item) for item in matched)
+                else:
+                    gold_notice_keys_ok = False
+                    report.errors.append(
+                        f"{question_id}: gold 通知 URL {url!r} 未在数据库中匹配"
+                    )
+            if (
+                gold_notice_keys_ok
+                and gold_notice_ids
+                and set(gold_notice_ids) != resolved_gold_notice_ids
+            ):
+                report.errors.append(
+                    f"{question_id}: gold_notice_ids {sorted(set(gold_notice_ids))} 与 "
+                    f"gold_notice_urls 解析结果 {sorted(resolved_gold_notice_ids)} 不一致"
+                )
+        effective_gold_notice_ids = (
+            resolved_gold_notice_ids
+            if has_gold_notice_keys and gold_notice_keys_ok
+            else set(gold_notice_ids)
+        )
+        expected = record.get("expected_source_type")
+        for notice_id in sorted(effective_gold_notice_ids):
+            if notice_id not in notices:
+                continue
+            actual = NOTICE_TYPE_LABELS.get(notices[notice_id].get("notice_type"))
+            if expected in NOTICE_TYPE_LABELS.values() and expected != actual:
+                report.warnings.append(
+                    f"{question_id}: 通知 {notice_id} 实际类型为 {actual}，"
+                    f"数据集期望 {expected}"
+                )
+
+        forbidden_doc_ids = [int(item) for item in record.get("forbidden_doc_ids") or []]
+        forbidden_doc_numbers = list(record.get("forbidden_doc_numbers") or [])
+        forbidden_source_urls = list(record.get("forbidden_source_urls") or [])
+        for doc_id in forbidden_doc_ids:
+            if doc_id not in documents:
+                report.errors.append(f"{question_id}: forbidden_doc_id {doc_id} 不存在于数据库")
+        has_forbidden_keys = bool(forbidden_doc_numbers or forbidden_source_urls)
+        if has_forbidden_keys:
+            resolved_forbidden_ids, forbidden_keys_ok = _resolve_doc_business_keys(
+                question_id,
+                numbers=forbidden_doc_numbers,
+                urls=forbidden_source_urls,
+                doc_ids_by_number=doc_ids_by_number,
+                doc_ids_by_url=doc_ids_by_url,
+                label="forbidden ",
+                report=report,
+            )
+            if (
+                forbidden_keys_ok
+                and forbidden_doc_ids
+                and set(forbidden_doc_ids) != resolved_forbidden_ids
+            ):
+                report.errors.append(
+                    f"{question_id}: forbidden_doc_ids {sorted(set(forbidden_doc_ids))} "
+                    f"与业务键解析结果 {sorted(resolved_forbidden_ids)} 不一致"
+                )
+
+        clause_pool = {
+            item
+            for doc_id in effective_gold_doc_ids
+            for item in clauses_by_doc.get(doc_id, set())
+        }
+        for clause in record.get("gold_clauses") or []:
+            if not clause_pool:
+                report.warnings.append(
+                    f"{question_id}: gold 文档没有条款切片，跳过 gold_clauses 校验"
+                )
+                break
+            core = _clause_core(clause)
+            if not any(
+                core in _clause_core(item) or _clause_core(item) in core
+                for item in clause_pool
+            ):
+                report.errors.append(
+                    f"{question_id}: gold 文档中不存在条款 {clause!r}"
+                )
+
+
 async def _check_database(records: list[dict[str, Any]], report: ValidationReport) -> None:
     try:
         import asyncpg
@@ -291,15 +515,15 @@ async def _check_database(records: list[dict[str, Any]], report: ValidationRepor
         return
     try:
         documents = {
-            row["id"]: row
+            int(row["id"]): dict(row)
             for row in await connection.fetch(
-                "SELECT id, title, status FROM policy_documents"
+                "SELECT id, title, doc_number, status, source_url FROM policy_documents"
             )
         }
         notices = {
-            row["id"]: row
+            int(row["id"]): dict(row)
             for row in await connection.fetch(
-                "SELECT id, title, notice_type FROM notice_snapshots"
+                "SELECT id, title, notice_type, source_url FROM notice_snapshots"
             )
         }
         chunks = await connection.fetch(
@@ -311,53 +535,15 @@ async def _check_database(records: list[dict[str, Any]], report: ValidationRepor
     clauses_by_doc: dict[int, set[str]] = {}
     for row in chunks:
         if row["clause_number"]:
-            clauses_by_doc.setdefault(row["document_id"], set()).add(row["clause_number"])
+            clauses_by_doc.setdefault(int(row["document_id"]), set()).add(row["clause_number"])
 
-    for record in records:
-        question_id = record.get("id")
-        for doc_id in record.get("gold_doc_ids") or []:
-            if doc_id not in documents:
-                report.errors.append(f"{question_id}: gold_doc_id {doc_id} 不存在于数据库")
-                continue
-            document = documents[doc_id]
-            if record.get("expected_source_type") == "正式政策" and document["status"] not in {
-                "effective",
-                "pending_review",
-                "repealed",
-            }:
-                report.warnings.append(
-                    f"{question_id}: 文档 {doc_id} 状态异常 {document['status']}"
-                )
-        for notice_id in record.get("gold_notice_ids") or []:
-            if notice_id not in notices:
-                report.errors.append(f"{question_id}: gold_notice_id {notice_id} 不存在于数据库")
-                continue
-            expected = record.get("expected_source_type")
-            actual = NOTICE_TYPE_LABELS.get(notices[notice_id]["notice_type"])
-            if expected in NOTICE_TYPE_LABELS.values() and expected != actual:
-                report.warnings.append(
-                    f"{question_id}: 通知 {notice_id} 实际类型为 {actual}，"
-                    f"数据集期望 {expected}"
-                )
-        clause_pool = {
-            item
-            for doc_id in record.get("gold_doc_ids") or []
-            for item in clauses_by_doc.get(doc_id, set())
-        }
-        for clause in record.get("gold_clauses") or []:
-            if not clause_pool:
-                report.warnings.append(
-                    f"{question_id}: gold 文档没有条款切片，跳过 gold_clauses 校验"
-                )
-                break
-            core = _clause_core(clause)
-            if not any(
-                core in _clause_core(item) or _clause_core(item) in core
-                for item in clause_pool
-            ):
-                report.errors.append(
-                    f"{question_id}: gold 文档中不存在条款 {clause!r}"
-                )
+    validate_records_against_db_rows(
+        records,
+        documents=documents,
+        notices=notices,
+        clauses_by_doc=clauses_by_doc,
+        report=report,
+    )
 
 
 def validate_file(path: Path, *, check_db: bool = False) -> ValidationReport:

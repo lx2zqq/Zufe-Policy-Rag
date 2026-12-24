@@ -204,14 +204,30 @@ def char_bigram_f1(reference: str, candidate: str) -> float:
     return 2 * precision * recall / max(1e-9, precision + recall)
 
 
-def answer_label(prediction: dict[str, Any], record: dict[str, Any]) -> str:
-    """回答三分类：完全正确 / 部分正确 / 错误；优先采用 LLM Judge 标签。"""
+def matched_and_missing_keywords(
+    answer: str | None,
+    groups: Sequence[str],
+) -> tuple[list[str], list[str]]:
+    """按规则口径返回命中的关键词组与缺失的关键词组。"""
+
+    if not groups:
+        return [], []
+    normalized = normalize_text(answer)
+    matched: list[str] = []
+    missing: list[str] = []
+    for group in groups:
+        if _matches_keyword_group(normalized, group):
+            matched.append(group)
+        else:
+            missing.append(group)
+    return matched, missing
+
+
+def rule_answer_label(prediction: dict[str, Any], record: dict[str, Any]) -> str:
+    """纯规则评分三分类：完全正确 / 部分正确 / 错误。"""
 
     if prediction.get("error"):
         return "错误"
-    judge_label = prediction.get("judge_label")
-    if judge_label in {"完全正确", "部分正确", "错误"}:
-        return judge_label
     answer = prediction.get("answer") or ""
     if not record.get("is_answerable", True):
         abstained = bool(prediction.get("abstained")) or is_refusal(answer)
@@ -232,6 +248,17 @@ def answer_label(prediction: dict[str, Any], record: dict[str, Any]) -> str:
     if f1 >= 0.3:
         return "部分正确"
     return "错误"
+
+
+def answer_label(prediction: dict[str, Any], record: dict[str, Any]) -> str:
+    """回答三分类：完全正确 / 部分正确 / 错误；优先采用 LLM Judge 标签。"""
+
+    if prediction.get("error"):
+        return "错误"
+    judge_label = prediction.get("judge_label")
+    if judge_label in {"完全正确", "部分正确", "错误"}:
+        return judge_label
+    return rule_answer_label(prediction, record)
 
 
 def answer_correct(prediction: dict[str, Any], record: dict[str, Any]) -> bool:
@@ -584,6 +611,16 @@ def summarize_mode(
 
     correctness = [answer_correct(prediction, record) for prediction, record in pairs]
     labels = [answer_label(prediction, record) for prediction, record in pairs]
+    rule_labels = [rule_answer_label(prediction, record) for prediction, record in pairs]
+    valid_judge_labels = {"完全正确", "部分正确", "错误"}
+    judge_compared = [
+        (prediction.get("judge_label"), rule_label)
+        for (prediction, _), rule_label in zip(pairs, rule_labels, strict=True)
+        if prediction.get("judge_label") in valid_judge_labels
+    ]
+    judge_disagreements = sum(
+        1 for judge_label, rule_label in judge_compared if judge_label != rule_label
+    )
     recall_values = {
         f"recall@{k}": [
             recall_at_k(prediction, record, k) for prediction, record in retrieval_pairs
@@ -659,6 +696,22 @@ def summarize_mode(
         "full_correct_rate": labels.count("完全正确") / len(labels) if labels else None,
         "partial_correct_rate": labels.count("部分正确") / len(labels) if labels else None,
         "wrong_rate": labels.count("错误") / len(labels) if labels else None,
+        "rule_full_correct_rate": (
+            rule_labels.count("完全正确") / len(rule_labels) if rule_labels else None
+        ),
+        "rule_partial_correct_rate": (
+            rule_labels.count("部分正确") / len(rule_labels) if rule_labels else None
+        ),
+        "rule_wrong_rate": (
+            rule_labels.count("错误") / len(rule_labels) if rule_labels else None
+        ),
+        "judge_compared_count": len(judge_compared),
+        "judge_rule_disagreement_count": judge_disagreements,
+        "judge_rule_agreement_rate": (
+            (len(judge_compared) - judge_disagreements) / len(judge_compared)
+            if judge_compared
+            else None
+        ),
     }
     metrics.update({name: _mean(values) for name, values in recall_values.items()})
     metrics.update({name: _mean(values) for name, values in mrr_values.items()})
