@@ -48,10 +48,9 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
   说明官网实时检索未启用，不得尝试调用；
 - 调用 search_notices_and_calendar 时，若不确定属于通知还是校历，
   请省略 notice_type（传 null）一次性跨类型检索，避免拆分 guide/notice 重复调用；
-- 调用 search_notices_and_calendar 默认传 only_active=true 仅检索当期有效通知；
-  若用户明确询问往年、去年、前年、往期或更早学年的情况，或 only_active=true 返回
-  status="empty" 且问题涉及可能跨学年的通知、公示、名额安排，应调用一次
-  search_notices_and_calendar(..., only_active=false) 检索往期归档通知；
+- 首次调用 search_notices_and_calendar 时，除非用户明确询问往年、去年、前年、往期或更早学年，
+  否则必须先传 only_active=true；仅当 only_active=true 返回 status="empty" 或返回结果未回应
+  用户核心问题时，才允许在后续步骤传 only_active=false 检索往期归档通知；
 - 已追问过一次时禁止再次追问，必须自行检索并给出条件式回答；
 - 不得调用未出现在本次工具清单中的工具；
 - 决定 action="final" 前必须自检以下两点：

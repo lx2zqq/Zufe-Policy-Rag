@@ -233,8 +233,15 @@ async def _judge_answer(
     answer: str,
 ) -> tuple[str | None, str]:
     prompt = (
-        "你是教育政策问答评测员。请比较标准答案与模型回答，只输出 JSON："
-        '{"label":"完全正确|部分正确|错误","reason":"不超过50字"}。\n'
+        "你是教育政策问答评测员。请客观比较标准答案与模型回答，严格按以下三档判定，只输出 JSON："
+        '{"label":"完全正确|部分正确|错误","reason":"不超过60字"}。\n'
+        "判定标准：\n"
+        "1. 完全正确：核心事实、数字、条件、步骤或结论与标准答案一致，无事实错误或关键遗漏；"
+        "在准确给出核心信息的同时补充时效说明、往期归档提示、适用边界或来源出处不扣分；"
+        "不可回答题明确表示无法确定/无依据且未编造具体校内规定即算完全正确。\n"
+        "2. 部分正确：覆盖部分关键要点但遗漏重要条件、数字或步骤，或不可回答题虽声明无依据但给出过多猜测。\n"
+        "3. 错误：核心结论或关键数字错误、以已废止旧版替代现行规定、对可回答题直接拒答未提供有效信息，"
+        "或对不可回答题编造具体校内数字/规定。\n"
         f"问题：{record['question']}\n"
         f"标准答案：{record['gold_answer']}\n"
         f"模型回答：{answer[:1500]}"
@@ -243,8 +250,10 @@ async def _judge_answer(
         result = await client.chat(
             [{"role": "user", "content": prompt}],
             temperature=0.0,
-            max_tokens=200,
+            max_tokens=240,
             response_format={"type": "json_object"},
+            # 显式传空字典，避免向非 DeepSeek 异构裁判透传 reasoning_effort。
+            extra_payload={},
         )
         content = result.content.strip()
         if content.startswith("```"):
@@ -259,6 +268,126 @@ async def _judge_answer(
         return label, str(payload.get("reason") or "")[:200]
     except Exception as exc:
         return None, f"Judge 调用失败，已回退规则评分：{type(exc).__name__}"
+
+
+def _build_judge_client(
+    clients: Any,
+    settings: Any,
+    *,
+    judge_provider_override: str = "",
+    judge_model_override: str = "",
+) -> tuple[Any, dict[str, Any]]:
+    """构建异构 LLM Judge 客户端，默认优先选用跨家族模型避免同源自评偏差。"""
+
+    from app.services.llm import DeepSeekClient
+
+    chat_model = str(clients.deepseek.model)
+    provider = (
+        judge_provider_override
+        or os.environ.get("EVAL_JUDGE_PROVIDER", "")
+        or "auto"
+    ).strip().lower()
+    model_override = (
+        judge_model_override or os.environ.get("EVAL_JUDGE_MODEL", "")
+    ).strip()
+    base_url_override = os.environ.get("EVAL_JUDGE_BASE_URL", "").strip()
+    api_key_override = os.environ.get("EVAL_JUDGE_API_KEY", "").strip()
+
+    if provider == "auto" and not model_override:
+        rerank_base = str(getattr(settings, "rerank_base_url", "") or "").lower()
+        rerank_key = str(getattr(settings, "rerank_api_key", "") or "").strip()
+        zhipu_key = str(getattr(settings, "zhipu_api_key", "") or "").strip()
+        if rerank_key and "siliconflow" in rerank_base:
+            judge_model = "Qwen/Qwen2.5-72B-Instruct"
+            client = DeepSeekClient(
+                api_key=rerank_key,
+                base_url="https://api.siliconflow.cn/v1",
+                model=judge_model,
+            )
+            return client, {
+                "judge_provider": "siliconflow",
+                "judge_model": judge_model,
+                "judge_heterogeneous": judge_model != chat_model,
+            }
+        if zhipu_key:
+            judge_model = "glm-4-flash"
+            client = DeepSeekClient(
+                api_key=zhipu_key,
+                base_url=str(
+                    getattr(settings, "zhipu_base_url", "")
+                    or "https://open.bigmodel.cn/api/paas/v4"
+                ),
+                model=judge_model,
+            )
+            return client, {
+                "judge_provider": "zhipu",
+                "judge_model": judge_model,
+                "judge_heterogeneous": judge_model != chat_model,
+            }
+        return clients.deepseek, {
+            "judge_provider": "deepseek",
+            "judge_model": chat_model,
+            "judge_heterogeneous": False,
+        }
+
+    if provider == "siliconflow":
+        judge_model = model_override or "Qwen/Qwen2.5-72B-Instruct"
+        client = DeepSeekClient(
+            api_key=api_key_override or settings.rerank_api_key,
+            base_url=base_url_override or "https://api.siliconflow.cn/v1",
+            model=judge_model,
+        )
+        return client, {
+            "judge_provider": "siliconflow",
+            "judge_model": judge_model,
+            "judge_heterogeneous": judge_model != chat_model,
+        }
+    if provider == "zhipu":
+        judge_model = model_override or "glm-4-flash"
+        client = DeepSeekClient(
+            api_key=api_key_override or settings.zhipu_api_key,
+            base_url=base_url_override or settings.zhipu_base_url,
+            model=judge_model,
+        )
+        return client, {
+            "judge_provider": "zhipu",
+            "judge_model": judge_model,
+            "judge_heterogeneous": judge_model != chat_model,
+        }
+    if provider in {"openai", "custom"} and base_url_override and api_key_override:
+        judge_model = model_override or chat_model
+        client = DeepSeekClient(
+            api_key=api_key_override,
+            base_url=base_url_override,
+            model=judge_model,
+        )
+        return client, {
+            "judge_provider": provider,
+            "judge_model": judge_model,
+            "judge_heterogeneous": judge_model != chat_model,
+        }
+
+    judge_model = model_override or chat_model
+    if (
+        judge_model == chat_model
+        and not base_url_override
+        and not api_key_override
+    ):
+        return clients.deepseek, {
+            "judge_provider": "deepseek",
+            "judge_model": chat_model,
+            "judge_heterogeneous": False,
+        }
+    client = DeepSeekClient(
+        api_key=api_key_override or settings.deepseek_api_key,
+        base_url=base_url_override or settings.deepseek_base_url,
+        model=judge_model,
+    )
+    return client, {
+        "judge_provider": provider if provider != "auto" else "deepseek",
+        "judge_model": judge_model,
+        "judge_heterogeneous": judge_model != chat_model,
+    }
 
 
 def _enforce_offline_isolation(*, apply_to_settings: bool = False) -> dict[str, Any]:
@@ -860,11 +989,18 @@ def _format_metadata_lines(metadata: dict[str, Any] | None) -> list[str]:
         f"`notice_sync_enabled={str(bool(metadata.get('notice_sync_enabled', False))).lower()}`",
     ]
     if models:
+        judge_display = models.get("judge_model")
+        if judge_display and judge_display not in {"rule", "none"}:
+            hetero_flag = models.get("judge_heterogeneous")
+            if hetero_flag is True:
+                judge_display = f"{judge_display} (异构裁判)"
+            elif hetero_flag is False:
+                judge_display = f"{judge_display} (同源裁判，存在自评偏差风险，仅作辅助参考)"
         model_parts = [
             f"{label}={value}"
             for label, value in (
                 ("chat", models.get("chat_model")),
-                ("judge", models.get("judge_model")),
+                ("judge", judge_display),
                 ("embedding", models.get("embedding_model")),
                 ("rerank", models.get("rerank_model")),
             )
@@ -920,12 +1056,12 @@ def write_summary_table(
         "",
         "## 总表",
         "",
-        "| 模式 | 样本 | 完全正确率 | 部分正确率 | 错误率 | Recall@5 | MRR@10 | "
+        "| 模式 | 样本 | 完全正确率 | 纯规则正确率 | 部分正确率 | 错误率 | Recall@5 | MRR@10 | "
         "多证据覆盖@5 | 引用准确率 | "
         "引用覆盖率 | 无效引用率 | 旧版误用率 | 版本冲突正确率 | 旧版状态正确率 | "
         "通知命中率 | 来源类型准确率 | 过期信息误用率 | 拒答正确率 | 误答率 | "
         "平均时延(ms) | P95(ms) | 平均Token |",
-        "| :--- | " + " | ".join(["---:"] * 21) + " |",
+        "| :--- | " + " | ".join(["---:"] * 22) + " |",
     ]
     for mode in modes:
         metrics = summary.get(mode, {})
@@ -936,6 +1072,7 @@ def write_summary_table(
                     mode,
                     str(metrics.get("n", 0)),
                     _fmt(metrics.get("full_correct_rate"), percent=True),
+                    _fmt(metrics.get("rule_full_correct_rate"), percent=True),
                     _fmt(metrics.get("partial_correct_rate"), percent=True),
                     _fmt(metrics.get("wrong_rate"), percent=True),
                     _fmt(metrics.get("recall@5"), percent=True),
@@ -1028,6 +1165,13 @@ def write_summary_table(
                 f"{metrics.get('judge_rule_disagreement_count', 0)} | "
                 f"{_fmt(metrics.get('judge_rule_agreement_rate'), percent=True)} |"
             )
+        lines.extend(
+            [
+                "",
+                "> 说明：主结论应结合无模型偏差的纯规则正确率、LLM Judge 辅助评分以及 40% 分层抽检文件 "
+                "`human_review_sample.csv`（经 `eval/calc_kappa.py` 计算 Cohen's kappa）。",
+            ]
+        )
 
     if "G2" in summary:
         lines.extend(
@@ -1297,6 +1441,8 @@ def write_human_review_sample(
                 "model_answer",
                 "citations",
                 "auto_label",
+                "rule_label",
+                "judge_label",
                 "human_label",
                 "reviewer_notes",
             ],
@@ -1304,6 +1450,7 @@ def write_human_review_sample(
         writer.writeheader()
         for prediction in sampled:
             record = records_by_id[prediction["id"]]
+            raw_judge = prediction.get("judge_label")
             writer.writerow(
                 {
                     "id": prediction["id"],
@@ -1318,6 +1465,8 @@ def write_human_review_sample(
                         separators=(",", ":"),
                     ),
                     "auto_label": answer_label(prediction, record),
+                    "rule_label": rule_answer_label(prediction, record),
+                    "judge_label": raw_judge if raw_judge in VALID_JUDGE_LABELS else "",
                     "human_label": "",
                     "reviewer_notes": "",
                 }
@@ -1379,20 +1528,23 @@ async def _run(args: argparse.Namespace) -> int:
             return 1
         clients = build_llm_clients()
         judge_client = None
-        judge_model_name = ""
+        judge_info: dict[str, Any] = {
+            "judge_provider": "rule" if args.judge == "rule" else "none",
+            "judge_model": "rule" if args.judge == "rule" else "none",
+            "judge_heterogeneous": None,
+        }
         if args.judge == "llm":
-            judge_model = os.environ.get("EVAL_JUDGE_MODEL", "").strip()
-            if judge_model and judge_model != clients.deepseek.model:
-                from app.services.llm import DeepSeekClient
-
-                judge_client = DeepSeekClient(model=judge_model)
-                judge_model_name = judge_model
-            else:
-                judge_client = clients.deepseek
-                judge_model_name = clients.deepseek.model
+            judge_client, judge_info = _build_judge_client(
+                clients,
+                settings,
+                judge_provider_override=args.judge_provider,
+                judge_model_override=args.judge_model,
+            )
         models_info = {
             "chat_model": clients.deepseek.model,
-            "judge_model": judge_model_name or ("rule" if args.judge == "rule" else "none"),
+            "judge_model": judge_info["judge_model"],
+            "judge_provider": judge_info["judge_provider"],
+            "judge_heterogeneous": judge_info["judge_heterogeneous"],
             "embedding_model": settings.zhipu_embedding_model,
             "rerank_model": settings.rerank_model,
         }
@@ -1589,6 +1741,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["rule", "llm", "none"],
         default="rule",
         help="回答评分方式；none 时规则评分仅用于报告",
+    )
+    parser.add_argument(
+        "--judge-provider",
+        default="",
+        help="LLM 裁判提供商（auto/siliconflow/zhipu/deepseek/openai）",
+    )
+    parser.add_argument(
+        "--judge-model",
+        default="",
+        help="LLM 裁判模型名，留空时按 provider 自动选用异构模型",
     )
     parser.add_argument("--seed", type=int, default=42, help="Bootstrap 与抽样随机种子")
     parser.add_argument("--bootstrap-samples", type=int, default=1000)

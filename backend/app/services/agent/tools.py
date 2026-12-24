@@ -60,7 +60,10 @@ from app.services.retrieval.official_web_search import (
     official_web_search_available,
     search_official_web,
 )
-from app.services.retrieval.slot_extractor import extract_slots
+from app.services.retrieval.slot_extractor import (
+    extract_slots,
+    has_historical_notice_intent,
+)
 from app.services.retrieval.types import (
     Evidence,
     VersionContext,
@@ -369,8 +372,8 @@ def build_default_registry() -> ToolRegistry:
             name="search_notices_and_calendar",
             description=(
                 "检索本地时效通知与校历，返回抓取时间和附件链接。"
-                "默认 only_active=true 仅查当期有效通知；用户明确询问往年/去年/往期情况，"
-                "或 only_active=true 无结果且问题可能跨学年时，传 only_active=false 检索往期归档通知。"
+                "首次调用除用户明确询问往年/去年/前年/往期或更早学年外，必须先传 only_active=true；"
+                "仅当 only_active=true 返回空或结果未回应核心问题时，后续步骤才可传 only_active=false 检索往期归档通知。"
             ),
             args_model=SearchNoticesArgs,
             handler=_search_notices_and_calendar,
@@ -666,7 +669,22 @@ async def _search_notices_and_calendar(
         student_type_hint=state.slots.student_type,
     )
     slots.intent = "notice_query"
-    if args.only_active and isinstance(context.retriever, HybridRetriever):
+    has_prior_notice_search = any(
+        obs.get("tool_name") == "search_notices_and_calendar" and obs.get("ok")
+        for obs in state.observations
+    )
+    explicit_historical = bool(
+        state.slots.include_historical_notices
+        or has_historical_notice_intent(state.question)
+        or has_historical_notice_intent(args.query)
+    )
+    only_active_enforced = False
+    effective_only_active = args.only_active
+    if not args.only_active and not explicit_historical and not has_prior_notice_search:
+        # 防止 Planner 首轮直接拉取往期归档通知，优先走活跃通道及受控归档兜底。
+        effective_only_active = True
+        only_active_enforced = True
+    if effective_only_active and isinstance(context.retriever, HybridRetriever):
         has_high_policy_evidence = any(
             item.source_type == "正式政策"
             and (item.score or 0.0) >= ARCHIVE_FALLBACK_POLICY_CONFIDENCE_THRESHOLD
@@ -687,10 +705,15 @@ async def _search_notices_and_calendar(
         bundle = await context.retriever.retrieve_notices_only(
             args.query,
             slots=slots,
-            include_expired=not args.only_active,
+            include_expired=not effective_only_active,
             notice_type=args.notice_type,
             top_k=args.top_k,
         )
+    extra_data = (
+        {"only_active_enforced_first_pass": True}
+        if only_active_enforced
+        else {}
+    )
     if bundle.trace.get("status") == "disabled_by_ablation":
         return ToolResult(
             tool_name="search_notices_and_calendar",
@@ -700,9 +723,10 @@ async def _search_notices_and_calendar(
             data={
                 "query": args.query,
                 "notice_type": args.notice_type,
-                "only_active": args.only_active,
+                "only_active": effective_only_active,
                 "items": [],
                 "trace": bundle.trace,
+                **extra_data,
             },
         )
     if retrieval_trace_failed(bundle.trace):
@@ -716,10 +740,11 @@ async def _search_notices_and_calendar(
             data={
                 "query": args.query,
                 "notice_type": args.notice_type,
-                "only_active": args.only_active,
+                "only_active": effective_only_active,
                 "error": detail,
                 "items": [],
                 "trace": bundle.trace,
+                **extra_data,
             },
         )
     evidence = _deduplicate_notice_evidence(bundle.notice_evidence)[: args.top_k]
@@ -758,9 +783,10 @@ async def _search_notices_and_calendar(
         data={
             "query": args.query,
             "notice_type": args.notice_type,
-            "only_active": args.only_active,
+            "only_active": effective_only_active,
             "items": data_items,
             "trace": bundle.trace,
+            **extra_data,
         },
         evidence=evidence,
     )

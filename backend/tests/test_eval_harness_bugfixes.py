@@ -277,7 +277,8 @@ async def test_archive_fallback_ceiling_and_operational_keywords(
     )
 
     async with notice_db() as session:
-        # 1. 业务操作词（发放/教材）即使 intent=policy_qa 且活跃为空，也可触发归档兜底。
+        # 1. 通用问句/行政词（地点/时间）即使 intent=policy_qa 且活跃为空，也可触发归档兜底；
+        #    仅含特化主题词（如“教材”）而不含通用词时，不再硬触发归档兜底。
         q_ops = "2026级新生教材的发放地点和时间是什么？"
         ops_retriever = HybridRetriever(
             session,
@@ -294,6 +295,22 @@ async def test_archive_fallback_ceiling_and_operational_keywords(
         )
         assert trace["archive_fallback_triggered"] is True
         assert [c.notice_id for c in cands] == [6]
+
+        q_topic_only = "2026级新生教材有关规定"
+        topic_only_retriever = HybridRetriever(
+            session,
+            embedding_client=None,
+            reranker=_ScoreReranker({"创业学院一楼": 0.95, "新生信息完善": 0.05}),
+            deepseek=None,
+            bm25=index,
+        )
+        _, trace_topic_only = await topic_only_retriever._retrieve_notices(  # noqa: SLF001
+            q_topic_only,
+            None,
+            slots=extract_slots(q_topic_only),
+            include_expired=False,
+        )
+        assert trace_topic_only["archive_fallback_triggered"] is False
 
         # 2. 活跃中等分数（0.52 < 0.75）+ 归档显著胜出（0.95 >= 0.72）触发兜底。
         q_ret = "2026级新生教材退换的截止时间和地点是什么？"
@@ -451,3 +468,186 @@ def test_cross_channel_eviction_allows_high_confidence_notice_into_full_policy_p
     # 最低分的政策切片（chunk_id=100）应被优先置换。
     remaining_chunk_ids = {item.chunk_id for item in state.evidence_pool if item.chunk_id is not None}
     assert 100 not in remaining_chunk_ids
+
+
+@pytest.mark.asyncio
+async def test_g3_notice_tool_enforces_only_active_on_first_non_historical_call(
+    notice_db: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services.agent.tools import ToolContext
+    from app.services.retrieval.types import RetrievalBundle
+    from app.services.retrieval.version_resolver import VersionResolver
+
+    class _RecordingRetriever:
+        def __init__(self) -> None:
+            self.calls: list[bool] = []
+
+        async def retrieve_notices_only(
+            self,
+            question: str,
+            *,
+            slots: QuerySlots,
+            include_expired: bool = False,
+            notice_type: str | None = None,
+            top_k: int | None = None,
+            suppress_archive_fallback: bool = False,
+        ) -> RetrievalBundle:
+            self.calls.append(include_expired)
+            return RetrievalBundle(trace={"notices": {"include_expired": include_expired}})
+
+    retriever = _RecordingRetriever()
+    registry = build_default_registry()
+    async with notice_db() as session:
+        ctx = ToolContext(
+            db=session,
+            retriever=retriever,
+            version_resolver=VersionResolver(),
+        )
+        # 1. 非历史问题首次传 only_active=False -> 强制先走 only_active=True
+        state_normal = AgentState(
+            question="学校自助打印机可免费打印多少份证明材料？",
+            slots=QuerySlots(intent="process_query"),
+        )
+        first = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "自助打印机 免费打印", "only_active": False},
+            state=state_normal,
+            context=ctx,
+        )
+        assert first.data["only_active"] is True
+        assert first.data["only_active_enforced_first_pass"] is True
+        assert retriever.calls == [False]
+
+        # 2. 第二次调用传 only_active=False -> 放行往期归档检索
+        second = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "自助打印机 免费打印", "only_active": False},
+            state=state_normal,
+            context=ctx,
+        )
+        assert second.data["only_active"] is False
+        assert "only_active_enforced_first_pass" not in second.data
+        assert retriever.calls == [False, True]
+
+        # 3. 显式历史问题首轮直接放行 only_active=False
+        state_hist = AgentState(
+            question="去年转专业通知怎么安排的？",
+            slots=QuerySlots(intent="notice_query", include_historical_notices=True),
+        )
+        hist_res = await registry.execute(
+            "search_notices_and_calendar",
+            {"query": "去年转专业通知", "only_active": False},
+            state=state_hist,
+            context=ctx,
+        )
+        assert hist_res.data["only_active"] is False
+        assert retriever.calls == [False, True, True]
+
+
+def test_looks_like_abstention_distinguishes_archived_reference_from_refusal() -> None:
+    from app.services.qa.pipelines import _looks_like_abstention
+
+    archived_answer = (
+        "当前收录的学校政策与通知中，未查到2026级新生教材退换截止时间和地点的现行有效安排。"
+        "可参考的历史信息：2026年9月11日发布的《关于2026级新生教材发放的通知》曾载明，"
+        "退教材时间截止至9月20日下午16:30，到教学楼A楼103办理 [1]。"
+        "该通知已归入往期归档，请以教务处最新通知为准 [1]。"
+    )
+    assert _looks_like_abstention(archived_answer, has_valid_citations=True) is False
+    # 无有效引用时仍视为拒答。
+    assert _looks_like_abstention(archived_answer, has_valid_citations=False) is True
+    # 明确拒答且未提供历史参考数据时仍返回 True。
+    pure_refusal = (
+        "当前收录的学校政策与通知中，未查到相关现行有效安排，建议联系教务处确认。"
+    )
+    assert _looks_like_abstention(pure_refusal, has_valid_citations=False) is True
+    # 即使挂了无关现行政策引用，但没有历史参考内容与实体数据时仍视为拒答。
+    unrelated_cited_refusal = (
+        "当前收录的学校政策与通知中，未查到相关现行有效安排，现有材料未涉及此事 [1]。"
+    )
+    assert _looks_like_abstention(unrelated_cited_refusal, has_valid_citations=True) is True
+
+
+def test_run_eval_auto_selects_heterogeneous_judge_and_renders_rule_column(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from eval.run_eval import _build_judge_client, write_summary_table
+
+    monkeypatch.delenv("EVAL_JUDGE_PROVIDER", raising=False)
+    monkeypatch.delenv("EVAL_JUDGE_MODEL", raising=False)
+    monkeypatch.delenv("EVAL_JUDGE_BASE_URL", raising=False)
+    monkeypatch.delenv("EVAL_JUDGE_API_KEY", raising=False)
+
+    fake_clients = SimpleNamespace(deepseek=SimpleNamespace(model="deepseek-flash"))
+    fake_settings = SimpleNamespace(
+        rerank_api_key="sf-test-key",
+        rerank_base_url="https://api.siliconflow.cn/v1/rerank",
+        zhipu_api_key="zp-test-key",
+        zhipu_base_url="https://open.bigmodel.cn/api/paas/v4",
+        deepseek_api_key="ds-test-key",
+        deepseek_base_url="https://api.deepseek.com",
+    )
+    judge_client, info = _build_judge_client(fake_clients, fake_settings)
+    assert judge_client is not fake_clients.deepseek
+    assert info["judge_provider"] == "siliconflow"
+    assert info["judge_model"] == "Qwen/Qwen2.5-72B-Instruct"
+    assert info["judge_heterogeneous"] is True
+
+    # 验证 SiliconFlow 不可用时自动退至智谱异构裁判。
+    fake_settings_no_sf = SimpleNamespace(
+        rerank_api_key="",
+        rerank_base_url="",
+        zhipu_api_key="zp-test-key",
+        zhipu_base_url="https://open.bigmodel.cn/api/paas/v4",
+        deepseek_api_key="ds-test-key",
+        deepseek_base_url="https://api.deepseek.com",
+    )
+    _, info_zp = _build_judge_client(fake_clients, fake_settings_no_sf)
+    assert info_zp["judge_provider"] == "zhipu"
+    assert info_zp["judge_model"] == "glm-4-flash"
+    assert info_zp["judge_heterogeneous"] is True
+
+    # 验证 summary_table.md 同时输出纯规则正确率列与异构裁判标识。
+    summary_path = tmp_path / "summary_table.md"
+    write_summary_table(
+        summary_path,
+        dataset_path=Path("eval/dataset/test_seed.jsonl"),
+        records=[{"id": "q1", "is_answerable": True}],
+        modes=["G2"],
+        result={
+            "summary": {
+                "G2": {
+                    "n": 1,
+                    "full_correct_rate": 1.0,
+                    "rule_full_correct_rate": 0.0,
+                    "partial_correct_rate": 0.0,
+                    "wrong_rate": 0.0,
+                    "judge_compared_count": 1,
+                    "judge_rule_disagreement_count": 1,
+                    "judge_rule_agreement_rate": 0.0,
+                    "category_accuracy": {},
+                }
+            },
+            "mcnemar": {},
+        },
+        dry_run=False,
+        metadata={
+            "git_commit": "deadbeef",
+            "git_dirty": False,
+            "judge_mode": "llm",
+            "models": {
+                "chat_model": "deepseek-flash",
+                "judge_model": "Qwen/Qwen2.5-72B-Instruct",
+                "judge_heterogeneous": True,
+            },
+        },
+    )
+    text = summary_path.read_text(encoding="utf-8")
+    assert "纯规则正确率" in text
+    assert "judge=Qwen/Qwen2.5-72B-Instruct (异构裁判)" in text
+    assert "human_review_sample.csv" in text
+    assert "| G2 | 1 | 100.0% | 0.0% |" in text

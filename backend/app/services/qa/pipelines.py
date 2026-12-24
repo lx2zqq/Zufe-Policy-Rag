@@ -2093,6 +2093,12 @@ _SUBSTANTIVE_DATA_RE = re.compile(
 )
 
 
+_ARCHIVED_SCOPE_RE = re.compile(r"现行(?:有效)?|当期|最新")
+_ARCHIVED_REFERENCE_RE = re.compile(
+    r"往期归档|历史参考|历史信息|曾载明|曾提及|发布的《"
+)
+
+
 def _is_partial_cited_answer(answer: str, lead: str) -> bool:
     """带有效引用的局部局限说明是否仍给出了可确认事实/数据。"""
 
@@ -2104,12 +2110,23 @@ def _is_partial_cited_answer(answer: str, lead: str) -> bool:
     return bool(_SUBSTANTIVE_DATA_RE.search(stripped))
 
 
+def _is_archived_reference_cited_answer(answer: str, lead: str) -> bool:
+    """带有效引用的归档参考回答（仅声明无现行版本但给出历史通知事实）不视作拒答。"""
+
+    if not _ARCHIVED_SCOPE_RE.search(lead):
+        return False
+    if not _ARCHIVED_REFERENCE_RE.search(answer):
+        return False
+    stripped = CITATION_RE.sub("", answer)
+    return bool(_SUBSTANTIVE_DATA_RE.search(stripped))
+
+
 def _looks_like_abstention(
     answer: str,
     *,
     has_valid_citations: bool | None = None,
 ) -> bool:
-    """识别回答开头的明确拒答/证据不足，避免把局部说明误判为整体拒答。"""
+    """识别回答开头的明确拒答/证据不足，避免把局部说明或归档参考误判为整体拒答。"""
 
     compact = re.sub(r"[#*>`\s]+", "", answer)
     # 剥离身份差异提示与开篇标题，让真正的结论句位于 lead 首位。
@@ -2123,8 +2140,11 @@ def _looks_like_abstention(
     )
     # 只认剥离前缀后的开篇结论，避免把末尾“注意事项”里的局部缺失误判为拒答。
     if _ABSTENTION_LEAD_RE.match(lead):
-        if cited and _is_partial_cited_answer(answer, lead):
-            # 例如“未包含完整分省统计，以下为部分可确认信息”属于有效作答而非整体拒答。
+        if cited and (
+            _is_partial_cited_answer(answer, lead)
+            or _is_archived_reference_cited_answer(answer, lead)
+        ):
+            # 局部可确认信息或附带时效提醒的往期归档参考属于有效作答而非整体拒答。
             return False
         return True
     if len(compact) >= 80 and (cited or CITATION_RE.search(answer)):
