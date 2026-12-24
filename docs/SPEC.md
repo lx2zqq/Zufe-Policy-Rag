@@ -57,10 +57,10 @@ zufe-policy-rag/
 │   │       ├── llm/                # DeepSeek / Zhipu Embedding / bge-reranker-v2-m3 客户端与降级
 │   │       ├── ingestion/          # 解析、清洗、条款切分、版本关系、通知入库、教务登录会话与增量同步
 │   │       ├── retrieval/          # Pre-filter、pgvector + jieba BM25、RRF、Rerank、MMR、预算裁剪
-│   │       ├── agent/              # 自研 Planner–Executor、6 工具注册表、JSON Schema 校验、Trace
+│   │       ├── agent/              # 自研 Planner–Executor、7 工具注册表（含可选官网检索）、JSON Schema 校验、Trace
 │   │       └── grounding/          # 引用编号校验、来源类型标注、冲突提示与拒答判定
-│   ├── alembic/                    # 数据库迁移脚本
-│   └── tests/                      # pytest 单元测试与集成测试
+│   ├── alembic/                    # 数据库迁移脚本（0001–0013）
+│   └── tests/                      # pytest 单元测试与集成测试（755 条用例 / 48 文件）
 ├── frontend/
 │   └── src/
 │       ├── api/                    # axios 封装、SSE 流式消费器与 TS 接口类型
@@ -72,9 +72,12 @@ zufe-policy-rag/
 │   ├── crawl_notices.py            # 学生处/教务处公开通知与 2026-2027 校历快照采集
 │   └── ingest_corpus.py            # 核验清单批量解析、条款切分、入库与索引构建
 ├── eval/
-│   ├── dataset/                    # 200–240 题标注集（dev.jsonl / test.jsonl）
-│   ├── run_eval.py                 # G0 / G1 / G2 / G3 及 3 组消融一键评测 CLI
-│   └── metrics.py                  # Recall@k, MRR@k, 引用率, 版本/时效指标, McNemar, Bootstrap CI
+│   ├── dataset/                    # 54 题业务键绑定种子集（dev_seed.jsonl / test_seed.jsonl）与 35 题条件核对边界集（assistance_cases.jsonl）
+│   ├── run_eval.py                 # G0–G3 / AUTO 及 3 组消融一键评测 CLI（强制离线隔离、双轨评分与 error_analysis.md）
+│   ├── validate_dataset.py         # Schema 与数据库 ID/业务键漂移一致性校验
+│   ├── compare_rag_vs_rules.py     # 确定性规则引擎离线校验及与纯 RAG 对照实验
+│   ├── calc_kappa.py               # 人工复核 Cohen's kappa 计算
+│   └── metrics.py                  # Recall@k, MRR@k, 引用率, 版本/时效指标, Rule vs Judge, McNemar, Bootstrap CI
 ├── data/                           # 原始文档、核验清单与导出结果（大文件列入 .gitignore）
 ├── docker-compose.yml              # PostgreSQL/pgvector、Backend、Frontend 编排
 ├── .env.example                    # 环境变量模板
@@ -102,26 +105,30 @@ zufe-policy-rag/
 3. **跨来源去重与版本关系**：各来源重复文件按文号 + 标题合并去重；解析正文附则中的“自本办法施行之日起，原《……》（浙财大〔XXXX〕X号）同时废止”语句，写入 `policy_relations` 表（`new_doc_id -> old_doc_id`）。
 4. **双通道隔离与冲突裁决**：
    - 学生处、教务处与学校官网公开通知、办事指南单独写入 `notice_snapshots` 表，不混入 `policy_chunks`。
-   - 回答中每条证据必须标注来源类型（`正式政策` / `时效通知` / `办事指南` / `校历`），通知类证据必须展示 `fetched_at` 抓取时间。
+   - 回答中每条证据必须标注来源类型（`正式政策` / `时效通知` / `办事指南` / `校历` / `官网实时检索`），通知类证据必须展示 `fetched_at` 抓取时间与可用附件链接；`官网实时检索` 仅在开启 `OFFICIAL_WEB_SEARCH_ENABLED=true` 且非离线评测时作为本地无依据兜底。
+   - 通知支持 `is_pinned` 置顶与 `keep_forever` 长期保留解耦、单条删除拉黑防复抓，以及管理端政策/通知双向互转。
    - **冲突裁决**：正式制度与时效通知冲突时，以正式制度为准并明确提示差异；通知中的截止日期、办理地点仅作当年办理参考，不上升为长期政策条款。
 
-## 5. 数据库 Schema 规格（PostgreSQL 16 + pgvector）
+## 5. 数据库 Schema 规格（PostgreSQL 16 + pgvector，17 张表）
 
-所有表通过 Alembic 管理迁移，主键统一使用自增 `BIGINT` 或 `UUID`（全库保持一致，推荐 `BIGINT` 自增以便调试与外键简洁），时间字段统一使用 `TIMESTAMPTZ`。
+所有表通过 Alembic 管理迁移（`0001_initial_schema` 至 `0013_notice_keep_forever`），主键统一使用自增 `BIGINT`，时间字段统一使用 `TIMESTAMPTZ`。
 
 | 表名 | 核心字段 | 索引与约束 |
 | :--- | :--- | :--- |
-| `users` | `id`, `username`, `password_hash`, `role` (`student`/`admin`), `grade` (可空, 如 `2023`), `student_type` (默认 `本科生`), `created_at` | `UNIQUE(username)` |
-| `policy_documents` | `id`, `title`, `doc_number` (文号), `source_portal` (`open`/`xsgl`/`jwc`), `category`, `source_url`, `attachment_url`, `issue_date`, `effective_date`, `status` (`effective`/`repealed`/`pending_review`), `applicable_grades` (`JSONB`, 如 `["all"]` 或 `["2023","2024"]`), `applicable_student_types` (`JSONB`), `raw_text`, `content_hash`, `created_at`, `updated_at` | `INDEX(status)`, `INDEX(doc_number)`, `UNIQUE(content_hash)` |
+| `users` | `id`, `username`, `password_hash`, `role` (`student`/`admin`), `is_active`, `grade` (可空, 如 `2023`), `student_type` (默认 `本科生`), `created_at` | `UNIQUE(username)` |
+| `policy_documents` | `id`, `title`, `doc_number` (文号), `source_portal` (`open`/`xsgl`/`jwc`/`zufe`), `category`, `source_url`, `attachment_url`, `issue_date`, `effective_date`, `status` (`effective`/`repealed`/`pending_review`), `status_override`, `applicable_grades` (`JSONB`, 如 `["all"]` 或 `["2026+"]`), `applicable_student_types` (`JSONB`), `raw_text`, `content_hash`, `created_at`, `updated_at` | `INDEX(status)`, `INDEX(doc_number)`, `UNIQUE(content_hash)` |
 | `policy_relations` | `id`, `new_doc_id` (FK), `old_doc_id` (FK), `relation_type` (`repeals`/`amends`/`supersedes`), `evidence_clause` (废止条款原文), `created_at` | `UNIQUE(new_doc_id, old_doc_id, relation_type)` |
+| `policy_relation_tombstones` | 记录管理员手动删除的废止/修订关系墓碑，防止全量入库或重跑提取时被自动复活 | 业务唯一约束 |
 | `policy_chunks` | `id`, `document_id` (FK), `clause_number`, `section_title`, `content`, `token_count`, `chunk_index`, `embedding` (`VECTOR(1024)`), `metadata_json` (`JSONB`), `created_at` | `INDEX(document_id)`, HNSW 向量索引 (`vector_cosine_ops`) |
-| `notice_snapshots` | `id`, `title`, `source_portal` (`xsgl`/`jwc`/`zufe`), `notice_type` (`notice`/`guide`/`calendar`), `source_url`, `publish_date`, `fetched_at`, `content`, `attachment_links` (`JSONB`，兼容旧 `["url"]` 与新 `[{"name","url"}]`), `is_expired` (`BOOLEAN`), `embedding` (`VECTOR(1024)`) | `INDEX(notice_type, is_expired)`, HNSW 向量索引 |
-| `process_checklists` | `id`, `process_name` (如 `缓考申请`/`勤工助学申请`), `category`, `steps_json` (`JSONB`: 步骤/材料/地点/时限/依据条款), `source_doc_ids` (`JSONB`), `source_notice_ids` (`JSONB`), `updated_at` | `UNIQUE(process_name)`（支持流程查询工具及降级模式） |
+| `notice_snapshots` | `id`, `title`, `source_portal` (`xsgl`/`jwc`/`zufe`/`open`), `notice_type` (`notice`/`guide`/`calendar`), `source_url`, `publish_date`, `fetched_at`, `content`, `content_hash`, `attachment_links` (`JSONB`，兼容旧 `["url"]` 与新 `[{"name","url"}]`), `is_expired` (`BOOLEAN`), `is_pinned` (`BOOLEAN`), `keep_forever` (`BOOLEAN`), `embedding` (`VECTOR(1024)`) | `INDEX(notice_type, is_expired)`, HNSW 向量索引 |
+| `notice_chunks` | `id`, `notice_id` (FK), `section_title`, `content`, `token_count`, `chunk_index`, `embedding` (`VECTOR(1024)`), `created_at` | `INDEX(notice_id)`, HNSW 向量索引 (`vector_cosine_ops`) |
+| `process_checklists` | `id`, `process_name` (11 项预置流程，含 `毕业与学位资格审核`), `category`, `steps_json` (`JSONB`: 步骤/材料/地点/时限/依据条款), `source_doc_ids` (`JSONB`), `source_notice_ids` (`JSONB`), `updated_at` | `UNIQUE(process_name)`（支持流程查询工具及降级模式） |
+| `process_checklist_tombstones` | 记录管理员手动删除的流程清单墓碑，防止重启或重建脚本自动回填 | 业务唯一约束 |
 | `qa_sessions` | `id`, `user_id` (FK, 可空), `title`, `created_at`, `updated_at` | `INDEX(user_id, updated_at)` |
-| `qa_records` | `id`, `session_id` (FK), `question`, `answer`, `mode` (`G0`/`G1`/`G2`/`G3`), `slots_json` (`JSONB`), `citations_json` (`JSONB`), `trace_json` (`JSONB`), `has_version_conflict` (`BOOLEAN`), `is_abstained` (`BOOLEAN`), `latency_ms`, `prompt_tokens`, `completion_tokens`, `created_at` | `INDEX(session_id, created_at)`, `INDEX(mode)` |
+| `qa_records` | `id`, `session_id` (FK), `question`, `answer`, `mode` (`G0`/`G1`/`G2`/`G3`), `status` (支持流式断线续传与主动取消), `slots_json` (`JSONB`), `citations_json` (`JSONB`), `trace_json` (`JSONB`), `has_version_conflict` (`BOOLEAN`), `is_abstained` (`BOOLEAN`), `latency_ms`, `prompt_tokens`, `completion_tokens`, `created_at` | `INDEX(session_id, created_at)`, `INDEX(mode)` |
 | `feedbacks` | `id`, `qa_record_id` (FK), `user_id` (FK, 可空), `rating` (`helpful`/`unhelpful`), `issue_tag` (`wrong_version`/`missing_citation`/`outdated_notice`/`hallucination`/`other`), `comment`, `admin_status` (`pending`/`reviewed`/`resolved`), `admin_note`, `created_at` | `INDEX(admin_status)`, `INDEX(qa_record_id)` |
-| `policy_rules` | `id`, `rule_key`, `revision`, `title`, `scenario` (`defer_exam`/`makeup_exam`/`scholarship`), `subject_scope` (`JSONB`), `input_schema_json` (`JSONB`), `expression_json` (`JSONB`), `sources_json` (`JSONB`), `actions_json` (`JSONB`), `process_id` (FK, 可空), `status` (`draft`/`active`/`archived`/`needs_review`), `review_note`, `created_by` (FK, 可空), `updated_by` (FK, 可空), `created_at`, `updated_at` | `UNIQUE(rule_key, revision)`, `UNIQUE(rule_key) WHERE status = 'active'`, `INDEX(scenario, status)` |
-| `policy_evaluations` | `id`, `user_id` (FK), `rule_id` (FK), `qa_record_id` (FK, 可空), `input_json` (`JSONB`), `overall_status` (`satisfied`/`unsatisfied`/`incomplete`/`needs_review`), `result_summary`, `rule_snapshot_json` (`JSONB`), `created_at` | `INDEX(user_id, created_at)`, `INDEX(rule_id)` |
+| `policy_rules` | `id`, `rule_key`, `revision`, `title`, `scenario` (`defer_exam`/`makeup_exam`/`scholarship`/`major_transfer`/`study_suspension`/`resume_study`/`discipline_appeal`/`work_study`), `subject_scope` (`JSONB`), `input_schema_json` (`JSONB`), `expression_json` (`JSONB`), `sources_json` (`JSONB`), `actions_json` (`JSONB`), `process_id` (FK, 可空), `status` (`draft`/`active`/`archived`/`needs_review`), `review_note`, `created_by` (FK, 可空), `updated_by` (FK, 可空), `created_at`, `updated_at` | `UNIQUE(rule_key, revision)`, `UNIQUE(rule_key) WHERE status = 'active'`, `INDEX(scenario, status)` |
+| `policy_evaluations` | `id`, `user_id` (FK), `rule_id` (FK, **可空**：物理删除规则后保留历史核对快照), `qa_record_id` (FK, 可空), `input_json` (`JSONB`), `overall_status` (`satisfied`/`unsatisfied`/`incomplete`/`needs_review`), `result_summary`, `rule_snapshot_json` (`JSONB`), `created_at` | `INDEX(user_id, created_at)`, `INDEX(rule_id)` |
 | `policy_evaluation_items` | `id`, `evaluation_id` (FK), `condition_key`, `label`, `status` (`satisfied`/`unsatisfied`/`missing`/`needs_review`/`not_applicable`), `actual_value_json` (`JSONB`), `expected_value_json` (`JSONB`), `source_keys_json` (`JSONB`), `explanation`, `sort_order` | `UNIQUE(evaluation_id, condition_key)`, `INDEX(evaluation_id, sort_order)` |
 | `personal_tasks` | `id`, `user_id` (FK), `process_name`, `scenario`, `status` (`planned`/`preparing`/`submitted_by_student`/`waiting_result`/`completed`/`cancelled`), `due_at`, `source_evaluation_id` (FK, 可空), `source_process_id` (FK, 可空), `snapshot_json` (`JSONB`), `created_at`, `updated_at` | `INDEX(user_id, status)`, `UNIQUE(user_id, source_evaluation_id) WHERE source_evaluation_id IS NOT NULL` |
 | `personal_task_items` | `id`, `task_id` (FK), `item_key`, `item_type` (`material`/`step`/`verify`), `label`, `required` (`BOOLEAN`), `status` (`pending`/`done`), `source_keys_json` (`JSONB`), `sort_order`, `updated_at` | `UNIQUE(task_id, item_key)`, `INDEX(task_id, sort_order)` |
@@ -140,7 +147,8 @@ zufe-policy-rag/
 4. **RRF 融合**：按片段 ID 去重，使用倒数排名融合公式计算分数（$k = 60$），取 Top-15 进入精排：
    $$\text{RRF}(d) = \sum_{r \in \{\text{bm25}, \text{vector}\}} \frac{1}{60 + \text{rank}_r(d)}$$
 5. **精排（Rerank）**：调用 `bge-reranker-v2-m3` 对 Top-15 打分重排；API 异常时自动降级为 DeepSeek 列表式重排。
-6. **MMR 去重与 Token 预算裁剪**：对精排结果应用最大边际相关性（MMR，$\lambda = 0.7$）降低同文档高度重复片段，按预设 Token 预算（默认政策证据上限 `3000 tokens`，通知证据上限 `1200 tokens`）截断得到最终证据集。
+6. **MMR 去重、通知补全与 Token 预算裁剪**：对精排结果应用最大边际相关性（MMR，$\lambda = 0.7$）降低同文档高度重复片段，按预设 Token 预算裁剪。通知通道基于 `NoticeChunk` 多切片检索，执行首段补全、校历展开与 `NoticeSnapshot.attachment_links` 批量水合透传至 `Evidence.to_prompt_block()`（输出 `附件链接：...`）。
+7. **受控往期归档回退与可选官网兜底**：默认仅查活跃通知（`is_expired = false` 或 `keep_forever = true`）；若未命中高置信度正式政策、不含当期时间词且非校历查询，且活跃通知最高重排分 `< 0.75`，可按业务触发词触发往期归档回退——仅当归档候选同时满足 `rerank_score >= max(0.60, active_top_score + 0.20)` 时最多捞回 2 条并强制标注往期归档。当开启 `OFFICIAL_WEB_SEARCH_ENABLED=true` 且非离线评测时，Agent 在本地政策与往期通知均无依据后可调用一次官网公开页面实时检索（限定 `www/jwc/xsgl/open.zufe.edu.cn`）。
 
 ### 6.2 引用校验与风控（Citation Grounding）
 
@@ -154,7 +162,7 @@ zufe-policy-rag/
 
 自研实现（不依赖 LangChain/LlamaIndex 等黑盒 Agent 框架），核心组件位于 `backend/app/services/agent/`。
 
-### 7.1 6 个正交核心工具规格
+### 7.1 7 个正交核心工具规格
 
 | 工具名称 | 核心职责 | 关键入参（JSON Schema 严格校验） | 返回结构要点 |
 | :--- | :--- | :--- | :--- |
@@ -162,42 +170,50 @@ zufe-policy-rag/
 | `get_policy_clauses` | 按文档 ID/文号和条款号精确读取上下文条款 | `doc_id?: int`, `doc_number?: str`, `clause_numbers: list[str]` | 精确条款全文、所属章节、生效/废止状态 |
 | `compare_policy_versions` | 解析新旧版本废止关系并输出条款级差异 | `topic_or_doc_number: str`, `old_doc_id?: int`, `new_doc_id?: int` | 废止链（含附则依据条款）、核心差异条目对照表 |
 | `search_notices_and_calendar` | 检索本地时效通知、办事指南与 2026–2027 校历快照 | `query: str`, `notice_type?: "notice"\|"guide"\|"calendar"`, `only_active?: bool = true`, `top_k?: int = 5` | 快照摘要、发布时间、抓取时间 `fetched_at`、原文与附件链接 |
+| `search_official_web` | 官网公开页面实时检索兜底（仅 `OFFICIAL_WEB_SEARCH_ENABLED=true` 且非离线评测时暴露） | `query: str`, `max_results?: int` | 限定 `www/jwc/xsgl/open.zufe.edu.cn` 的公开网页摘录与链接；每轮最多调用 1 次 |
 | `get_process_checklist` | 返回结构化办事流程清单 | `process_name: str` | `steps`, `materials`, `location`, `deadline`, `basis_clauses`（缺失字段固定填“未在公开材料中找到”） |
 | `ask_clarification` | 条件缺失且影响结论时触发单次追问 | `missing_slot: "grade"\|"student_type"\|"topic"`, `question_to_user: str`, `options?: list[str]` | 立即终止本轮循环，返回追问话术与快捷选项；最多触发 1 次 |
 
 ### 7.2 Planner–Executor 状态机与执行约束
 
-- **状态对象（`AgentState`）**：维护 `question`、`slots`、`evidence_pool`、`token_budget_remaining`、`step_count`、`clarification_asked`、`trace_steps`、`final_ready`。
-- **步数上限**：`max_steps = 4`。每步由 Planner 输出严格 JSON（`thought`, `action`, `tool_name`, `tool_args`），经 JSON Schema 校验后交由 Executor 执行并归一化结果写入 `evidence_pool` 与 `trace_steps`。
+- **状态对象（`AgentState`）**：维护 `question`、`slots`、`evidence_pool`（`MAX_EVIDENCE_ITEMS = 16`、`DEFAULT_TOKEN_BUDGET = 4500`）、`token_budget_remaining`、`step_count`、`clarification_asked`、`trace_steps`、`final_ready`。
+- **步数上限**：`max_steps = 6`。每步由 Planner 输出严格 JSON（`thought`, `action`, `tool_name`, `tool_args`, `evidence_sufficient`），经 JSON Schema 校验后交由 Executor 执行并归一化结果写入 `evidence_pool` 与 `trace_steps`。
+- **跨通道与摘要防盲区**：Planner 视角下通知条目保留最高 `800` 字摘要与 `attachment_links`（政策条目保持 `180` 字预览）；若证据池尚无通知证据，高置信度通知（最多 3 条，分值 `>= 0.60`）允许跨通道置换低分政策条文避免饿死；同主题存在多年级现行政策且 `slots.grade` 为空时禁止首次 `search_policy` 用 `doc_id` 锁死单一版本。
 - **单次追问规则**：若 `grade` 或 `student_type` 缺失且确实影响适用版本，且 `clarification_asked == False`，调用 `ask_clarification`；若用户追问后仍未明确，则给出分情况条件式回答，不再二次追问。
-- **失败回退**：若 Planner 连续 2 次输出非法 JSON、工具参数校验失败或超过步数上限仍未收敛，自动回退到 **G2 固定流水线** 完成回答，并在 `trace_json` 记录 `fallback_to_g2 = true`。
+- **失败回退**：若 Planner 连续 2 次输出非法 JSON、工具参数校验失败或超过步数上限仍未收敛，自动回退到 **G2 固定流水线** 完成回答，并在 `trace_json` 记录 `fallback_to_g2 = true`（`AUTO` 升级路径下禁止 `G3 -> G2` 回环）。
 
-## 8. REST API 与 SSE 接口契约（31 个端点）
+## 8. REST API 与 SSE 接口契约（74 个 OpenAPI 端点）
 
-计数口径：4 个系统与认证端点 + 11 个学生端业务端点 + 1 个政策元数据端点 + 15 个管理端端点 = 31。
+计数口径：系统与认证 **7 个** + 学生端业务 **27 个** + 管理端业务 **40 个** = **74 个**。
 
 所有接口统一前缀 `/api/v1`，错误响应统一格式：`{"code": "ERROR_CODE", "message": "中文提示", "detail": ...}`。
 
-### 8.1 系统与认证（4 个）
+### 8.1 系统与认证（7 个）
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | `GET` | `/health` | 检查 FastAPI、PostgreSQL、`pgvector` 与内存 BM25 索引状态 |
+| `GET` | `/health/public-stats` | 获取匿名可见的公开内容统计 |
 | `POST` | `/auth/register` | 学生注册（用户名、密码、可选年级与学生类别） |
 | `POST` | `/auth/login` | 学生/管理员登录，返回 JWT Token 与角色信息 |
 | `GET` | `/auth/me` | 获取当前登录用户信息与默认槽位（年级/类别） |
+| `PATCH` | `/auth/me` | 更新当前登录用户资料 |
+| `POST` | `/auth/change-password` | 修改当前登录用户密码 |
 
-### 8.2 学生端业务接口（11 个）
+### 8.2 学生端业务接口（27 个）
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | `POST` | `/qa/ask` | 同步问答接口；`AskRequest.mode` 默认 `AUTO`。非管理员始终按 `AUTO` 智能路由执行并忽略 `ablation`，仅管理员可显式切换 `AUTO/G0/G1/G2/G3` 与 `A1/A2/A3` 消融模式 |
-| `POST` | `/qa/stream` | **SSE 流式问答接口**，依次推送 `trace`（步骤进度）、`citations`（证据列表）、`token`（正文增量）、`done`（汇总统计）事件 |
+| `POST` | `/qa/stream` | **SSE 流式问答接口**，依次推送 `trace`、`citations`、`token`、`done` 事件 |
+| `GET` | `/qa/records/{record_id}/stream` | 续接单条正在生成问答记录的 SSE 事件流 |
+| `POST` | `/qa/records/{record_id}/cancel` | 显式停止正在生成的问答记录 |
 | `GET` | `/qa/sessions` | 获取当前用户的历史会话列表 |
 | `GET` | `/qa/sessions/{session_id}` | 获取单个会话的完整问答记录、引用与 Trace |
 | `DELETE` | `/qa/sessions/{session_id}` | 删除指定会话 |
 | `POST` | `/feedback` | 提交问答反馈（有用/无用、问题标签、文字说明） |
 | `GET` | `/policies` | 分页浏览/搜索政策文档（支持按分类、效力状态、来源过滤） |
+| `GET` | `/policies/meta` | 获取政策库分类全集与版本对比清单 |
 | `GET` | `/policies/{doc_id}` | 查看单份政策详情、条款列表与版本关系链 |
 | `GET` | `/policies/compare` | 对比两份政策版本（`old_doc_id`, `new_doc_id`），返回条款差异 |
 | `GET` | `/notices` | 查询通知与校历快照列表；`exclude_calendar=true` 可排除右侧常驻校历；`semester_only=true`（默认）只保留本学期通知，长期有效通知与校历不受日期截断 |
@@ -207,41 +223,59 @@ zufe-policy-rag/
 | `POST` | `/assistance/preview` | 实时确定性条件试算（不落库，禁止输出 `eligible`） |
 | `POST` | `/assistance/evaluations` | 保存核对报告与当时规则快照（可选关联本人 `qa_record_id`） |
 | `GET` | `/assistance/evaluations` | 获取当前用户的历史核对报告列表 |
-| `GET` | `/assistance/evaluations/{id}` | 获取单份历史核对报告详情与来源变更状态 |
-| `DELETE` | `/assistance/evaluations/{id}` | 删除当前用户的历史核对报告 |
+| `GET` | `/assistance/evaluations/{evaluation_id}` | 获取单份历史核对报告详情与来源变更状态 |
+| `DELETE` | `/assistance/evaluations/{evaluation_id}` | 删除当前用户的历史核对报告 |
 | `POST` | `/me/tasks` | 从核对报告（幂等）或办事流程生成个人办理事项 |
 | `GET` | `/me/tasks` | 获取当前用户的个人办理清单列表 |
-| `GET` | `/me/tasks/{id}` | 获取单个个人办理事项及任务项明细 |
-| `PATCH` | `/me/tasks/{id}` | 更新个人办理事项状态或截止日期 |
-| `PATCH` | `/me/tasks/{id}/items/{item_id}` | 勾选/取消勾选个人办理事项子项并持久化 |
-| `DELETE` | `/me/tasks/{id}` | 删除当前用户的个人办理事项 |
+| `GET` | `/me/tasks/{task_id}` | 获取单个个人办理事项及任务项明细 |
+| `PATCH` | `/me/tasks/{task_id}` | 更新个人办理事项状态或截止日期 |
+| `PATCH` | `/me/tasks/{task_id}/items/{item_id}` | 勾选/取消勾选个人办理事项子项并持久化 |
+| `DELETE` | `/me/tasks/{task_id}` | 删除当前用户的个人办理事项 |
 
-### 8.3 管理端业务接口（13 个，需 `role == 'admin'`）
+### 8.3 管理端业务接口（40 个，需 `role == 'admin'`）
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
+| `POST` | `/admin/import/preview-file` | 解析上传文件并返回政策/通知预填信息（不落库） |
+| `POST` | `/admin/import/preview-url` | 抓取官方网页并自动提取政策/通知预填信息 |
 | `POST` | `/admin/policies/upload` | 上传或替换政策文档（支持 PDF/DOCX/HTML/TXT），触发解析与条款切分预览 |
+| `POST` | `/admin/policies/rechunk` | 对存量政策重新清洗正文并重建条款切片 |
 | `PATCH` | `/admin/policies/{doc_id}` | 编辑政策元数据（文号、发布日期、效力状态、适用年级/类别） |
 | `DELETE` | `/admin/policies/{doc_id}` | 删除政策文档并级联清理条款与版本关系 |
+| `POST` | `/admin/policies/{policy_id}/convert-to-notice` | 将政策文档一键转为通知快照 |
+| `GET` | `/admin/policy-relations` | 分页搜索政策版本关系 |
+| `POST` | `/admin/policy-relations` | 登记或修改政策版本废止/修订关系（拒绝自环与反向冲突） |
+| `DELETE` | `/admin/policy-relations/{relation_id}` | 删除政策版本关系并写入墓碑、重建索引 |
 | `POST` | `/admin/processes` | 新增办事流程清单 |
 | `PATCH` | `/admin/processes/{process_id}` | 编辑办事流程清单 |
-| `DELETE` | `/admin/processes/{process_id}` | 删除办事流程清单 |
-| `POST` | `/admin/policy-relations` | 登记或修改政策版本废止/修订关系（拒绝自环与反向冲突） |
+| `DELETE` | `/admin/processes/{process_id}` | 删除办事流程清单并写入墓碑 |
 | `POST` | `/admin/index/rebuild` | 重建 `pgvector` 向量与内存 `jieba + rank-bm25` 索引 |
-| `POST` | `/admin/notices/refresh` | 触发白名单栏目通知/校历快照抓取与更新 |
-| `GET` | `/admin/notices/sync-status` | 通知同步状态（上次同步/成功日期/新增更新数/`auth_expired`） |
-| `POST` | `/admin/notices/sync` | 立即执行通知增量或本学期全量同步（抓取→图片解析→向量化→BM25） |
+| `POST` | `/admin/notices` | 新建通知快照并自动更新搜索索引 |
 | `PATCH` | `/admin/notices/{notice_id}` | 修改通知归档状态或修正元数据 |
-| `GET` | `/admin/feedbacks` | 查看学生反馈列表 |
+| `DELETE` | `/admin/notices/{notice_id}` | 删除通知快照并将来源 URL 永久拉黑 |
+| `POST` | `/admin/notices/{notice_id}/convert-to-policy` | 将通知快照一键转为政策文档 |
+| `POST` | `/admin/notices/{notice_id}/parse-image` | 强制转写指定通知的图片正文并刷新索引 |
+| `POST` | `/admin/notices/refresh` | 触发白名单栏目通知/校历快照刷新 |
+| `GET` | `/admin/notices/sync-status` | 通知同步状态（上次同步/成功日期/新增更新数/`auth_expired`） |
+| `POST` | `/admin/notices/sync` | 立即执行通知增量或本学期全量同步 |
+| `PATCH` | `/admin/notices/sync-sources` | 切换通知同步来源（教务处/学生处） |
+| `POST` | `/admin/notices/auth-session` | 上传并校验教务处登录会话 |
+| `POST` | `/admin/notices/semester-rollover` | 预览或执行学期通知归档与旧通知清理 |
+| `GET` | `/admin/feedbacks` | 分页查看学生反馈列表 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈，标记核验/解决状态 |
 | `GET` | `/admin/health-report` | 知识库健康检查（待核验文档数、废止文档数、往期归档通知数、缺失向量片段数、BM25 同步状态与待处理反馈数） |
-| `GET` | `/admin/assistance/rules` | 查询全部核对规则与版本状态（Phase 2 启用） |
-| `POST` | `/admin/assistance/rules` | 新建规则或基于旧版复制草稿（Phase 2 启用） |
-| `PATCH` | `/admin/assistance/rules/{id}` | 编辑草稿或 `needs_review` 规则（Phase 2 启用） |
-| `POST` | `/admin/assistance/rules/{id}/validate` | 校验规则定义、来源与样例试算（Phase 2 启用） |
-| `POST` | `/admin/assistance/rules/{id}/publish` | 同事务归档旧 active 版本并发布新版规则（Phase 2 启用） |
-| `POST` | `/admin/assistance/rules/{id}/archive` | 归档指定核对规则（Phase 2 启用） |
-| `POST` | `/admin/assistance/recheck-sources` | 全量复查已激活规则的政策与通知来源一致性（Phase 2 启用） |
+| `GET` | `/admin/users` | 分页查看用户 |
+| `PATCH` | `/admin/users/{user_id}` | 编辑用户资料与启用状态 |
+| `POST` | `/admin/users/{user_id}/reset-password` | 管理员重置用户密码 |
+| `GET` | `/admin/assistance/rules` | 查询全部核对规则与版本状态 |
+| `POST` | `/admin/assistance/rules` | 新建规则或基于指定版本复制草稿 |
+| `PATCH` | `/admin/assistance/rules/{rule_id}` | 编辑草稿或 `needs_review` 规则 |
+| `DELETE` | `/admin/assistance/rules/{rule_id}` | 物理删除核对规则并保留历史核对报告 |
+| `POST` | `/admin/assistance/rules/{rule_id}/validate` | 校验规则定义、来源与样例试算 |
+| `POST` | `/admin/assistance/rules/{rule_id}/publish` | 同事务归档旧生效版并发布新版规则 |
+| `POST` | `/admin/assistance/rules/{rule_id}/archive` | 停用指定版本核对规则 |
+| `POST` | `/admin/assistance/rules/{rule_id}/enable` | 重新启用已停用版本的核对规则 |
+| `POST` | `/admin/assistance/recheck-sources` | 全量复查已激活规则的政策与通知来源一致性 |
 
 ## 9. 前端交互规格（Vue 3 + TypeScript）
 
@@ -256,10 +290,11 @@ zufe-policy-rag/
 
 ## 10. G0–G3 实验与消融评测规格（Eval Harness）
 
-### 10.1 评测数据集规范
+### 10.1 评测数据集与防漂移规范
 
-- 总规模 **200–240 题**（按政策事项分层划分为调试集 60–70 题、测试集 140–170 题），覆盖五类题型：事实题、条件题、流程题、**版本冲突题（30–40 题）**、**时效通知题（30–40 题）**及不可回答题。
-- 每题 JSONL 记录包含：`id`, `question`, `category`, `user_slots`, `gold_answer`, `gold_doc_ids`, `gold_clauses`, `expected_source_type`, `is_answerable`。
+- 当前固定种子集共 **54 题**（`dev_seed.jsonl` 24 题 / `test_seed.jsonl` 30 题，覆盖 6 类题型各 9 题）；后续可按比例扩充至 200–240 题。另附 `assistance_cases.jsonl` **35 条**确定性条件核对复合边界样例。
+- 每题 JSONL 必填字段：`id`, `question`, `category`, `user_slots`, `gold_answer`, `gold_clauses`, `expected_source_type`, `is_answerable`。
+- **业务键解耦防漂移**：支持 `gold_doc_numbers`、`gold_source_urls`、`gold_notice_urls`、`forbidden_doc_numbers`、`forbidden_source_urls`（与旧数字 ID 兼容）；`validate_dataset.py` 强制校验业务键与数字 ID 是否一致，真实评测时由 `run_eval.py` 按业务键权威替换数字 ID。
 
 ### 10.2 基础模式、AUTO 路由与三组消融
 
@@ -267,19 +302,21 @@ zufe-policy-rag/
 | :--- | :--- | :--- |
 | `G0` | 纯大模型基线 | 仅调用 DeepSeek，不提供外部检索证据 |
 | `G1` | 通用 RAG | 原始文本固定分块 + 纯向量检索，不使用版本元数据、重排与通知通道 |
-| `G2` | 版本感知 RAG | 固定流水线：Pre-filtering 版本过滤 + BM25/向量混合 + RRF + `bge-reranker-v2-m3` + MMR + 通知检索 + 引用校验 |
-| `G3` | 版本感知 Agent | 与 `G2` 相同底层能力，增加自研 Planner–Executor 多步编排与 6 工具调用（上限 4 步） |
+| `G2` | 版本感知 RAG | 固定流水线：Pre-filtering 版本过滤 + BM25/向量混合 + RRF + `bge-reranker-v2-m3` + MMR + 通知检索（含受控归档回退与附件透传）+ 引用校验 |
+| `G3` | 版本感知 Agent | 与 `G2` 相同底层能力，增加自研 Planner–Executor 多步编排与 7 工具调用（上限 6 步） |
 | `AUTO` | 自动路由 | 零额外 LLM 调用的确定性前置路由：高频/单点事实、通知/校历、单政策条件问答走 `G2`；版本对比、流程核对、跨文件/精确条款定位、多轮指代与身份高歧义走 `G3`；`G2` 零证据升级 `G3` 一次且禁止回环 |
 | `A1` | 消融 1 | `G2` 去掉通知检索通道 |
 | `A2` | 消融 2 | `G2` 去掉版本 Pre-filtering |
 | `A3` | 消融 3 | `G3` 去掉后置引用校验 |
 
+> **离线隔离与复现**：`eval/run_eval.py` 启动时强制设置环境变量与 `settings` 缓存对象 `official_web_search_enabled=false`、`notice_sync_enabled=false`（同时传 `disable_web_search=True` 给 `QAService`），并在 `summary_table.md` 与 `stats_tests.json` 记录 Git Commit SHA、评测时间、模型配置、隔离开关、评分模式及数据库语料规模/Alembic 版本。
+
 > 消融执行约定：`A1/A2` 复用 `G2` 流水线，`A3` 复用 `G3` Agent；`POST /qa/ask` 仅管理员可选传入 `ablation`，数据库 `qa_records.mode` 仍落基础模式 `G2/G3`，Trace 中记录 `requested_mode=A1/A2/A3` 与 `ablation` 开关。`AUTO` 请求落库实际执行模式 `G2/G3`，Trace 记录 `requested_mode=AUTO`、`execution_mode=G2/G3` 与 `routing` 路由详情。`eval/run_eval.py` 通过服务内部 `QAService.evaluate()` 单轮评测入口调用，不写入会话历史。
 
-### 10.3 评测指标与统计检验
+### 10.3 评测指标、双轨评分与统计检验
 
 - **检索维度**：`Recall@k`、`MRR@k`、多证据覆盖率。
-- **回答与引用维度**：完全正确/部分正确/错误率（人工抽样 30–50% 复核并计算 **Cohen's kappa**）；引用准确率与引用覆盖率。
+- **回答与引用维度**：双轨评分（纯规则 `keyword/bigram F1` 与可选 `--judge llm` 语义判定同表对照，记录分歧数与一致率），人工抽样 30–50% 复核并计算 **Cohen's kappa**；引用准确率、引用覆盖率与无效引用率。每次评测自动生成 **`error_analysis.md`**，逐条输出非“完全正确”及规则/Judge 分歧样本。
 - **版本与时效维度**：旧版误用率、版本冲突处理正确率、旧版状态问答正确率；当年通知命中率、来源类型标注准确率、过期信息误用率；不可回答题拒答正确率、误答率、误拒答率。
 - **Agent 与效率维度**：工具选择准确率、参数准确率、冗余调用率；平均时延、P95 时延、单次 Token 成本。
 - **显著性检验**：配对正确率采用 **McNemar 检验**，Recall/MRR 采用 **Bootstrap 95% 置信区间**。

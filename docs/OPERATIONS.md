@@ -48,9 +48,12 @@ Copy-Item .env.example .env
 | 变量 | 说明 |
 | :--- | :--- |
 | `DATABASE_URL` | asyncpg 连接串，默认 `postgresql+asyncpg://postgres:postgres@localhost:5432/zufe_policy` |
-| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | DeepSeek 对话模型凭据（G0–G3 生成、Agent 规划与重排降级） |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | DeepSeek 对话模型凭据与模型名（默认 `deepseek-flash`，用于 G0–G3 生成、Agent 规划与重排降级） |
+| `DEEPSEEK_CHAT_MAX_TOKENS` / `DEEPSEEK_CHAT_REASONING_EFFORT` | 最终问答输出上限（默认 `6144`）与思考档位（默认 `none`，避免思考 Token 挤占正文） |
 | `ZHIPU_API_KEY` / `ZHIPU_BASE_URL` / `ZHIPU_EMBEDDING_MODEL` | 智谱向量模型凭据、接口地址与模型名 |
 | `DEEPSEEK_VISION_MAX_TOKENS` / `DEEPSEEK_VISION_REASONING_EFFORT` | 图片转写输出上限（默认 4096）与低思考档位（默认 `low`） |
+| `OFFICIAL_WEB_SEARCH_ENABLED` / `OFFICIAL_WEB_SEARCH_PROVIDER` | 官网公开页面实时检索兜底开关（默认 `false`）与提供商（`tavily` / `bocha` / `serper` / `deepseek`）；离线评测会强制关闭 |
+| `OFFICIAL_WEB_SEARCH_API_KEY` / `OFFICIAL_WEB_SEARCH_TIMEOUT_SECONDS` / `OFFICIAL_WEB_SEARCH_MAX_RESULTS` | 官网实时检索凭据（`deepseek` 可复用 `DEEPSEEK_API_KEY`）、超时（默认 `10s`）与最大结果数（默认 `5`） |
 | `EMBEDDING_DIM` | 向量维度，默认且当前 Schema 固定为 `1024` |
 | `RERANK_API_KEY` / `RERANK_BASE_URL` / `RERANK_MODEL` | 重排服务配置，模型默认 `BAAI/bge-reranker-v2-m3` |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | 管理员种子账号，密码至少 8 位 |
@@ -301,7 +304,7 @@ python .\scripts\ingest_corpus.py --policies .\data\manifests\policies_manifest.
 - 附件错链、空文件、404 HTML、损坏文件与元数据缺失统一置为 `pending_review`。
 - 正文中明确废止旧版的条款会建立 `repeals` 关系，并将旧版状态同步为 `repealed`。
 - 通知只写入 `notice_snapshots`，不会混入 `policy_chunks`。
-- 预置缓考申请、勤工助学申请、成绩证明开具、休学办理、复学办理、奖助学金申请、转专业申请、综合测评与评优、学生违纪申诉、补考与重修办理共 10 项流程清单，缺失字段固定为“未在公开材料中找到”。
+- 预置缓考申请、勤工助学申请、成绩证明开具、休学办理、复学办理、奖助学金申请、转专业申请、综合测评与评优、学生违纪申诉、补考与重修办理、毕业与学位资格审核共 **11 项**流程清单，缺失字段固定为“未在公开材料中找到”。
 
 ### 5.2 流程清单抽取
 
@@ -325,7 +328,7 @@ docker compose exec db psql -U postgres -d zufe_policy -c "SELECT process_name, 
 
 ### 5.4 政策条件核对种子规则导入与演示准备
 
-语料入库并完成流程清单抽取后，可执行以下命令按文号、条款号与原文 URL 幂等绑定 P0 核对规则（`defer_exam`、`makeup_exam`、`scholarship_excellent_student`）：
+语料入库并完成流程清单抽取后，可执行以下命令按文号、条款号与原文 URL 幂等绑定 **8 个核心核对场景**（`defer_exam`、`makeup_exam`、`scholarship_excellent_student`、`major_transfer`、`study_suspension`、`resume_study`、`discipline_appeal`、`work_study`，含本科与研究生分支）：
 
 ```powershell
 # 先预览绑定状态与待绑定清单，不写库
@@ -491,20 +494,21 @@ curl -s -X POST http://localhost:8000/api/v1/qa/ask \
 ### 8.1 G3 Planner–Executor
 
 - 自研 Agent 位于 `backend/app/services/agent/`，不依赖 LangChain/LlamaIndex。
-- Planner 每步仅输出严格 JSON，经 Pydantic Schema 校验后执行 1 个工具，最多 4 步。
-- 6 个工具：政策混合检索、精确条款读取、版本对比、通知/校历检索、流程清单、单次追问。
-- 连续 2 次非法 JSON 或工具参数失败、超过步数上限时自动回退 G2，并在 Trace 写入 `fallback_to_g2=true`。
-- `POST /api/v1/qa/ask` 支持 `mode: "G3"`、`clarification_asked` 与 `session_id` 多轮续答。
+- Planner 每步仅输出严格 JSON，经 Pydantic Schema 校验后执行 1 个工具，最多 **6 步**（`DEFAULT_TOKEN_BUDGET=4500`，`MAX_EVIDENCE_ITEMS=16`）。
+- **7 个工具**：政策混合检索、精确条款读取、版本对比、通知/校历检索（支持 `attachment_links` 透传与受控归档回退）、流程清单、单次追问，以及按需开启的 `search_official_web`（仅 `OFFICIAL_WEB_SEARCH_ENABLED=true` 且非离线评测时暴露，每轮最多 1 次）。
+- Planner 视角下通知摘要保留最高 800 字防截断；证据池尚无通知时允许高置信度通知（最多 3 条，分值 `>= 0.60`）跨通道置换低分政策条文。
+- 连续 2 次非法 JSON 或工具参数失败、超过步数上限时自动回退 G2，并在 Trace 写入 `fallback_to_g2=true`（`AUTO` 升级路径下禁止回环）。
+- `POST /api/v1/qa/ask` 支持 `mode: "AUTO"` / `"G0"`–`"G3"`、`clarification_asked` 与 `session_id` 多轮续答。
 
 ### 8.2 SSE 流式问答
 
-`POST /api/v1/qa/stream` 支持 G0/G1/G2/G3，事件顺序为：
+`POST /api/v1/qa/stream` 支持 AUTO 与 G0/G1/G2/G3，事件顺序为：
 
 ```text
 trace -> citations -> token -> done
 ```
 
-触发追问时推送 `clarification`；`done` 包含 `qa_record_id`、`session_id`、耗时、Token 与引用/冲突/拒答标记。
+触发追问时推送 `clarification`；`done` 包含 `qa_record_id`、`session_id`、耗时、Token 与引用/冲突/拒答标记。生成期间支持通过 `GET /api/v1/qa/records/{record_id}/stream` 断线续传，以及通过 `POST /api/v1/qa/records/{record_id}/cancel` 显式停止。
 
 ### 8.3 PowerShell 测试 G3 流式与管理健康报告
 
@@ -607,7 +611,7 @@ npm run dev
 
 ### 9.3 浏览器验收清单
 
-1. 登录后进入“智能问答”，确认年级默认回填当前用户年级，学生类别默认回填，模式默认为 `G3`。
+1. 登录后进入“智能问答”，确认年级默认回填当前用户年级，学生类别默认回填，普通学生默认走 `AUTO` 智能路由（仅管理员可见模式选择器）。
 2. 点击示例“勤工助学管理办法 2020 版还能用吗？”，观察 Agent 轨迹逐步出现、正文流式增长、右侧原文卡片填充。
 3. 点击正文中的朱砂色 `[n]` 徽标，确认右侧对应卡片平滑滚动并高亮，外链可打开官方原文。
 4. 点击回答底部“无用”，确认反馈弹窗的问题标签与备注框可提交；点击“有用”确认显示“已反馈”。
@@ -666,7 +670,9 @@ npm run dev
 }
 ```
 
-可选扩展字段：`gold_notice_ids`、`gold_keywords`（`|` 分隔同义备选，全部组命中记正确）、`tags`、`forbidden_doc_ids`、`expected_tools`、`expected_tool_args`。
+可选扩展字段：
+- 业务键防漂移绑定：`gold_doc_numbers`、`gold_source_urls`、`gold_notice_urls`、`forbidden_doc_numbers`、`forbidden_source_urls`（真实评测时自动权威替换数字 ID，与原有 `gold_doc_ids` / `gold_notice_ids` / `forbidden_doc_ids` 完全向后兼容）；
+- 其他字段：`gold_notice_ids`、`gold_keywords`（`|` 分隔同义备选，全部组命中记正确）、`tags`、`forbidden_doc_ids`、`expected_tools`、`expected_tool_args`。
 
 质检命令：
 
@@ -678,7 +684,7 @@ python eval/validate_dataset.py
 python eval/validate_dataset.py --skip-db
 ```
 
-校验内容：JSONL 可解析、必填字段类型、ID 唯一、题型均衡、可回答/不可回答逻辑、`gold_doc_ids`/`gold_notice_ids`/`gold_clauses` 与 PostgreSQL 实际数据一致。数据库不可用时自动降级为 Schema 质检并给出警告。
+校验内容：JSONL 可解析、必填字段类型、ID 唯一、题型均衡、可回答/不可回答逻辑、`gold_doc_ids` / `gold_notice_ids` / `forbidden_doc_ids` / `gold_clauses` 与 PostgreSQL 实际数据一致，以及 **数字 ID 与业务键解析结果是否一致（发生漂移直接报 ERROR）**。数据库不可用时自动降级为 Schema 质检并给出警告。
 
 ### 10.2 消融开关与 API
 
@@ -703,16 +709,22 @@ curl -s -X POST http://localhost:8000/api/v1/qa/ask \
 
 ### 10.3 一键评测
 
-真实评测（调用数据库 + DeepSeek/智谱/BGE）：
+真实评测（PowerShell，强制离线隔离，双轨 `--judge llm` + 纯规则对照）：
 
-```bash
+```powershell
 # 先激活后端虚拟环境，确保 .env 中模型密钥可用
-python eval/run_eval.py \
-  --dataset eval/dataset/test_seed.jsonl \
-  --modes G0,G1,G2,G3,A1,A2,A3 \
-  --out eval/results/main \
+.\backend\.venv\Scripts\Activate.ps1
+$env:PYTHONUTF8 = "1"
+$env:OFFICIAL_WEB_SEARCH_ENABLED = "false"
+python eval/run_eval.py `
+  --dataset eval/dataset/test_seed.jsonl `
+  --modes G0,G1,G2,G3,A1,A2,A3,AUTO `
+  --judge llm `
+  --out eval/results/final_20261224 `
   --resume
 ```
+
+> 即使 `.env` 中开启了 `OFFICIAL_WEB_SEARCH_ENABLED=true` 或 `NOTICE_SYNC_ENABLED=true`，`run_eval.py` 也会在运行时同步覆写环境变量与 `settings` 缓存对象，并向 `QAService` 传入 `disable_web_search=True`，确保离线评测零外网污染。
 
 `AUTO` 路由策略专项评测（30 题全量，报告会输出目标/实际 `G2`、`G3` 占比与升级次数）：
 
@@ -758,12 +770,13 @@ python eval/run_eval.py \
 | `--sleep` | 真实调用每题间隔秒数，避免限流 |
 | `--seed` | Bootstrap 与抽样随机种子，默认 42 |
 
-每次运行产出：
+每次运行产出 **5 项**产物：
 
-1. `summary_table.md`：G0–G3 + A1/A2/A3 指标总表、分类正确率与 McNemar 显著性表；
-2. `stats_tests.json`：完整指标、McNemar 检验与 Recall/MRR Bootstrap 95% 置信区间；
-3. `human_review_sample.csv`：按模式与题型分层抽取 40% 样本，供人工回填 `human_label`；
-4. `predictions.jsonl`：逐题预测缓存，用于断点续跑与复现。
+1. `summary_table.md`：头部记录实验元信息（Git Commit SHA、评测时间、模型名、`official_web_search_enabled=false`、`notice_sync_enabled=false`、`judge` 模式、库内有效政策/切片/通知/Alembic 版本），主体含 G0–G3 + A1/A2/A3 + AUTO 指标总表、分类正确率、AUTO 路由分布、Rule vs LLM Judge 对照与 McNemar 显著性表；
+2. `stats_tests.json`：含 `metadata`、完整指标、McNemar 检验与 Recall/MRR Bootstrap 95% 置信区间；
+3. `error_analysis.md`：自动按模式汇总全部非“完全正确”及规则/Judge 分歧样本（问题、标准答案、关键词命中/缺失、回答摘要、Gold 证据对齐、路由/工具与 Judge 理由）；
+4. `human_review_sample.csv`：按模式与题型分层抽取 40% 样本，供人工回填 `human_label`；
+5. `predictions.jsonl`：逐题预测缓存（含断点续跑与业务键动态替换；`--resume --judge llm` 自动补评缺失 Judge 结论）。
 
 指标覆盖 SPEC 10.3：
 
@@ -796,7 +809,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 
 ### 10.6 纯 RAG vs 确定性规则引擎对照实验
 
-`eval/dataset/assistance_cases.jsonl` 收录 15 条覆盖缓考、补考、优秀学生奖学金边界条件与学分计算的复合样例（`ASSIST-01`–`ASSIST-15`），可通过 `eval/compare_rag_vs_rules.py` 进行验证与对照：
+`eval/dataset/assistance_cases.jsonl` 收录 **35 条**覆盖缓考、补考、优秀学生奖学金、转专业、休学、复学、违纪申诉、勤工助学 8 个场景边界条件与学分计算的复合样例（`ASSIST-01`–`ASSIST-35`，当前离线验证 **35/35，100.0%，平均耗时 0.644 ms**），可通过 `eval/compare_rag_vs_rules.py` 进行验证与对照：
 
 ```powershell
 # 离线验证确定性规则引擎（不连接数据库或大模型，输出 summary.md 与 results.json）
@@ -810,23 +823,25 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 
 ## 11. 数据库 Schema
 
-系统按 SPEC 第 5 节建立 15 张表（经 Alembic `0001`–`0006` 迁移管理）：
+系统建立 **17 张表**（经 Alembic `0001_initial_schema`–`0013_notice_keep_forever` 迁移管理）：
 
 1. `users`
 2. `policy_documents`
 3. `policy_relations`
-4. `policy_chunks`
-5. `notice_snapshots`
-6. `notice_chunks`
-7. `process_checklists`
-8. `qa_sessions`
-9. `qa_records`
-10. `feedbacks`
-11. `policy_rules`
-12. `policy_evaluations`
-13. `policy_evaluation_items`
-14. `personal_tasks`
-15. `personal_task_items`
+4. `policy_relation_tombstones`（手动删除版本关系墓碑，防重跑入库复活）
+5. `policy_chunks`
+6. `notice_snapshots`（含 `is_pinned`、`keep_forever`、`content_hash`）
+7. `notice_chunks`
+8. `process_checklists`
+9. `process_checklist_tombstones`（手动删除流程清单墓碑，防重跑回填）
+10. `qa_sessions`
+11. `qa_records`（含 `status`，支持断线续传与主动取消）
+12. `feedbacks`
+13. `policy_rules`
+14. `policy_evaluations`（`rule_id` 可空，支持物理删除规则后保留历史核对快照）
+15. `policy_evaluation_items`
+16. `personal_tasks`
+17. `personal_task_items`
 
 `policy_chunks.embedding`、`notice_snapshots.embedding` 与 `notice_chunks.embedding` 使用 `VECTOR(1024)`，并建立 HNSW 余弦距离索引；`policy_rules`（按 `rule_key` 唯一 `active`）与 `personal_tasks`（按 `(user_id, source_evaluation_id)` 非空唯一）均声明 PostgreSQL/SQLite 双兼容部分唯一索引。
 
@@ -847,55 +862,78 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | `GET` | `/health` | 检查 PostgreSQL、pgvector 与 BM25 索引状态 |
+| `GET` | `/health/public-stats` | 公开内容统计（无需登录） |
 | `POST` | `/auth/register` | 学生注册并返回 JWT |
 | `POST` | `/auth/login` | 学生或管理员登录并返回 JWT |
 | `GET` | `/auth/me` | 读取当前登录用户信息 |
-| `POST` | `/qa/ask` | G0–G3 同步问答（可选 `ablation: A1/A2/A3`），返回答案、引用、版本冲突、拒答标记、耗时、Token 与 Trace |
-| `POST` | `/qa/stream` | G0–G3 SSE 流式问答（同样支持可选 `ablation`） |
+| `PATCH` | `/auth/me` | 更新当前用户资料 |
+| `POST` | `/auth/change-password` | 修改当前用户密码 |
+| `POST` | `/qa/ask` | 同步政策问答（默认 `AUTO`；管理员可选 `G0`–`G3` 与 `ablation: A1/A2/A3`） |
+| `POST` | `/qa/stream` | SSE 流式政策问答 |
+| `GET` | `/qa/records/{record_id}/stream` | 续接单条问答记录的 SSE 事件流 |
+| `POST` | `/qa/records/{record_id}/cancel` | 显式停止正在生成的问答记录 |
 | `GET` | `/qa/sessions` | 当前用户历史会话列表 |
 | `GET` | `/qa/sessions/{session_id}` | 会话详情与全部问答记录 |
 | `DELETE` | `/qa/sessions/{session_id}` | 删除会话及其记录 |
 | `POST` | `/feedback` | 提交问答反馈 |
 | `GET` | `/policies` | 分页浏览/搜索政策 |
-| `GET` | `/policies/meta` | 政策分类、来源与状态等元数据 |
+| `GET` | `/policies/meta` | 政策库分类全集与版本对比清单 |
 | `GET` | `/policies/{doc_id}` | 政策详情、条款与版本关系链 |
 | `GET` | `/policies/compare` | 两份政策的条款级 Diff |
 | `GET` | `/notices` | 查询通知、指南与校历快照；`semester_only=true` 默认只看本学期通知 |
 | `GET` | `/processes` | 查询结构化办事流程清单 |
-| `POST` | `/admin/policies/upload` | 上传政策并解析/切分预览；Embedding 可用时自动向量化并返回 `embedded_chunks` |
-| `PATCH` | `/admin/policies/{doc_id}` | 编辑政策元数据 |
-| `DELETE` | `/admin/policies/{doc_id}` | 删除政策并级联清理条款、版本关系与 BM25 索引 |
-| `POST` | `/admin/processes` | 新增办事流程清单 |
-| `PATCH` | `/admin/processes/{process_id}` | 编辑办事流程清单 |
-| `DELETE` | `/admin/processes/{process_id}` | 删除办事流程清单 |
-| `POST` | `/admin/policy-relations` | 登记或修改版本关系 |
-| `POST` | `/admin/index/rebuild` | 补全向量并热重建 BM25 |
-| `POST` | `/admin/notices/refresh` | 触发通知/校历白名单刷新 |
-| `GET` | `/admin/notices/sync-status` | 通知同步状态、上次成功日期与登录会话提醒 |
-| `POST` | `/admin/notices/sync` | 立即执行通知增量/本学期全量同步 |
-| `PATCH` | `/admin/notices/{notice_id}` | 修改通知归档状态或修正元数据 |
-| `GET` | `/admin/feedbacks` | 查看学生反馈 |
-| `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈 |
-| `GET` | `/admin/health-report` | 知识库健康报告 |
 | `GET` | `/assistance/scenarios` | 查询已激活的公开核对场景目录（可匿名访问） |
 | `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取核对表单填写项配置与来源依据 |
 | `POST` | `/assistance/preview` | 实时确定性条件试算（不落库，禁止返回 `eligible`） |
 | `POST` | `/assistance/evaluations` | 保存核对报告与快照（校验本人 `qa_record_id`） |
 | `GET` | `/assistance/evaluations` | 当前用户历史核对报告列表 |
-| `GET` | `/assistance/evaluations/{id}` | 单份历史核对报告详情与来源变更提示 |
-| `DELETE` | `/assistance/evaluations/{id}` | 删除当前用户历史核对报告 |
+| `GET` | `/assistance/evaluations/{evaluation_id}` | 单份历史核对报告详情与来源变更提示 |
+| `DELETE` | `/assistance/evaluations/{evaluation_id}` | 删除当前用户历史核对报告 |
 | `POST` | `/me/tasks` | 从核对报告（幂等）或流程清单生成个人办理事项 |
 | `GET` | `/me/tasks` | 当前用户个人办理清单列表 |
-| `GET` | `/me/tasks/{id}` | 个人办理事项详情与子项进度 |
-| `PATCH` | `/me/tasks/{id}` | 更新个人办理事项状态或截止日期 |
-| `PATCH` | `/me/tasks/{id}/items/{item_id}` | 勾选/取消勾选子项并持久化 |
-| `DELETE` | `/me/tasks/{id}` | 删除当前用户个人办理事项 |
+| `GET` | `/me/tasks/{task_id}` | 个人办理事项详情与子项进度 |
+| `PATCH` | `/me/tasks/{task_id}` | 更新个人办理事项状态或截止日期 |
+| `PATCH` | `/me/tasks/{task_id}/items/{item_id}` | 勾选/取消勾选子项并持久化 |
+| `DELETE` | `/me/tasks/{task_id}` | 删除当前用户的个人办理事项 |
+| `POST` | `/admin/import/preview-file` | 解析上传文件并返回政策/通知预填信息（不落库） |
+| `POST` | `/admin/import/preview-url` | 抓取官方网页并自动提取政策/通知预填信息 |
+| `POST` | `/admin/policies/upload` | 上传政策并解析/切分预览；Embedding 可用时自动向量化 |
+| `POST` | `/admin/policies/rechunk` | 对存量政策重新清洗正文并重建条款切片 |
+| `PATCH` | `/admin/policies/{doc_id}` | 编辑政策元数据 |
+| `DELETE` | `/admin/policies/{doc_id}` | 删除政策并级联清理条款、版本关系与 BM25 索引 |
+| `POST` | `/admin/policies/{policy_id}/convert-to-notice` | 将政策文档一键转为通知快照 |
+| `GET` | `/admin/policy-relations` | 分页搜索政策版本关系 |
+| `POST` | `/admin/policy-relations` | 登记或修改版本关系 |
+| `DELETE` | `/admin/policy-relations/{relation_id}` | 删除政策版本关系并写入墓碑、重建索引 |
+| `POST` | `/admin/processes` | 新增办事流程清单 |
+| `PATCH` | `/admin/processes/{process_id}` | 编辑办事流程清单 |
+| `DELETE` | `/admin/processes/{process_id}` | 删除办事流程清单并写入墓碑 |
+| `POST` | `/admin/index/rebuild` | 补全向量并热重建 BM25 |
+| `POST` | `/admin/notices` | 新建通知快照并自动更新搜索索引 |
+| `PATCH` | `/admin/notices/{notice_id}` | 修改通知归档状态或修正元数据 |
+| `DELETE` | `/admin/notices/{notice_id}` | 删除通知快照并将来源 URL 永久拉黑 |
+| `POST` | `/admin/notices/{notice_id}/convert-to-policy` | 将通知快照一键转为政策文档 |
+| `POST` | `/admin/notices/{notice_id}/parse-image` | 强制转写指定通知的图片正文并刷新索引 |
+| `POST` | `/admin/notices/refresh` | 触发通知/校历白名单刷新 |
+| `GET` | `/admin/notices/sync-status` | 通知同步状态、上次成功日期与登录会话提醒 |
+| `POST` | `/admin/notices/sync` | 立即执行通知增量/本学期全量同步 |
+| `PATCH` | `/admin/notices/sync-sources` | 切换通知同步来源（教务处/学生处） |
+| `POST` | `/admin/notices/auth-session` | 上传并校验教务处登录会话 |
+| `POST` | `/admin/notices/semester-rollover` | 预览或执行学期通知归档与旧通知清理 |
+| `GET` | `/admin/feedbacks` | 分页查看学生反馈 |
+| `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈 |
+| `GET` | `/admin/health-report` | 知识库健康报告 |
+| `GET` | `/admin/users` | 分页查看用户 |
+| `PATCH` | `/admin/users/{user_id}` | 编辑用户资料与启用状态 |
+| `POST` | `/admin/users/{user_id}/reset-password` | 管理员重置用户密码 |
 | `GET` | `/admin/assistance/rules` | 管理端查询全部核对规则与版本状态 |
 | `POST` | `/admin/assistance/rules` | 新建规则或基于旧版复制草稿 |
-| `PATCH` | `/admin/assistance/rules/{id}` | 编辑草稿或 `needs_review` 规则 |
-| `POST` | `/admin/assistance/rules/{id}/validate` | 校验规则定义、来源与样例试算 |
-| `POST` | `/admin/assistance/rules/{id}/publish` | 同事务归档旧生效版并发布新版 |
-| `POST` | `/admin/assistance/rules/{id}/archive` | 归档指定核对规则 |
+| `PATCH` | `/admin/assistance/rules/{rule_id}` | 编辑草稿或 `needs_review` 规则 |
+| `DELETE` | `/admin/assistance/rules/{rule_id}` | 物理删除核对规则并保留历史核对报告 |
+| `POST` | `/admin/assistance/rules/{rule_id}/validate` | 校验规则定义、来源与样例试算 |
+| `POST` | `/admin/assistance/rules/{rule_id}/publish` | 同事务归档旧生效版并发布新版 |
+| `POST` | `/admin/assistance/rules/{rule_id}/archive` | 停用指定版本核对规则 |
+| `POST` | `/admin/assistance/rules/{rule_id}/enable` | 重新启用已停用版本的核对规则 |
 | `POST` | `/admin/assistance/recheck-sources` | 全量复查生效规则关联来源一致性 |
 
 鉴权请求头：
@@ -904,7 +942,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 Authorization: Bearer <access_token>
 ```
 
-> 全库共 66 个 OpenAPI 路径方法（含 20 个条件核对与个人事项端点）。`GET /policies`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 与 `GET /assistance/scenarios` 免登录开放（仅返回公开目录）；携带非法 Token 时仍返回 401。个人报告与事项接口强制登录且跨用户隔离返回 404；管理端接口强制管理员权限。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
+> 全库共 **74 个** OpenAPI 路径方法（系统与认证 7 个 + 学生端业务 27 个 + 管理端业务 40 个）。`GET /health/public-stats`、`GET /policies`、`GET /policies/meta`、`GET /policies/{doc_id}`、`GET /policies/compare`、`GET /notices`、`GET /processes` 与 `GET /assistance/scenarios` 免登录开放（仅返回公开目录）；携带非法 Token 时仍返回 401。个人报告与事项接口强制登录且跨用户隔离返回 404；管理端接口强制管理员权限。健康检查在数据库或 pgvector 异常时返回 HTTP 503，并保留结构化状态体。
 
 ---
 
@@ -916,12 +954,15 @@ Authorization: Bearer <access_token>
 
 ```powershell
 .\backend\.venv\Scripts\Activate.ps1
+$env:PYTHONUTF8 = "1"
 ruff check backend scripts eval
+pytest --collect-only -q backend/tests   # 当前 48 个测试文件，755 条用例
 pytest backend/tests
-python eval/validate_dataset.py
+python -m eval.compare_rag_vs_rules --offline   # 当前 35/35（100.0%）
+python eval/validate_dataset.py                 # 当前 0 错误 0 警告
 python eval/run_eval.py `
   --dataset eval/dataset/test_seed.jsonl `
-  --modes G0,G1,G2,G3,A1,A2,A3 `
+  --modes G0,G1,G2,G3,A1,A2,A3,AUTO `
   --limit 6 --dry-run --out eval/results/smoke_dry_run
 ```
 
