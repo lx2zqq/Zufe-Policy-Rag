@@ -62,7 +62,8 @@ Copy-Item .env.example .env
 | `NOTICE_SEMESTER_START_DATE` | 通知学期起始日期，默认 `2026-09-01`；`notice` 类型早于该日期的条目会被跳过，指南/校历不受影响 |
 | `NOTICE_SYNC_ENABLED` | 是否启用后端启动补抓与每日定时同步，默认 `true`；pytest 环境自动关闭 |
 | `NOTICE_SYNC_HOUR` | 每日定时同步的本地小时（0–23），默认 `2` |
-| `NOTICE_SYNC_ENABLED_PORTALS` | 通知同步来源，逗号分隔，仅支持 `jwc` / `xsgl`；`jwc` 始终保留，默认 `jwc`（学生处默认关闭，可在管理后台或状态文件中重新开启） |
+| `NOTICE_SYNC_ENABLED_PORTALS` | 通知同步来源，逗号分隔，仅支持 `jwc` / `xsgl` 独立开关，默认 `jwc`；**允许置空以暂停全部启动补抓与定时同步**，亦可在管理后台随时切换 |
+| `EVAL_JUDGE_PROVIDER` / `EVAL_JUDGE_MODEL` / `EVAL_JUDGE_BASE_URL` / `EVAL_JUDGE_API_KEY` | 评测裁判覆盖配置（可选）；`--judge llm` 默认自动优先异构模型 `Qwen/Qwen2.5-72B-Instruct`（SiliconFlow）或 `glm-4-flash`（Zhipu），避免同源模型自评偏差 |
 | `ZUFE_AUTH_STATE_PATH` | 教务处「校内通知」人工登录会话路径，默认 `data/auth/zufe_state.json` |
 
 > `.env` 已加入 `.gitignore`，请勿提交真实密钥。模板中的占位密码仅用于本地开发，请务必替换。Docker Compose 默认以 `APP_ENV=production` 启动后端，会校验占位 `JWT_SECRET`，未替换时容器不会通过启动检查。
@@ -249,7 +250,8 @@ python .\scripts\crawl_notices.py --full
 ```
 
 - `notice` 类型只保留 `NOTICE_SEMESTER_START_DATE` 之后的条目；列表页全部早于该日期时停止继续翻页，正文发布日期更早也会二次跳过。
-- 默认仅抓取教务处通知公告、办事指南、校历与校内通知；学生处“学生资助 / 评奖评优 / 公示公告”及首页公开新闻栏目默认关闭，可在管理后台「同步源设置」重新开启，或通过 `--portals jwc,xsgl` 临时启用。
+- 默认仅抓取教务处通知公告、办事指南、校历与校内通知；`jwc` / `xsgl` 可通过管理后台「同步源设置」或 `--portals` 独立开关（允许全部置空以暂停同步）。
+- 采集脚本内置 `NON_STUDENT_NOTICE_KEYWORDS`，自动过滤纯面向教职工/学院行政立项与考核的通知（如教学工作量核算、教师教学创新大赛、青教赛、课题/教材建设申报等），避免污染学生检索库。
 - 同一域名连续连接超时或不可达达到阈值时，本次抓取会对该域名触发熔断并直接跳过后续请求，避免重复等待超时。
 - 教务处「校内通知」需要先人工登录并保存会话（见 6.4）；会话缺失或过期时只跳过该认证栏目，公开栏目继续同步。
 - 增量采集最近 2 天：
@@ -405,7 +407,7 @@ python -m app.cli login-zufe
 
 - 默认打开教务处「校内通知」列表并跳转统一身份认证。
 - 登录成功、页面回到学校域名后，自动保存到 `ZUFE_AUTH_STATE_PATH`（默认 `data/auth/zufe_state.json`）。
-- 也可在管理后台登录弹窗中安装 `browser-extension/zufe-auth-helper` 扩展后一键获取并保存浏览器中的教务处 Cookie，或粘贴浏览器「复制为 cURL」内容手动导入。
+- 也可在管理后台登录弹窗中安装 [`browser-extension/zufe-auth-helper`](../browser-extension/zufe-auth-helper/README.md) 扩展（Chrome / Edge 免构建加载）后一键获取并保存浏览器中的教务处 Cookie，或粘贴浏览器「复制为 cURL」内容手动导入；后台「同步源设置」支持独立开关 `jwc` / `xsgl`（可全部关闭暂停同步）。
 - 可通过 `--state-path`、`--portal-url`、`--timeout 600` 覆盖默认值。
 - `data/auth/` 已加入 `.gitignore`，任何 Cookie/会话文件都不会被提交。
 
@@ -583,10 +585,10 @@ Invoke-RestMethod -Method Post -Uri "$base/admin/notices/sync" `
 | 页面 | 能力 |
 | :--- | :--- |
 | `ChatView.vue` | 年级/类别/模式控制栏；新建、回放、删除会话；G0–G3 SSE 流式回答；Agent 执行轨迹；引用徽标点击定位原文；追问快捷选项；模式、耗时、Token、版本冲突/拒答/降级标签；有用/无用反馈；移动端会话与证据抽屉 |
-| `VersionCompareView.vue` | 效力/来源/分类/关键词筛选与分页；政策详情与完整条款；废止关系链；手动双选与关系链一键对比；左右分栏新增/删除/修改高亮 |
-| `ProcessView.vue` | 分类筛选、流程卡片与详情；步骤/材料/地点/时限/依据条款；缺失字段统一浅灰标注“未在公开材料中找到” |
-| `NoticeView.vue` | 通知/指南/校历与“本学期”筛选（关闭后查看往期归档）；发布日期、抓取时间、正文摘要、原文与附件链接；校历快照侧栏 |
-| `AdminView.vue` | 知识库健康度九项指标；索引重建；通知同步状态与“立即同步通知”；教务会话过期提醒；文档上传/预览/元数据编辑；版本关系登记；通知归档状态标记与修正；学生反馈核验与备注 |
+| `VersionCompareView.vue` | 效力/来源/分类/关键词筛选与分页；政策详情与完整条款；废止关系链；手动双选与关系链一键对比；左右分栏新增/删除/修改高亮；管理员内联上传（含文件/网址自动导入）、编辑、转为通知与删除 |
+| `ProcessView.vue` | 分类筛选、11 项流程卡片与详情（含毕业与学位资格审核）；步骤/材料/地点/时限/依据条款；缺失字段统一浅灰标注“未在公开材料中找到”；管理员内联新增、编辑与删除 |
+| `NoticeView.vue` | 关键词搜索、时效范围（`本学期`默认 / `全部` / `往期归档`）与来源筛选（`全部来源` / `教务处` / `学生处`），不再面向学生展示“指南”标签；发布日期、正文、官方原文与图片/文件附件预览；校历通过顶部独立弹窗查看；管理员内联上传（含文件/网址自动导入）、编辑、转为政策与删除 |
+| `AdminView.vue` | 顶部知识库健康度九项指标、一键索引重建、通知同步状态（`jwc` / `xsgl` 独立开关、“立即同步通知”与教务会话过期提醒）；四个管理 Tab：`反馈审核`、`版本关系`、`核对规则`、`用户管理` |
 
 SSE 消费器位于 `frontend/src/api/sse.ts`，使用原生 `fetch + ReadableStream`，支持 Bearer Token、UTF-8 分片解码、粘包处理、`AbortController` 中断与 `trace / citations / clarification / token / done / error` 事件分发。`vite.config.ts` 已关闭代理超时并禁用缓存/缓冲，确保开发环境实时流式输出。
 
@@ -616,12 +618,12 @@ npm run dev
 3. 点击正文中的朱砂色 `[n]` 徽标，确认右侧对应卡片平滑滚动并高亮，外链可打开官方原文。
 4. 点击回答底部“无用”，确认反馈弹窗的问题标签与备注框可提交；点击“有用”确认显示“已反馈”。
 5. 在左侧历史会话中切换一条记录，确认回答、引用与 Trace 完整回放；新建会话回到空白提示；删除会话需二次确认。
-6. 切换 `G0 / G1 / G2 / G3` 模式各提一个问题，对比回答与 Trace 差异。
+6. 管理员切换 `AUTO / G0 / G1 / G2 / G3` 及消融模式各提一个问题，对比回答与 Trace 差异（普通学生账号不展示模式选择器）。
 7. 打开“政策版本”，筛选效力/来源/分类/关键词；打开政策详情查看条款和废止关系链。
 8. 在目录中把两份政策设为旧版/新版并开始对比，确认新增、删除、修改条款左右分栏高亮；也可在详情关系链中一键对比。
 9. 打开“办事流程”，切换分类与事项，确认缺失字段为浅灰“未在公开材料中找到”。
-10. 打开“时效通知”，切换通知/指南/校历，确认“本学期”默认开启；关闭后能查看往期归档通知。展开正文并打开附件和校历图片链接。
-11. 管理员打开“管理后台”，确认九项健康指标、BM25 同步状态、通知同步状态与上次同步时间；各 Tab 可加载文档、版本关系、通知与反馈列表，并可点击“立即同步通知”。
+10. 打开“时效通知”，确认“本学期”默认开启，切换“本学期 / 全部 / 往期归档”与来源筛选（全部来源 / 教务处 / 学生处），展开正文并打开官方原文与附件链接；在导航栏打开校历弹窗，确认校历图片可放大预览。
+11. 管理员打开“管理后台”，确认九项健康指标、BM25 同步状态、通知同步状态、`jwc` / `xsgl` 独立开关与上次同步时间；切换四个 Tab（`反馈审核`、`版本关系`、`核对规则`、`用户管理`）均可正常加载，并可在政策/流程/通知业务页验证内联编辑与网址自动导入入口。
 12. 窄屏或手机尺寸下确认问答页出现“会话/证据”抽屉入口，核心页面无横向溢出。
 
 ### 9.4 政策条件辅助核对三段演示流程
@@ -645,14 +647,15 @@ npm run dev
 
 ### 10.1 评测数据集
 
-`eval/dataset/` 提供两套可直接端到端运行的 JSONL 种子集：
+`eval/dataset/` 提供三套可直接端到端运行的 JSONL 评测集（合计 **114 题**，均绑定稳定业务键）：
 
 | 文件 | 题量 | 用途 |
 | :--- | ---: | :--- |
 | `dev_seed.jsonl` | 24 | 调试与提示词迭代 |
-| `test_seed.jsonl` | 30 | 固定测试与论文主表 |
+| `test_seed.jsonl` | 30 | 核心回归集（可回答 25 / 不可回答 5） |
+| `holdout_v1.jsonl` | 60 | 首次零调参独立盲测集（6 类 × 10 题，可回答 50 / 不可回答 10，含 7 题近义干扰题，全量 `user_slots.grade=null`） |
 
-两集合计 54 题，六类题型各 9 题：事实题、条件题、流程题、版本冲突题、时效通知题、不可回答题。题目均基于当前数据库真实政策、2020/2025 勤工助学废止链、通知/指南/校历快照构建。
+`dev_seed.jsonl` + `test_seed.jsonl` 共 54 题（六类题型各 9 题）；`holdout_v1.jsonl` 共 60 题（六类题型各 10 题）。题目均基于当前数据库真实政策、废止关系链与通知/校历快照构建。**盲测冻结纪律**：`holdout_v1.jsonl` 校验通过并单独 commit 冻结后，严禁根据盲测错题回改关键词、Prompt 或阈值重跑刷分；如发现题面标注瑕疵（如 `holdout_055` 经核实 `通知#128` 实含 CET 报名费 30 元/人），应原样保留并在报告脚注中如实说明。
 
 每题必填字段：
 
@@ -679,6 +682,7 @@ npm run dev
 ```bash
 # 激活后端虚拟环境后执行，自动读取 .env 的 DATABASE_URL
 python eval/validate_dataset.py
+python eval/validate_dataset.py eval/dataset/holdout_v1.jsonl
 
 # 纯离线只查 Schema / 唯一性 / 题型分布
 python eval/validate_dataset.py --skip-db
@@ -709,18 +713,28 @@ curl -s -X POST http://localhost:8000/api/v1/qa/ask \
 
 ### 10.3 一键评测
 
-真实评测（PowerShell，强制离线隔离，双轨 `--judge llm` + 纯规则对照）：
+真实双基准评测（PowerShell，须在干净 commit 上运行并强制离线隔离，`--judge llm` 默认自动优先选择异构裁判 `Qwen/Qwen2.5-72B-Instruct`，与纯规则双口径同表输出）：
 
 ```powershell
 # 先激活后端虚拟环境，确保 .env 中模型密钥可用
 .\backend\.venv\Scripts\Activate.ps1
 $env:PYTHONUTF8 = "1"
 $env:OFFICIAL_WEB_SEARCH_ENABLED = "false"
+
+# 1. 核心回归集（30 题）
 python eval/run_eval.py `
   --dataset eval/dataset/test_seed.jsonl `
   --modes G0,G1,G2,G3,A1,A2,A3,AUTO `
   --judge llm `
-  --out eval/results/final_20261224 `
+  --out eval/results/regression_20261224 `
+  --resume
+
+# 2. 独立盲测集（60 题，首次零调参）
+python eval/run_eval.py `
+  --dataset eval/dataset/holdout_v1.jsonl `
+  --modes G0,G1,G2,G3,A1,A2,A3,AUTO `
+  --judge llm `
+  --out eval/results/holdout_v1_20261224 `
   --resume
 ```
 
@@ -775,7 +789,7 @@ python eval/run_eval.py \
 1. `summary_table.md`：头部记录实验元信息（Git Commit SHA、评测时间、模型名、`official_web_search_enabled=false`、`notice_sync_enabled=false`、`judge` 模式、库内有效政策/切片/通知/Alembic 版本），主体含 G0–G3 + A1/A2/A3 + AUTO 指标总表、分类正确率、AUTO 路由分布、Rule vs LLM Judge 对照与 McNemar 显著性表；
 2. `stats_tests.json`：含 `metadata`、完整指标、McNemar 检验与 Recall/MRR Bootstrap 95% 置信区间；
 3. `error_analysis.md`：自动按模式汇总全部非“完全正确”及规则/Judge 分歧样本（问题、标准答案、关键词命中/缺失、回答摘要、Gold 证据对齐、路由/工具与 Judge 理由）；
-4. `human_review_sample.csv`：按模式与题型分层抽取 40% 样本，供人工回填 `human_label`；
+4. `human_review_sample.csv`：按模式与题型分层抽取 40% 样本，同时导出 `rule_label` 与 `judge_label`，供人工回填 `human_label`；
 5. `predictions.jsonl`：逐题预测缓存（含断点续跑与业务键动态替换；`--resume --judge llm` 自动补评缺失 Judge 结论）。
 
 指标覆盖 SPEC 10.3：
@@ -809,7 +823,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 
 ### 10.6 纯 RAG vs 确定性规则引擎对照实验
 
-`eval/dataset/assistance_cases.jsonl` 收录 **35 条**覆盖缓考、补考、优秀学生奖学金、转专业、休学、复学、违纪申诉、勤工助学 8 个场景边界条件与学分计算的复合样例（`ASSIST-01`–`ASSIST-35`，当前离线验证 **35/35，100.0%，平均耗时 0.644 ms**），可通过 `eval/compare_rag_vs_rules.py` 进行验证与对照：
+`eval/dataset/assistance_cases.jsonl` 收录 **35 条**覆盖缓考、补考、优秀学生奖学金、转专业、休学、复学、违纪申诉、勤工助学 8 个场景边界条件与学分计算的复合样例（`ASSIST-01`–`ASSIST-35`，当前离线验证 **35/35，100.0%，平均耗时 0.607 ms**），可通过 `eval/compare_rag_vs_rules.py` 进行验证与对照：
 
 ```powershell
 # 离线验证确定性规则引擎（不连接数据库或大模型，输出 summary.md 与 results.json）
@@ -880,7 +894,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | `GET` | `/policies/meta` | 政策库分类全集与版本对比清单 |
 | `GET` | `/policies/{doc_id}` | 政策详情、条款与版本关系链 |
 | `GET` | `/policies/compare` | 两份政策的条款级 Diff |
-| `GET` | `/notices` | 查询通知、指南与校历快照；`semester_only=true` 默认只看本学期通知 |
+| `GET` | `/notices` | 查询通知与校历快照；`exclude_calendar=true` 可排除校历，`semester_only=true` 默认只看本学期通知 |
 | `GET` | `/processes` | 查询结构化办事流程清单 |
 | `GET` | `/assistance/scenarios` | 查询已激活的公开核对场景目录（可匿名访问） |
 | `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取核对表单填写项配置与来源依据 |
@@ -917,7 +931,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | `POST` | `/admin/notices/refresh` | 触发通知/校历白名单刷新 |
 | `GET` | `/admin/notices/sync-status` | 通知同步状态、上次成功日期与登录会话提醒 |
 | `POST` | `/admin/notices/sync` | 立即执行通知增量/本学期全量同步 |
-| `PATCH` | `/admin/notices/sync-sources` | 切换通知同步来源（教务处/学生处） |
+| `PATCH` | `/admin/notices/sync-sources` | 独立开关通知同步来源（`jwc` / `xsgl`，可全关暂停同步） |
 | `POST` | `/admin/notices/auth-session` | 上传并校验教务处登录会话 |
 | `POST` | `/admin/notices/semester-rollover` | 预览或执行学期通知归档与旧通知清理 |
 | `GET` | `/admin/feedbacks` | 分页查看学生反馈 |
@@ -956,10 +970,11 @@ Authorization: Bearer <access_token>
 .\backend\.venv\Scripts\Activate.ps1
 $env:PYTHONUTF8 = "1"
 ruff check backend scripts eval
-pytest --collect-only -q backend/tests   # 当前 48 个测试文件，755 条用例
+pytest --collect-only -q backend/tests   # 当前 48 个测试文件，759 条用例
 pytest backend/tests
-python -m eval.compare_rag_vs_rules --offline   # 当前 35/35（100.0%）
+python -m eval.compare_rag_vs_rules --offline   # 当前 35/35（100.0%，平均 0.607 ms）
 python eval/validate_dataset.py                 # 当前 0 错误 0 警告
+python eval/validate_dataset.py eval/dataset/holdout_v1.jsonl  # 当前 0 错误 0 警告
 python eval/run_eval.py `
   --dataset eval/dataset/test_seed.jsonl `
   --modes G0,G1,G2,G3,A1,A2,A3,AUTO `

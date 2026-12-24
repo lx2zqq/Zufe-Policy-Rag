@@ -45,7 +45,10 @@
 ```text
 zufe-policy-rag/
 ├── docs/
-│   └── SPEC.md                     # 本规格文档（单一事实来源）
+│   ├── SPEC.md                     # 本规格文档（单一事实来源）
+│   └── OPERATIONS.md               # 部署、采集、评测与运维手册
+├── browser-extension/
+│   └── zufe-auth-helper/           # Chrome/Edge 教务处登录助手扩展（Manifest V3，免构建一键同步会话）
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                 # FastAPI 入口、CORS、生命周期（加载 BM25 索引）
@@ -60,7 +63,7 @@ zufe-policy-rag/
 │   │       ├── agent/              # 自研 Planner–Executor、7 工具注册表（含可选官网检索）、JSON Schema 校验、Trace
 │   │       └── grounding/          # 引用编号校验、来源类型标注、冲突提示与拒答判定
 │   ├── alembic/                    # 数据库迁移脚本（0001–0013）
-│   └── tests/                      # pytest 单元测试与集成测试（755 条用例 / 48 文件）
+│   └── tests/                      # pytest 单元测试与集成测试（759 条用例 / 48 文件）
 ├── frontend/
 │   └── src/
 │       ├── api/                    # axios 封装、SSE 流式消费器与 TS 接口类型
@@ -72,8 +75,8 @@ zufe-policy-rag/
 │   ├── crawl_notices.py            # 学生处/教务处公开通知与 2026-2027 校历快照采集
 │   └── ingest_corpus.py            # 核验清单批量解析、条款切分、入库与索引构建
 ├── eval/
-│   ├── dataset/                    # 54 题业务键绑定种子集（dev_seed.jsonl / test_seed.jsonl）与 35 题条件核对边界集（assistance_cases.jsonl）
-│   ├── run_eval.py                 # G0–G3 / AUTO 及 3 组消融一键评测 CLI（强制离线隔离、双轨评分与 error_analysis.md）
+│   ├── dataset/                    # 114 题双基准集（dev_seed 24 / test_seed 30 核心回归 / holdout_v1 60 独立盲测）与 35 题条件核对边界集（assistance_cases.jsonl）
+│   ├── run_eval.py                 # G0–G3 / AUTO 及 3 组消融一键评测 CLI（离线隔离、异构裁判/纯规则双轨评分、rule_label/judge_label 导出与 error_analysis.md）
 │   ├── validate_dataset.py         # Schema 与数据库 ID/业务键漂移一致性校验
 │   ├── compare_rag_vs_rules.py     # 确定性规则引擎离线校验及与纯 RAG 对照实验
 │   ├── calc_kappa.py               # 人工复核 Cohen's kappa 计算
@@ -106,7 +109,7 @@ zufe-policy-rag/
 4. **双通道隔离与冲突裁决**：
    - 学生处、教务处与学校官网公开通知、办事指南单独写入 `notice_snapshots` 表，不混入 `policy_chunks`。
    - 回答中每条证据必须标注来源类型（`正式政策` / `时效通知` / `办事指南` / `校历` / `官网实时检索`），通知类证据必须展示 `fetched_at` 抓取时间与可用附件链接；`官网实时检索` 仅在开启 `OFFICIAL_WEB_SEARCH_ENABLED=true` 且非离线评测时作为本地无依据兜底。
-   - 通知支持 `is_pinned` 置顶与 `keep_forever` 长期保留解耦、单条删除拉黑防复抓，以及管理端政策/通知双向互转。
+   - 通知支持 `is_pinned` 置顶与 `keep_forever` 长期保留解耦、单条删除拉黑防复抓、`jwc` / `xsgl` 独立同步源开关（默认 `jwc`，允许置空暂停全部定时与启动同步）、纯教职工/学院行政非学生通知自动过滤、教务处会话复用（Playwright 或 `browser-extension/zufe-auth-helper` Chrome/Edge 扩展）、文件/网址自动导入预览（`preview-url`）以及政策/通知双向互转与业务页内联维护。学生端面向界面不再单独暴露“指南”标签（后端 `notice_type="guide"` 仅作采集兼容并映射展示为“通知”，校历经独立弹窗查看）。
    - **冲突裁决**：正式制度与时效通知冲突时，以正式制度为准并明确提示差异；通知中的截止日期、办理地点仅作当年办理参考，不上升为长期政策条款。
 
 ## 5. 数据库 Schema 规格（PostgreSQL 16 + pgvector，17 张表）
@@ -148,7 +151,7 @@ zufe-policy-rag/
    $$\text{RRF}(d) = \sum_{r \in \{\text{bm25}, \text{vector}\}} \frac{1}{60 + \text{rank}_r(d)}$$
 5. **精排（Rerank）**：调用 `bge-reranker-v2-m3` 对 Top-15 打分重排；API 异常时自动降级为 DeepSeek 列表式重排。
 6. **MMR 去重、通知补全与 Token 预算裁剪**：对精排结果应用最大边际相关性（MMR，$\lambda = 0.7$）降低同文档高度重复片段，按预设 Token 预算裁剪。通知通道基于 `NoticeChunk` 多切片检索，执行首段补全、校历展开与 `NoticeSnapshot.attachment_links` 批量水合透传至 `Evidence.to_prompt_block()`（输出 `附件链接：...`）。
-7. **受控往期归档回退与可选官网兜底**：默认仅查活跃通知（`is_expired = false` 或 `keep_forever = true`）；若未命中高置信度正式政策、不含当期时间词且非校历查询，且活跃通知最高重排分 `< 0.75`，可按业务触发词触发往期归档回退——仅当归档候选同时满足 `rerank_score >= max(0.60, active_top_score + 0.20)` 时最多捞回 2 条并强制标注往期归档。当开启 `OFFICIAL_WEB_SEARCH_ENABLED=true` 且非离线评测时，Agent 在本地政策与往期通知均无依据后可调用一次官网公开页面实时检索（限定 `www/jwc/xsgl/open.zufe.edu.cn`）。
+7. **受控往期归档回退与可选官网兜底**：默认仅查活跃通知（`is_expired = false` 或 `keep_forever = true`）；若未命中高置信度正式政策、不含当期时间词且非校历查询，且活跃通知最高重排分 `< 0.75`，可按通用结构/问法线索触发往期归档回退（如流程、步骤、材料、办理、申请、模板等通用词，避免针对特定评测题的特化主题词）——仅当归档候选同时满足 `rerank_score >= max(0.60, active_top_score + 0.20)` 时最多捞回 2 条并强制标注往期归档；合规引用归档通知并附带往期归档提示时不触发误拒答。当开启 `OFFICIAL_WEB_SEARCH_ENABLED=true` 且非离线评测时，Agent 在本地政策与往期通知均无依据后可调用一次官网公开页面实时检索（限定 `www/jwc/xsgl/open.zufe.edu.cn`）。
 
 ### 6.2 引用校验与风控（Citation Grounding）
 
@@ -178,6 +181,7 @@ zufe-policy-rag/
 
 - **状态对象（`AgentState`）**：维护 `question`、`slots`、`evidence_pool`（`MAX_EVIDENCE_ITEMS = 16`、`DEFAULT_TOKEN_BUDGET = 4500`）、`token_budget_remaining`、`step_count`、`clarification_asked`、`trace_steps`、`final_ready`。
 - **步数上限**：`max_steps = 6`。每步由 Planner 输出严格 JSON（`thought`, `action`, `tool_name`, `tool_args`, `evidence_sufficient`），经 JSON Schema 校验后交由 Executor 执行并归一化结果写入 `evidence_pool` 与 `trace_steps`。
+- **首轮活跃通知护栏**：非历史类通知查询首轮调用 `search_notices_and_calendar` 时默认强制 `only_active = true`，避免在未核查当前活跃通知前过早召回往期过期通知。
 - **跨通道与摘要防盲区**：Planner 视角下通知条目保留最高 `800` 字摘要与 `attachment_links`（政策条目保持 `180` 字预览）；若证据池尚无通知证据，高置信度通知（最多 3 条，分值 `>= 0.60`）允许跨通道置换低分政策条文避免饿死；同主题存在多年级现行政策且 `slots.grade` 为空时禁止首次 `search_policy` 用 `doc_id` 锁死单一版本。
 - **单次追问规则**：若 `grade` 或 `student_type` 缺失且确实影响适用版本，且 `clarification_asked == False`，调用 `ask_clarification`；若用户追问后仍未明确，则给出分情况条件式回答，不再二次追问。
 - **失败回退**：若 Planner 连续 2 次输出非法 JSON、工具参数校验失败或超过步数上限仍未收敛，自动回退到 **G2 固定流水线** 完成回答，并在 `trace_json` 记录 `fallback_to_g2 = true`（`AUTO` 升级路径下禁止 `G3 -> G2` 回环）。
@@ -258,7 +262,7 @@ zufe-policy-rag/
 | `POST` | `/admin/notices/refresh` | 触发白名单栏目通知/校历快照刷新 |
 | `GET` | `/admin/notices/sync-status` | 通知同步状态（上次同步/成功日期/新增更新数/`auth_expired`） |
 | `POST` | `/admin/notices/sync` | 立即执行通知增量或本学期全量同步 |
-| `PATCH` | `/admin/notices/sync-sources` | 切换通知同步来源（教务处/学生处） |
+| `PATCH` | `/admin/notices/sync-sources` | 独立开关通知同步来源（`jwc` / `xsgl`，可全关暂停同步） |
 | `POST` | `/admin/notices/auth-session` | 上传并校验教务处登录会话 |
 | `POST` | `/admin/notices/semester-rollover` | 预览或执行学期通知归档与旧通知清理 |
 | `GET` | `/admin/feedbacks` | 分页查看学生反馈列表 |
@@ -285,14 +289,14 @@ zufe-policy-rag/
    - 右侧**原文溯源侧边栏**：点击 `[1]` 自动滚动并高亮对应条款卡片，显示文档名称、文号、效力标签（绿色“现行有效”/灰色“已废止”/橙色“时效通知 · 抓取于 YYYY-MM-DD”）和官方原文链接。
    - 触发追问时，气泡下方渲染快捷年级/类别选项按钮，点击即自动续答。
 2. **政策库与版本对比页（`VersionCompareView.vue`）**：支持按效力状态筛选政策、查看废止关系链，以及左右分栏的条款级 Diff 对比。
-3. **办事流程与时效通知页（`ProcessView.vue` / `NoticeView.vue`）**：卡片化展示常见事项（奖助学金、勤工助学、缓考、学籍异动等）的结构化清单（步骤/材料/地点/时限/依据条款）与最新通知快照、2026–2027 校历；通知页默认开启“本学期”筛选，关闭后展示往期归档。
-4. **管理后台（`AdminView.vue`）**：单管理员登录后提供文档上传替换、元数据与版本关系编辑、一键索引重建、通知快照刷新与“立即同步通知”、同步状态与教务处会话过期提醒、反馈审核和知识库健康度仪表盘。
+3. **办事流程与时效通知页（`ProcessView.vue` / `NoticeView.vue`）**：流程页卡片化展示 11 项常见事项（奖助学金、勤工助学、缓考、学籍异动、毕业与学位资格审核等）的结构化清单（步骤/材料/地点/时限/依据条款）；通知页提供关键词搜索、时效范围（`本学期`默认 / `全部` / `往期归档`）与来源筛选（`全部来源` / `教务处` / `学生处`），不再面向学生展示“指南”标签；校历通过独立弹窗（`CalendarDialog`）放大预览。管理员可在政策页、流程页与通知页直接执行内联上传/新增（支持文件与网址自动导入）、编辑、删除及政策/通知双向互转。
+4. **管理后台（`AdminView.vue`）**：单管理员登录后顶部展示知识库健康度九项指标、一键索引重建、通知同步状态（含 `jwc` / `xsgl` 独立开关、“立即同步通知”与教务处登录会话弹窗 / Chrome·Edge 扩展接入），下方聚焦四个管理 Tab：`反馈审核`、`版本关系`、`核对规则`、`用户管理`。
 
 ## 10. G0–G3 实验与消融评测规格（Eval Harness）
 
 ### 10.1 评测数据集与防漂移规范
 
-- 当前固定种子集共 **54 题**（`dev_seed.jsonl` 24 题 / `test_seed.jsonl` 30 题，覆盖 6 类题型各 9 题）；后续可按比例扩充至 200–240 题。另附 `assistance_cases.jsonl` **35 条**确定性条件核对复合边界样例。
+- 当前问答评测采用**双基准**口径，总计 **114 题**（均绑定业务键防漂移）：`dev_seed.jsonl` **24 题**（开发调试）、`test_seed.jsonl` **30 题**（核心回归集，可回答 25 / 不可回答 5）与 `holdout_v1.jsonl` **60 题**（首次零调参独立盲测集，6 类题型 × 10 题，可回答 50 / 不可回答 10，含 7 题近义干扰不可回答题，全量 `user_slots.grade=null`）。盲测集冻结提交后严禁根据错题回改关键词、Prompt 或阈值重跑刷分；事后核查发现的题面标注瑕疵（如 `holdout_055`：原标不可回答，实核 `通知#128`《浙江财经大学教务指南（2026）》第 22–23 切片含 CET 报名考试费 30 元/人）须原样保留并在报告脚注中透明交代。另附 `assistance_cases.jsonl` **35 条**确定性条件核对复合边界样例。
 - 每题 JSONL 必填字段：`id`, `question`, `category`, `user_slots`, `gold_answer`, `gold_clauses`, `expected_source_type`, `is_answerable`。
 - **业务键解耦防漂移**：支持 `gold_doc_numbers`、`gold_source_urls`、`gold_notice_urls`、`forbidden_doc_numbers`、`forbidden_source_urls`（与旧数字 ID 兼容）；`validate_dataset.py` 强制校验业务键与数字 ID 是否一致，真实评测时由 `run_eval.py` 按业务键权威替换数字 ID。
 
@@ -316,12 +320,14 @@ zufe-policy-rag/
 ### 10.3 评测指标、双轨评分与统计检验
 
 - **检索维度**：`Recall@k`、`MRR@k`、多证据覆盖率。
-- **回答与引用维度**：双轨评分（纯规则 `keyword/bigram F1` 与可选 `--judge llm` 语义判定同表对照，记录分歧数与一致率），人工抽样 30–50% 复核并计算 **Cohen's kappa**；引用准确率、引用覆盖率与无效引用率。每次评测自动生成 **`error_analysis.md`**，逐条输出非“完全正确”及规则/Judge 分歧样本。
+- **回答与引用维度**：双轨评分（纯规则 `keyword/bigram F1` 与可选 `--judge llm` 语义判定同表对照，记录分歧数与一致率）；`--judge llm` 自动按异构优先级选择裁判模型（SiliconFlow `Qwen/Qwen2.5-72B-Instruct` → Zhipu `glm-4-flash` → 同源回退，支持 `EVAL_JUDGE_*` 环境变量覆盖）并按 `is_answerable` 拆分可回答/不可回答评分标准，避免同源模型自评偏差与拒答误判。人工抽样 40% 导出 `human_review_sample.csv`（同时含 `rule_label` 与 `judge_label`），经 `eval/calc_kappa.py` 计算 **Cohen's kappa**；引用准确率、引用覆盖率与无效引用率。每次评测自动生成 **`error_analysis.md`**，逐条输出非“完全正确”及规则/Judge 分歧样本。
 - **版本与时效维度**：旧版误用率、版本冲突处理正确率、旧版状态问答正确率；当年通知命中率、来源类型标注准确率、过期信息误用率；不可回答题拒答正确率、误答率、误拒答率。
 - **Agent 与效率维度**：工具选择准确率、参数准确率、冗余调用率；平均时延、P95 时延、单次 Token 成本。
 - **显著性检验**：配对正确率采用 **McNemar 检验**，Recall/MRR 采用 **Bootstrap 95% 置信区间**。
 
 ## 11. 规格驱动分阶段研发路线图（SDD Phase Plan）
+
+> 注：下表保留立项初期分阶段交付记录；当前已演进实现的最终规格（17 张表、74 个端点、7 个工具、6 步上限、11 项流程、8 个核对场景、114 题双基准评测）以上文第 2–10 节为准。
 
 每个阶段均须在 Claude Code 中严格对照 `docs/SPEC.md` 实现，并通过本阶段验收门禁后才可进入下一阶段：
 
