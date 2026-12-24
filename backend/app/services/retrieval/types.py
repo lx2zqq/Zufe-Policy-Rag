@@ -346,6 +346,7 @@ class Evidence:
     notice_id: int | None = None
     notice_chunk_id: int | None = None
     source_portal: str | None = None
+    attachment_links: list[Any] = field(default_factory=list)
 
     def to_citation(self, excerpt_length: int | None = None) -> dict[str, Any]:
         excerpt = _format_citation_excerpt(self.content, excerpt_length)
@@ -395,8 +396,34 @@ class Evidence:
             lines.append(
                 "来源：学校官网公开页面实时检索（未入本地核验库，请以学校最新正式通知为准）"
             )
+        attachments_line = _format_attachment_links_line(self.attachment_links)
+        if attachments_line:
+            lines.append(f"附件链接：{attachments_line}")
         lines.append(f"内容：{self.content}")
         return "\n".join(lines)
+
+
+def _format_attachment_links_line(links: list[Any]) -> str | None:
+    """格式化通知附件链接供生成模型可见，兼容 dict 与 str 两种形态。"""
+
+    if not links:
+        return None
+    parts: list[str] = []
+    for entry in links:
+        if isinstance(entry, dict):
+            name = str(entry.get("name") or "").strip()
+            url = str(entry.get("url") or "").strip()
+            if name and url:
+                parts.append(f"{name}（{url}）")
+            elif url:
+                parts.append(url)
+            elif name:
+                parts.append(name)
+        elif isinstance(entry, str):
+            text = entry.strip()
+            if text:
+                parts.append(text)
+    return "；".join(parts) if parts else None
 
 
 @dataclass(slots=True)
@@ -431,7 +458,9 @@ class RetrievalCandidate:
     notice_id: int | None = None
     notice_chunk_id: int | None = None
     source_portal: str | None = None
+    attachment_links: list[Any] = field(default_factory=list)
     embedding: list[float] | None = None
+    attachment_links: list[Any] = field(default_factory=list)
     vector_score: float | None = None
     bm25_score: float | None = None
     rrf_score: float = 0.0
@@ -458,6 +487,7 @@ class RetrievalCandidate:
             notice_id=self.notice_id,
             notice_chunk_id=self.notice_chunk_id,
             source_portal=self.source_portal,
+            attachment_links=list(self.attachment_links),
         )
 
 

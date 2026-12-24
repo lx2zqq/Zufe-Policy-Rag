@@ -49,7 +49,7 @@ NOTICE_VECTOR_TOP_K = 20
 NOTICE_BM25_TOP_K = 20
 NOTICE_RERANK_MIN_SCORE = 0.1
 NOTICE_POLICY_QUERY_MIN_SCORE = 0.5
-ARCHIVE_FALLBACK_ACTIVE_CONFIDENCE_THRESHOLD = 0.35
+ARCHIVE_FALLBACK_ACTIVE_CONFIDENCE_THRESHOLD = 0.75
 ARCHIVE_FALLBACK_MIN_RERANK_SCORE = 0.6
 ARCHIVE_FALLBACK_MIN_VECTOR_SCORE = 0.65
 ARCHIVE_FALLBACK_MIN_BM25_SCORE = 2.0
@@ -87,6 +87,15 @@ ARCHIVE_FALLBACK_KEYWORDS = (
     "安排",
     "证明",
     "成绩单",
+    "发放",
+    "领取",
+    "退换",
+    "购买",
+    "征订",
+    "放假",
+    "调休",
+    "地点",
+    "教材",
 )
 POLICY_RERANK_MIN_SCORE = 0.1
 # 整库最高分都只是擦边弱相关时不触发低分保底捞回，避免把噪声扩进候选池。
@@ -1032,8 +1041,42 @@ class HybridRetriever:
         )
         trace.update(completion_trace)
         trimmed = trim_by_token_budget(completed, budget=NOTICE_TOKEN_BUDGET)
+        await self._hydrate_notice_attachments(trimmed)
         trace["final_candidates"] = len(trimmed)
         return trimmed, trace
+
+    async def _hydrate_notice_attachments(
+        self,
+        candidates: list[RetrievalCandidate],
+    ) -> None:
+        """为缺失附件元数据的通知候选（如 BM25 命中）批量补齐 attachment_links。"""
+
+        if self.session is None or not candidates:
+            return
+        missing_ids = sorted(
+            {
+                candidate.notice_id
+                for candidate in candidates
+                if candidate.notice_id is not None and not candidate.attachment_links
+            }
+        )
+        if not missing_ids:
+            return
+        rows = (
+            await self.session.execute(
+                select(NoticeSnapshot.id, NoticeSnapshot.attachment_links).where(
+                    NoticeSnapshot.id.in_(missing_ids)
+                )
+            )
+        ).all()
+        attachments_by_id = {
+            int(notice_id): list(links or []) for notice_id, links in rows
+        }
+        for candidate in candidates:
+            if candidate.notice_id is not None and not candidate.attachment_links:
+                candidate.attachment_links = list(
+                    attachments_by_id.get(candidate.notice_id, [])
+                )
 
     async def _complete_notice_chunk_context(
         self,
@@ -1718,6 +1761,7 @@ def _candidate_from_notice_chunk(
         notice_chunk_id=chunk.id,
         source_portal=notice.source_portal,
         embedding=_as_float_list(chunk.embedding),
+        attachment_links=list(notice.attachment_links or []),
     )
 
 
@@ -1741,6 +1785,7 @@ def _candidate_from_notice_chunk_row(
         notice_id=chunk.notice_id,
         notice_chunk_id=chunk.id,
         source_portal=template.source_portal,
+        attachment_links=list(template.attachment_links),
     )
 
 

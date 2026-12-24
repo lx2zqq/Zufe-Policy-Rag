@@ -51,6 +51,7 @@ from app.services.qa.process_matcher import (
     match_process_checklists,
 )
 from app.services.retrieval.hybrid_retriever import (
+    ARCHIVE_FALLBACK_MIN_RERANK_SCORE,
     ARCHIVE_FALLBACK_POLICY_CONFIDENCE_THRESHOLD,
     HybridRetriever,
     _has_current_period_marker,
@@ -262,6 +263,57 @@ class ToolRegistry:
                 allow_eviction=True,
             )
         if result.tool_name == "search_notices_and_calendar":
+            has_any_notice = any(item.notice_id is not None for item in state.evidence_pool)
+            if not has_any_notice:
+                high_conf_notices = [
+                    item
+                    for item in result.evidence
+                    if (
+                        item.rerank_score
+                        if item.rerank_score is not None
+                        else item.score
+                    )
+                    >= ARCHIVE_FALLBACK_MIN_RERANK_SCORE
+                ][:3]
+                if high_conf_notices:
+                    high_keys = {_evidence_key(item) for item in high_conf_notices}
+                    rest = [
+                        item
+                        for item in result.evidence
+                        if _evidence_key(item) not in high_keys
+                    ]
+                    high_report = state.add_evidence_with_report(
+                        high_conf_notices,
+                        priority=EVIDENCE_PRIORITY_SUPPLEMENT,
+                        source_tool="search_notices_and_calendar",
+                        exact_read=False,
+                        allow_eviction=True,
+                        allow_cross_channel_eviction=True,
+                    )
+                    if not rest:
+                        return high_report
+                    rest_report = state.add_evidence_with_report(
+                        rest,
+                        priority=EVIDENCE_PRIORITY_SUPPLEMENT,
+                        source_tool="search_notices_and_calendar",
+                        exact_read=False,
+                        allow_eviction=True,
+                        allow_cross_channel_eviction=False,
+                    )
+                    return EvidenceAddReport(
+                        added_count=high_report.added_count + rest_report.added_count,
+                        already_in_pool_count=(
+                            high_report.already_in_pool_count
+                            + rest_report.already_in_pool_count
+                        ),
+                        replaced_count=(
+                            high_report.replaced_count + rest_report.replaced_count
+                        ),
+                        dropped_count=high_report.dropped_count + rest_report.dropped_count,
+                        truncation_reason=(
+                            high_report.truncation_reason or rest_report.truncation_reason
+                        ),
+                    )
             return state.add_evidence_with_report(
                 result.evidence,
                 priority=EVIDENCE_PRIORITY_SUPPLEMENT,
@@ -684,10 +736,13 @@ async def _search_notices_and_calendar(
 
     data_items = []
     for item in evidence:
+        item_attachments = list(attachments.get(item.notice_id or 0, []))
+        if not item.attachment_links and item_attachments:
+            item.attachment_links = item_attachments
         data_items.append(
             {
                 **_evidence_summary(item),
-                "attachment_links": attachments.get(item.notice_id or 0, []),
+                "attachment_links": item_attachments,
                 "is_expired": item.is_expired,
             }
         )
@@ -1221,6 +1276,7 @@ def _compact_notice_item(item: dict[str, Any]) -> dict[str, Any]:
         "source_type": item.get("source_type"),
         "clause_number": item.get("clause_number"),
         "source_url": item.get("source_url"),
+        "excerpt": _truncate_value(item.get("excerpt"), limit=200),
         "attachment_links": _compact_attachment_links(links),
         "is_expired": item.get("is_expired"),
     }

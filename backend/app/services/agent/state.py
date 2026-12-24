@@ -221,6 +221,7 @@ class AgentState:
         exact_read: bool = False,
         is_anchored: bool = False,
         allow_eviction: bool = False,
+        allow_cross_channel_eviction: bool = False,
         max_items: int | None = None,
         max_tokens: int | None = None,
         anchor_doc_ids: set[int] | None = None,
@@ -359,6 +360,20 @@ class AgentState:
                     -entry[0],
                 )
             )
+            if allow_cross_channel_eviction and item.notice_id is not None:
+                eligible_indices = {entry[0] for entry in eligible}
+                cross_policy = [
+                    (idx, existing, self._meta_for(existing))
+                    for idx, existing in enumerate(self.evidence_pool)
+                    if idx not in eligible_indices and existing.doc_id is not None
+                ]
+                cross_policy.sort(
+                    key=lambda entry: (
+                        entry[1].score,
+                        -entry[2].insert_seq,
+                    )
+                )
+                eligible.extend(cross_policy)
             victims: list[tuple[int, Evidence, EvidenceMeta]] = []
             freed_tokens = 0
             for candidate_victim in eligible:

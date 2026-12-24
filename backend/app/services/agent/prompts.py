@@ -11,6 +11,8 @@ from app.services.retrieval.entity_aliases import resolved_entity_aliases
 
 POLICY_CATALOG_LIMIT = 120
 SCHOOL_TITLE_PREFIX = "浙江财经大学"
+POLICY_PLANNER_EXCERPT_LIMIT = 180
+NOTICE_PLANNER_EXCERPT_LIMIT = 800
 
 PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner。
 你只能选择一个动作：
@@ -73,6 +75,7 @@ PLANNER_SYSTEM_PROMPT = """你是浙江财经大学政策问答系统的 Planner
 - 调用 search_policy 前先扫一眼 policy_catalog：用户使用口语或简称提问
   （如“保研”“挂科”“换专业”“期末生病考不了”“宿舍规定”等）时，
   主动识别目录中对应的正式政策文件，并在调用 search_policy 时传入 doc_id 锁定该文件；
+- 若 policy_catalog 中同一主题存在按年级区分的多份现行文件（如含具体年级与通用版）且 slots.grade 为空，禁止在首次 search_policy 中用 doc_id 锁死单一版本，应不传 doc_id 跨版本检索并在回答中区分适用年级。
 - 调用 search_policy 时，把口语表达自动改写为高校正式公文检索词
   （展开为对应制度名称与核心概念），不要只用极短口语直接检索。
 - 同一文档需要读取多条条款时，必须合并到单次 get_policy_clauses 调用中
@@ -100,6 +103,11 @@ def build_planner_messages(
     evidence_summary: list[dict[str, Any]] = []
     for item in state.evidence_pool[:20]:
         meta = state.get_evidence_meta(item)
+        excerpt_limit = (
+            NOTICE_PLANNER_EXCERPT_LIMIT
+            if item.notice_id is not None
+            else POLICY_PLANNER_EXCERPT_LIMIT
+        )
         entry: dict[str, Any] = {
             "index": item.index,
             "doc_id": item.doc_id,
@@ -109,11 +117,13 @@ def build_planner_messages(
             "status": item.status,
             "source": meta.source_tool if meta else "unknown",
             "content_length": len(item.content),
-            "excerpt": item.content[:180],
+            "excerpt": item.content[:excerpt_limit],
         }
+        if item.attachment_links:
+            entry["attachment_links"] = list(item.attachment_links[:5])
         if meta and meta.exact_read:
             entry["exact_read"] = True
-        if len(item.content) > 180:
+        if len(item.content) > excerpt_limit:
             entry["excerpt_truncated"] = True
         evidence_summary.append(entry)
     optional_obs_keys = (
