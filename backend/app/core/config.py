@@ -126,7 +126,7 @@ class Settings(BaseSettings):
     official_web_search_timeout_seconds: float = Field(default=10.0, gt=0)
     official_web_search_max_results: int = Field(default=5, ge=1, le=20)
 
-    # 通知同步：学期起始日期、每日定时与教务处人工登录会话路径。
+    # 通知同步：兼容旧配置保留学期起始日；归档边界已统一按 9 月 1 日学年自动推导。
     notice_semester_start_date: date = date(2026, 9, 1)
     notice_sync_enabled: bool = True
     notice_sync_hour: int = Field(default=2, ge=0, le=23)

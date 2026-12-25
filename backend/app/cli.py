@@ -8,7 +8,7 @@
     python -m app.cli parse-image-notices [--limit 50] [--force]
     python -m app.cli login-zufe [--state-path data/auth/zufe_state.json]
     python -m app.cli sync-notices [--full-semester | --since-days 2 | --since-date 2026-12-01]
-    python -m app.cli rollover-notices [--current-start 2026-09-01] [--archive-start 2026-02-20] [--apply]
+    python -m app.cli rollover-notices [--academic-year 2026-2027] [--archive-only | --archive-start 2026-02-20] [--apply]
     python -m app.cli reparse-policies --manifest data/manifests/reparse_manifest.json
     python -m app.cli refresh-student-types [--dry-run]
     python -m app.cli seed-policy-rules [--dry-run] [--activate]
@@ -194,8 +194,10 @@ def _parse_date_argument(value: str) -> date:
 
 
 async def _run_rollover_notices(
-    current_start: date,
+    current_start: date | None,
     archive_start: date | None,
+    academic_year: str | None,
+    archive_only: bool,
     apply: bool,
 ) -> int:
     from app.services.admin.notice_lifecycle import (
@@ -211,20 +213,24 @@ async def _run_rollover_notices(
                     db,
                     current_semester_start=current_start,
                     archive_before=archive_start,
+                    academic_year=academic_year,
+                    archive_only=archive_only,
                 )
             else:
                 stats = await preview_semester_rollover(
                     db,
                     current_semester_start=current_start,
                     archive_before=archive_start,
+                    academic_year=academic_year,
+                    archive_only=archive_only,
                 )
         except NoticeLifecycleError as exc:
             await db.rollback()
-            print(f"学期清理失败：{exc}", file=sys.stderr)
+            print(f"学年归档与清理失败：{exc}", file=sys.stderr)
             return 1
         except Exception as exc:
             await db.rollback()
-            print(f"学期清理异常：{exc}", file=sys.stderr)
+            print(f"学年归档与清理异常：{exc}", file=sys.stderr)
             return 1
 
     print(stats.render_report())
@@ -599,19 +605,29 @@ def main() -> None:
 
     rollover_parser = subparsers.add_parser(
         "rollover-notices",
-        help="预览或执行学期通知归档与旧通知清理",
+        help="预览或执行学年通知归档与旧通知清理",
+    )
+    rollover_parser.add_argument(
+        "--academic-year",
+        default=None,
+        help="目标当前学年（如 2026-2027）；省略时按 --current-start 或今日自动推导",
     )
     rollover_parser.add_argument(
         "--current-start",
         type=_parse_date_argument,
-        default=settings.notice_semester_start_date,
-        help=f"本学期起始日，默认 {settings.notice_semester_start_date.isoformat()}",
+        default=None,
+        help="目标学年起始日（兼容参数）；省略时按当前学年 9 月 1 日推导",
     )
     rollover_parser.add_argument(
         "--archive-start",
         type=_parse_date_argument,
         default=None,
-        help="上学期起始日；省略时直接清理早于本学期起始日的通知",
+        help="历史删除截止日；早于该日期的往学年通知将删除，其余往学年通知归档",
+    )
+    rollover_parser.add_argument(
+        "--archive-only",
+        action="store_true",
+        help="仅将往学年通知与旧校历归档，不删除任何通知记录",
     )
     rollover_parser.add_argument(
         "--apply",
@@ -721,6 +737,8 @@ def main() -> None:
                 _run_rollover_notices(
                     args.current_start,
                     args.archive_start,
+                    args.academic_year,
+                    args.archive_only,
                     args.apply,
                 )
             )

@@ -735,16 +735,17 @@ async def test_notices_three_state_filters_and_locate(
             attachment_links=[],
             is_expired=False,
         )
-        past_active = NoticeSnapshot(
-            title="往期未过期通知",
+        past_keep = NoticeSnapshot(
+            title="长期保留的往期通知",
             source_portal="jwc",
             notice_type="notice",
             source_url="https://jwc.zufe.edu.cn/state-past.htm",
             publish_date=date(2025, 3, 1),
             fetched_at=datetime(2025, 3, 1, tzinfo=UTC),
-            content="往期未过期正文",
+            content="长期保留正文",
             attachment_links=[],
             is_expired=False,
+            keep_forever=True,
         )
         expired_recent = NoticeSnapshot(
             title="近期过期通知",
@@ -768,11 +769,11 @@ async def test_notices_three_state_filters_and_locate(
             attachment_links=[],
             is_expired=True,
         )
-        session.add_all([current, past_active, expired_recent, expired_old])
+        session.add_all([current, past_keep, expired_recent, expired_old])
         await session.commit()
         ids = {
             "current": current.id,
-            "past_active": past_active.id,
+            "past_keep": past_keep.id,
             "expired_recent": expired_recent.id,
             "expired_old": expired_old.id,
         }
@@ -784,8 +785,12 @@ async def test_notices_three_state_filters_and_locate(
         )
         assert semester.status_code == 200
         semester_body = semester.json()
-        assert [item["id"] for item in semester_body["items"]] == [ids["current"]]
+        assert [item["id"] for item in semester_body["items"]] == [
+            ids["current"],
+            ids["past_keep"],
+        ]
         assert semester_body["semester_start_date"] == "2026-09-01"
+        assert semester_body["current_academic_year"] == "2026-2027"
 
         all_notices = await client.get(
             "/api/v1/notices",
@@ -808,6 +813,10 @@ async def test_notices_three_state_filters_and_locate(
         )
         assert archive.status_code == 200
         archive_body = archive.json()
+        active_ids = {item["id"] for item in semester_body["items"]}
+        archived_ids = {item["id"] for item in archive_body["items"]}
+        assert active_ids.isdisjoint(archived_ids)
+        assert active_ids | archived_ids == set(ids.values())
         assert archive_body["total"] == 2
         assert [item["id"] for item in archive_body["items"]] == [
             ids["expired_recent"],

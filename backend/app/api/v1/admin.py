@@ -146,6 +146,10 @@ from app.services.ingestion.zufe_auth import (
 )
 from app.services.llm import LLMClients
 from app.services.llm.client import LLMError
+from app.services.notice_academic_year import (
+    current_academic_year,
+    resolve_notice_academic_year,
+)
 from app.services.retrieval.bm25_index import bm25_index
 
 logger = logging.getLogger(__name__)
@@ -198,6 +202,7 @@ def _notice_item(notice: NoticeSnapshot) -> NoticeListItem:
         fetched_at=notice.fetched_at,
         content=notice.content,
         attachment_links=list(notice.attachment_links or []),
+        academic_year=notice.academic_year,
         is_expired=notice.is_expired,
         is_pinned=notice.is_pinned,
         keep_forever=notice.keep_forever,
@@ -1122,6 +1127,7 @@ def _sync_status_response(
         running=service.is_running,
         auth_state_exists=service.auth_state_exists(),
         semester_start_date=settings.notice_semester_start_date,
+        current_academic_year=current_academic_year(),
         sync_enabled=settings.notice_sync_enabled,
         message=message,
         warnings=warnings or [],
@@ -1247,6 +1253,12 @@ async def create_notice(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require_admin),
 ) -> NoticeUpdateResponse:
+    if payload.keep_forever and payload.is_expired:
+        raise AppError(
+            422,
+            "CONFLICTING_NOTICE_FLAGS",
+            "长期保留通知不能同时标记为往期归档",
+        )
     conflict = await db.scalar(
         select(NoticeSnapshot.id)
         .where(NoticeSnapshot.source_url == payload.source_url)
@@ -1260,6 +1272,12 @@ async def create_notice(
         for link in payload.attachment_links
     ]
     content = payload.content.strip() if payload.content else None
+    academic_year = resolve_notice_academic_year(
+        title=payload.title,
+        content=content,
+        publish_date=payload.publish_date,
+        notice_type=payload.notice_type,
+    )
     notice = NoticeSnapshot(
         title=payload.title,
         source_portal=payload.source_portal,
@@ -1274,6 +1292,7 @@ async def create_notice(
             attachment_links,
         ),
         attachment_links=attachment_links,
+        academic_year=academic_year,
         is_expired=False if payload.keep_forever else payload.is_expired,
         is_expired_override=(
             None
@@ -1374,11 +1393,39 @@ async def patch_notice(
     if (
         "keep_forever" in payload.model_fields_set
         and payload.keep_forever is True
+        and "is_expired" in payload.model_fields_set
+        and payload.is_expired is True
+    ):
+        raise AppError(
+            422,
+            "CONFLICTING_NOTICE_FLAGS",
+            "长期保留通知不能同时标记为往期归档",
+        )
+    if (
+        "keep_forever" in payload.model_fields_set
+        and payload.keep_forever is True
         and "is_expired" not in payload.model_fields_set
     ):
-        # 将往期归档通知设为长期有效时，自动恢复为有效态以便即时参与检索与展示。
+        # 将往期归档通知设为长期保留时，自动恢复为活跃态以便即时参与检索与展示。
         notice.is_expired = False
         notice.is_expired_override = False
+    if (
+        "is_expired" in payload.model_fields_set
+        and payload.is_expired is True
+        and "keep_forever" not in payload.model_fields_set
+    ):
+        # 将通知归入往期归档时自动解除长期保留，确保即时退出活跃列表与检索范围。
+        notice.keep_forever = False
+    if any(
+        field_name in payload.model_fields_set
+        for field_name in ("title", "content", "publish_date", "notice_type")
+    ):
+        notice.academic_year = resolve_notice_academic_year(
+            title=notice.title,
+            content=notice.content,
+            publish_date=notice.publish_date,
+            notice_type=notice.notice_type,
+        )
     if any(
         field_name in payload.model_fields_set
         for field_name in ("title", "content", "attachment_links")
@@ -1551,7 +1598,7 @@ async def parse_notice_image(
 @router.post(
     "/notices/semester-rollover",
     response_model=NoticeSemesterRolloverResponse,
-    summary="预览或执行学期通知归档与旧通知清理",
+    summary="预览或执行学年通知归档与旧通知清理",
 )
 async def semester_rollover(
     payload: NoticeSemesterRolloverRequest,
@@ -1566,12 +1613,16 @@ async def semester_rollover(
                 db,
                 current_semester_start=payload.current_semester_start,
                 archive_before=payload.archive_before,
+                academic_year=payload.academic_year,
+                archive_only=payload.archive_only,
             )
         else:
             stats = await execute_semester_rollover(
                 db,
                 current_semester_start=payload.current_semester_start,
                 archive_before=payload.archive_before,
+                academic_year=payload.academic_year,
+                archive_only=payload.archive_only,
                 blocklist_path=blocklist_path,
                 manifest_path=manifest_path,
             )
@@ -1579,17 +1630,17 @@ async def semester_rollover(
         raise AppError(422, "INVALID_ROLLOVER_RANGE", str(exc)) from exc
     except Exception as exc:
         await db.rollback()
-        logger.exception("学期通知清理失败")
+        logger.exception("学年通知归档与清理失败")
         raise AppError(
             500,
             "NOTICE_ROLLOVER_FAILED",
-            "学期清理失败，请稍后重试",
+            "学年归档与清理失败，请稍后重试",
         ) from exc
 
     message = (
         f"预览完成：将归档 {stats.archive_count} 条，删除 {stats.delete_count} 条"
         if stats.dry_run
-        else f"学期清理完成：归档 {stats.archive_count} 条，删除 {stats.delete_count} 条"
+        else f"学年归档与清理完成：归档 {stats.archive_count} 条，删除 {stats.delete_count} 条"
     )
     return NoticeSemesterRolloverResponse(**asdict(stats), message=message)
 
@@ -1835,7 +1886,12 @@ async def health_report(
 ) -> HealthReportResponse:
     pending_documents = await _count(db, PolicyDocument, PolicyDocument.status == "pending_review")
     repealed_documents = await _count(db, PolicyDocument, PolicyDocument.status == "repealed")
-    expired_notices = await _count(db, NoticeSnapshot, NoticeSnapshot.is_expired.is_(True))
+    expired_notices = await _count(
+        db,
+        NoticeSnapshot,
+        NoticeSnapshot.is_expired.is_(True),
+        NoticeSnapshot.keep_forever.is_(False),
+    )
     missing_policy_embeddings = await _count(
         db,
         PolicyChunk,

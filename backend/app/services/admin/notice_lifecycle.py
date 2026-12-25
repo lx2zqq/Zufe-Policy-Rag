@@ -1,4 +1,4 @@
-"""通知学期归档与旧通知清理。"""
+"""通知学年归档与旧通知清理。"""
 
 from __future__ import annotations
 
@@ -11,16 +11,23 @@ from typing import Any
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.models.notice import NoticeChunk, NoticeSnapshot, ProcessChecklist
 from app.services.ingestion import notice_blocklist
+from app.services.notice_academic_year import (
+    academic_year_for_date,
+    academic_year_start_date,
+    current_academic_year,
+    is_academic_year_past,
+    parse_academic_year,
+    resolve_notice_academic_year,
+)
 from app.services.retrieval.bm25_index import bm25_index
 
 logger = logging.getLogger(__name__)
 
 
 class NoticeLifecycleError(RuntimeError):
-    """学期清理参数不合法。"""
+    """学年归档或清理参数不合法。"""
 
 
 @dataclass(slots=True)
@@ -33,6 +40,7 @@ class _NoticeRef:
 
 @dataclass(slots=True)
 class _RolloverPlan:
+    target_academic_year: str
     current_semester_start: date
     archive_before: date | None
     archive_candidates: list[_NoticeRef] = field(default_factory=list)
@@ -45,11 +53,12 @@ class _RolloverPlan:
 
 @dataclass(slots=True)
 class NoticeRolloverStats:
-    """学期清理结果，供 CLI、API 与测试复用。"""
+    """学年归档与清理结果，供 CLI、API 与测试复用。"""
 
     dry_run: bool
     current_semester_start: date
     archive_before: date | None
+    target_academic_year: str = ""
     archive_count: int = 0
     delete_count: int = 0
     deleted_chunk_count: int = 0
@@ -65,21 +74,22 @@ class NoticeRolloverStats:
 
     def render_report(self) -> str:
         lines = [
-            "学期通知清理预览（dry-run）" if self.dry_run else "学期通知清理已完成",
-            f"- 本学期起始日：{self.current_semester_start.isoformat()}",
-            f"- 上学期归档起始日：{self.archive_before.isoformat() if self.archive_before else '未设置（仅保留本学期）'}",
+            "学年通知归档与清理预览（dry-run）" if self.dry_run else "学年通知归档与清理已完成",
+            f"- 当前学年：{self.target_academic_year or academic_year_for_date(self.current_semester_start)}",
+            f"- 当前学年起始日：{self.current_semester_start.isoformat()}",
+            f"- 历史删除截止日：{self.archive_before.isoformat() if self.archive_before else '未设置（仅归档或按学年边界处理）'}",
             f"- {'将归档' if self.dry_run else '已归档'}：{self.archive_count} 条",
             f"- {'将删除' if self.dry_run else '已删除'}：{self.delete_count} 条",
             f"- {'将级联清理' if self.dry_run else '已级联清理'}切片：{self.deleted_chunk_count} 条",
-            f"- 长期有效跳过：{self.skipped_pinned_count} 条",
+            f"- 长期保留跳过：{self.skipped_pinned_count} 条",
             f"- 办事清单引用跳过：{self.skipped_referenced_count} 条",
-            f"- 通知/校历保护：{self.protected_count} 条",
+            f"- 指南/校历保护（不删除）：{self.protected_count} 条",
         ]
         if self.referenced_titles:
             lines.append("- 被办事清单引用而未删除：")
             lines.extend(f"  - {title}" for title in self.referenced_titles[:20])
         if self.pinned_titles:
-            lines.append("- 长期有效而未处理：")
+            lines.append("- 长期保留而未处理：")
             lines.extend(f"  - {title}" for title in self.pinned_titles[:20])
         if self.warnings:
             lines.append("- 警告：")
@@ -87,29 +97,37 @@ class NoticeRolloverStats:
         return "\n".join(lines)
 
 
-async def _load_notice_refs(
-    session: AsyncSession,
-    *conditions: Any,
-) -> list[_NoticeRef]:
-    rows = (
-        await session.execute(
-            select(
-                NoticeSnapshot.id,
-                NoticeSnapshot.title,
-                NoticeSnapshot.publish_date,
-                NoticeSnapshot.source_url,
-            ).where(*conditions)
-        )
-    ).all()
-    return [
-        _NoticeRef(
-            id=int(notice_id),
-            title=title,
-            publish_date=publish_date,
-            source_url=str(source_url or ""),
-        )
-        for notice_id, title, publish_date, source_url in rows
-    ]
+def _to_ref(notice: NoticeSnapshot) -> _NoticeRef:
+    return _NoticeRef(
+        id=int(notice.id),
+        title=notice.title,
+        publish_date=notice.publish_date,
+        source_url=str(notice.source_url or ""),
+    )
+
+
+def _resolve_target_boundary(
+    *,
+    academic_year: str | None,
+    current_semester_start: date | None,
+    archive_before: date | None,
+) -> tuple[str, date]:
+    if academic_year is not None and academic_year.strip():
+        normalized = academic_year.strip()
+        if parse_academic_year(normalized) is None:
+            raise NoticeLifecycleError("academic_year 格式必须为 YYYY-YYYY（如 2026-2027）")
+        target_ay = normalized
+        current_start = academic_year_start_date(target_ay)
+    elif current_semester_start is not None:
+        current_start = current_semester_start
+        target_ay = academic_year_for_date(current_start)
+    else:
+        target_ay = current_academic_year()
+        current_start = academic_year_start_date(target_ay)
+
+    if archive_before is not None and archive_before >= current_start:
+        raise NoticeLifecycleError("archive_before 必须早于当前学年起始日")
+    return target_ay, current_start
 
 
 async def _build_plan(
@@ -117,34 +135,18 @@ async def _build_plan(
     *,
     current_semester_start: date | None,
     archive_before: date | None,
+    academic_year: str | None = None,
+    archive_only: bool = False,
 ) -> _RolloverPlan:
-    current_start = current_semester_start or settings.notice_semester_start_date
-    if archive_before is not None and archive_before >= current_start:
-        raise NoticeLifecycleError("archive_before 必须早于当前学期起始日")
-
-    deletion_cutoff = archive_before or current_start
-    plan = _RolloverPlan(
-        current_semester_start=current_start,
+    target_ay, current_start = _resolve_target_boundary(
+        academic_year=academic_year,
+        current_semester_start=current_semester_start,
         archive_before=archive_before,
     )
-
-    if archive_before is not None:
-        plan.archive_candidates = await _load_notice_refs(
-            session,
-            NoticeSnapshot.notice_type == "notice",
-            NoticeSnapshot.keep_forever.is_(False),
-            NoticeSnapshot.is_expired.is_(False),
-            NoticeSnapshot.publish_date.is_not(None),
-            NoticeSnapshot.publish_date >= archive_before,
-            NoticeSnapshot.publish_date < current_start,
-        )
-
-    delete_candidates = await _load_notice_refs(
-        session,
-        NoticeSnapshot.notice_type == "notice",
-        NoticeSnapshot.keep_forever.is_(False),
-        NoticeSnapshot.publish_date.is_not(None),
-        NoticeSnapshot.publish_date < deletion_cutoff,
+    plan = _RolloverPlan(
+        target_academic_year=target_ay,
+        current_semester_start=current_start,
+        archive_before=archive_before,
     )
 
     referenced_ids: set[int] = set()
@@ -152,30 +154,60 @@ async def _build_plan(
         referenced_ids.update(
             int(value) for value in (checklist.source_notice_ids or [])
         )
-    plan.referenced_candidates = [
-        notice for notice in delete_candidates if notice.id in referenced_ids
-    ]
-    plan.delete_candidates = [
-        notice for notice in delete_candidates if notice.id not in referenced_ids
-    ]
 
-    plan.pinned_candidates = await _load_notice_refs(
-        session,
-        NoticeSnapshot.notice_type == "notice",
-        NoticeSnapshot.keep_forever.is_(True),
-        NoticeSnapshot.publish_date.is_not(None),
-        NoticeSnapshot.publish_date < current_start,
+    notices = list(
+        await session.scalars(select(NoticeSnapshot).order_by(NoticeSnapshot.id))
     )
-    plan.protected_count = int(
-        await session.scalar(
-            select(func.count(NoticeSnapshot.id)).where(
-                NoticeSnapshot.notice_type.in_(("guide", "calendar")),
-                NoticeSnapshot.publish_date.is_not(None),
-                NoticeSnapshot.publish_date < current_start,
+    for notice in notices:
+        stored_ay = (notice.academic_year or "").strip()
+        notice_ay = (
+            stored_ay
+            if stored_ay and parse_academic_year(stored_ay) is not None
+            else resolve_notice_academic_year(
+                title=notice.title,
+                content=notice.content,
+                publish_date=notice.publish_date,
+                notice_type=notice.notice_type,
             )
         )
-        or 0
-    )
+        # 归属学年不早于当前学年（含暑期提前发布的新学年通知与当学年校历）时一律跳过。
+        if not is_academic_year_past(notice_ay, target_ay):
+            continue
+
+        notice_type = (notice.notice_type or "notice").strip().lower()
+        if notice.keep_forever:
+            if notice_type == "notice":
+                plan.pinned_candidates.append(_to_ref(notice))
+            continue
+
+        if notice_type == "guide":
+            plan.protected_count += 1
+            continue
+
+        if notice_type == "calendar":
+            plan.protected_count += 1
+            if not notice.is_expired:
+                plan.archive_candidates.append(_to_ref(notice))
+            continue
+
+        # notice_type == "notice" 且 keep_forever=False；is_pinned 完全不豁免归档与清理。
+        ref = _to_ref(notice)
+        if archive_only:
+            if not notice.is_expired:
+                plan.archive_candidates.append(ref)
+        elif archive_before is not None:
+            if notice.publish_date is not None and notice.publish_date < archive_before:
+                if ref.id in referenced_ids:
+                    plan.referenced_candidates.append(ref)
+                else:
+                    plan.delete_candidates.append(ref)
+            elif not notice.is_expired:
+                plan.archive_candidates.append(ref)
+        else:
+            if ref.id in referenced_ids:
+                plan.referenced_candidates.append(ref)
+            else:
+                plan.delete_candidates.append(ref)
 
     delete_ids = [notice.id for notice in plan.delete_candidates]
     if delete_ids:
@@ -193,6 +225,7 @@ async def _build_plan(
 def _stats_from_plan(plan: _RolloverPlan, *, dry_run: bool) -> NoticeRolloverStats:
     return NoticeRolloverStats(
         dry_run=dry_run,
+        target_academic_year=plan.target_academic_year,
         current_semester_start=plan.current_semester_start,
         archive_before=plan.archive_before,
         archive_count=len(plan.archive_candidates),
@@ -213,6 +246,8 @@ async def preview_semester_rollover(
     *,
     current_semester_start: date | None = None,
     archive_before: date | None = None,
+    academic_year: str | None = None,
+    archive_only: bool = False,
 ) -> NoticeRolloverStats:
     """预览将归档/删除的通知数量与标题，不修改数据库。"""
 
@@ -220,6 +255,8 @@ async def preview_semester_rollover(
         session,
         current_semester_start=current_semester_start,
         archive_before=archive_before,
+        academic_year=academic_year,
+        archive_only=archive_only,
     )
     return _stats_from_plan(plan, dry_run=True)
 
@@ -229,15 +266,19 @@ async def execute_semester_rollover(
     *,
     current_semester_start: date | None = None,
     archive_before: date | None = None,
+    academic_year: str | None = None,
+    archive_only: bool = False,
     blocklist_path: str | Path | None = None,
     manifest_path: str | Path | None = None,
 ) -> NoticeRolloverStats:
-    """执行归档与删除，提交前同步黑名单/清单，提交后自动刷新 BM25 索引。"""
+    """执行学年归档与清理，提交前同步黑名单/清单，提交后自动刷新 BM25 索引。"""
 
     plan = await _build_plan(
         session,
         current_semester_start=current_semester_start,
         archive_before=archive_before,
+        academic_year=academic_year,
+        archive_only=archive_only,
     )
     stats = _stats_from_plan(plan, dry_run=False)
 
@@ -276,7 +317,7 @@ async def execute_semester_rollover(
         await bm25_index.rebuild_from_db(session)
         stats.bm25 = bm25_index.health()
     except Exception as exc:  # 索引刷新失败不回滚已提交的清理结果
-        logger.exception("学期清理后重建 BM25 索引失败")
+        logger.exception("学年清理后重建 BM25 索引失败")
         stats.warnings.append("通知已清理，但 BM25 索引重建失败，请稍后手动重建索引。")
         stats.warnings.append(str(exc))
     return stats

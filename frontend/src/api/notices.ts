@@ -24,6 +24,7 @@ export interface NoticeListItem {
   fetched_at: string
   content: string | null
   attachment_links: NoticeAttachmentLink[]
+  academic_year?: string | null
   is_expired: boolean
   is_pinned: boolean
   keep_forever: boolean
@@ -35,6 +36,7 @@ export interface NoticeListQuery extends PageQuery {
   only_active?: boolean
   semester_only?: boolean
   expired_only?: boolean
+  academic_year?: string
   source_portal?: NoticeSourcePortal
   keyword?: string
   locate_notice_id?: number
@@ -43,6 +45,7 @@ export interface NoticeListQuery extends PageQuery {
 
 export interface NoticeListResponse extends PaginatedResponse<NoticeListItem> {
   semester_start_date?: string | null
+  current_academic_year?: string | null
 }
 
 export async function listNotices(query: NoticeListQuery = {}): Promise<NoticeListResponse> {

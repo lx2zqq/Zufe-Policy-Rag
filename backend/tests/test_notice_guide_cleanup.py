@@ -166,7 +166,8 @@ async def test_guide_cleanup_script_is_idempotent(
         by_url = {item["source_url"]: item for item in payload["items"]}
         for url in KEEP_URLS:
             assert by_url[url]["notice_type"] == "notice"
-            assert by_url[url]["is_pinned"] is True
+            assert by_url[url]["is_pinned"] is False
+            assert by_url[url]["keep_forever"] is True
             assert by_url[url]["is_expired"] is False
         for url in EXPIRE_URLS:
             assert by_url[url]["is_expired"] is True
@@ -180,7 +181,8 @@ async def test_guide_cleanup_script_is_idempotent(
         for url in KEEP_URLS:
             notice = rows_by_url[url]
             assert notice.notice_type == "notice"
-            assert notice.is_pinned is True
+            assert notice.is_pinned is False
+            assert notice.keep_forever is True
             assert notice.is_expired is False
         for url in EXPIRE_URLS:
             notice = rows_by_url[url]

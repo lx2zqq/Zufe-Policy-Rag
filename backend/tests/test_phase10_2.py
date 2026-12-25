@@ -403,6 +403,7 @@ def _notice(
     notice_type: str,
     publish_date: date,
     is_expired: bool,
+    keep_forever: bool = False,
 ) -> NoticeSnapshot:
     return NoticeSnapshot(
         title=title,
@@ -414,6 +415,7 @@ def _notice(
         content=f"{title}正文",
         attachment_links=[],
         is_expired=is_expired,
+        keep_forever=keep_forever,
         embedding=None,
     )
 
@@ -518,7 +520,14 @@ async def test_notices_defaults_to_current_semester(
                     "往期通知",
                     notice_type="notice",
                     publish_date=date(2025, 10, 1),
+                    is_expired=True,
+                ),
+                _notice(
+                    "长期保留往期通知",
+                    notice_type="notice",
+                    publish_date=date(2025, 5, 1),
                     is_expired=False,
+                    keep_forever=True,
                 ),
                 _notice(
                     "长期办事指南",
@@ -541,8 +550,10 @@ async def test_notices_defaults_to_current_semester(
         assert current.status_code == 200
         body = current.json()
         assert body["semester_start_date"] == "2026-09-01"
+        assert body["current_academic_year"] == "2026-2027"
         assert {item["title"] for item in body["items"]} == {
             "本学期通知",
+            "长期保留往期通知",
             "长期办事指南",
         }
 
@@ -550,7 +561,7 @@ async def test_notices_defaults_to_current_semester(
             "/api/v1/notices",
             params={"only_active": False, "semester_only": False},
         )
-        assert archive.json()["total"] == 4
+        assert archive.json()["total"] == 5
 
 
 @pytest.mark.asyncio

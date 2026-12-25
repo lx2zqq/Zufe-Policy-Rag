@@ -53,7 +53,7 @@ const form = reactive<{
   source_portal: 'open',
   source_url: '',
   is_pinned: false,
-  keep_forever: true,
+  keep_forever: false,
 })
 
 const needsSourceUrl = computed(() => {
@@ -71,7 +71,7 @@ watch(
     form.source_portal = props.policy.source_portal
     form.source_url = props.policy.source_url ?? props.policy.attachment_url ?? ''
     form.is_pinned = false
-    form.keep_forever = true
+    form.keep_forever = false
     formError.value = ''
   },
 )
@@ -185,10 +185,10 @@ async function submitConvert(): Promise<void> {
 
       <div class="check-row is-wide">
         <el-checkbox v-model="form.keep_forever">
-          设为长期有效（不随学年归档，转后保留在本学期列表）
+          长期保留（跨学年不自动归档）
         </el-checkbox>
         <el-checkbox v-model="form.is_pinned">
-          列表置顶（排在通知列表最前）
+          置顶显示（仅影响列表排序）
         </el-checkbox>
       </div>
     </div>

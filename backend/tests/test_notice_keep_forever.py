@@ -106,6 +106,12 @@ async def test_keep_forever_does_not_pin_and_expired_only_returns_expired(
             "置顶旧通知",
             publish_date=date(2025, 4, 1),
             is_pinned=True,
+            is_expired=True,
+        )
+        pinned_active = _snapshot(
+            "本学期置顶通知",
+            publish_date=date(2026, 9, 12),
+            is_pinned=True,
         )
         expired_recent = _snapshot(
             "近期已过期通知",
@@ -123,6 +129,7 @@ async def test_keep_forever_does_not_pin_and_expired_only_returns_expired(
                 current_older,
                 keep_only,
                 pinned,
+                pinned_active,
                 expired_recent,
                 expired_old,
             ]
@@ -133,6 +140,7 @@ async def test_keep_forever_does_not_pin_and_expired_only_returns_expired(
             "current_older": current_older.id,
             "keep_only": keep_only.id,
             "pinned": pinned.id,
+            "pinned_active": pinned_active.id,
             "expired_recent": expired_recent.id,
             "expired_old": expired_old.id,
         }
@@ -149,9 +157,9 @@ async def test_keep_forever_does_not_pin_and_expired_only_returns_expired(
         )
         assert semester.status_code == 200
         body = semester.json()
-        # 长期保留但未置顶的旧通知在本学期视图中可见，但不会排到置顶通知之前。
+        # 长期保留但未置顶的旧通知在活跃视图可见且不抢占置顶；已归档置顶通知不会绕过过滤。
         assert [item["id"] for item in body["items"]] == [
-            ids["pinned"],
+            ids["pinned_active"],
             ids["current"],
             ids["current_older"],
             ids["keep_only"],
@@ -161,7 +169,9 @@ async def test_keep_forever_does_not_pin_and_expired_only_returns_expired(
         assert keep_item["keep_forever"] is True
         assert keep_item["is_expired"] is False
         assert body["items"][0]["is_pinned"] is True
+        assert ids["pinned"] not in [item["id"] for item in body["items"]]
         assert body["semester_start_date"] == "2026-09-01"
+        assert body["current_academic_year"] == "2026-2027"
 
         expired = await client.get(
             "/api/v1/notices",
@@ -175,14 +185,16 @@ async def test_keep_forever_does_not_pin_and_expired_only_returns_expired(
         )
         assert expired.status_code == 200
         expired_body = expired.json()
-        # expired_only 忽略仅看有效与学期限制，仅返回已过期通知。
-        assert expired_body["total"] == 2
+        # expired_only 忽略仅看有效与兼容参数，仅返回已归档通知；归档置顶仍排在归档列表最前。
+        assert expired_body["total"] == 3
         assert [item["id"] for item in expired_body["items"]] == [
+            ids["pinned"],
             ids["expired_recent"],
             ids["expired_old"],
         ]
         assert all(item["is_expired"] is True for item in expired_body["items"])
         assert expired_body["semester_start_date"] is None
+        assert expired_body["current_academic_year"] is None
 
 
 class _FakeBM25:
@@ -293,7 +305,7 @@ async def test_ingestion_passes_keep_forever_separately_from_is_pinned(
             _item("只置顶通知", "pin-only", is_pinned=True, keep_forever=False),
             _item("只长期保留通知", "keep-only", is_pinned=False, keep_forever=True),
             _item("普通旧通知", "plain"),
-            # 旧版清单没有 keep_forever，仍沿用 is_pinned 代表长期保留的兼容行为。
+            # 缺少 keep_forever 的旧清单不再将 is_pinned 隐式推导为 keep_forever。
             _item("旧版置顶通知", "legacy-pin", is_pinned=True),
         ],
     )
@@ -313,8 +325,9 @@ async def test_ingestion_passes_keep_forever_separately_from_is_pinned(
     assert rows["只长期保留通知"].keep_forever is True
     assert rows["只长期保留通知"].is_expired is False
     assert rows["普通旧通知"].is_expired is True
-    assert rows["旧版置顶通知"].keep_forever is True
-    assert rows["旧版置顶通知"].is_expired is False
+    assert rows["旧版置顶通知"].is_pinned is True
+    assert rows["旧版置顶通知"].keep_forever is False
+    assert rows["旧版置顶通知"].is_expired is True
 
 
 def _load_migration() -> ModuleType:

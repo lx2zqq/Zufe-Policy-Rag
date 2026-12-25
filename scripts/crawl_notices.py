@@ -45,6 +45,7 @@ from app.services.ingestion.ingestor import is_notice_expired
 from app.services.ingestion.notice_blocklist import read_blocked_notice_urls
 from app.services.ingestion.parser import _decode_text, parse_document
 from app.services.llm.deepseek import DeepSeekClient
+from app.services.notice_academic_year import resolve_notice_academic_year
 
 _DATA_ROOT = Path(os.environ.get("APP_DATA_DIR") or PROJECT_ROOT / "data").expanduser()
 _CONFIGURED_MANIFEST_PATH = (getattr(settings, "notice_manifest_path", "") or "").strip()
@@ -765,11 +766,19 @@ def _build_notice_item(
             logger or logging.getLogger(__name__),
         )
 
+    academic_year = resolve_notice_academic_year(
+        title=candidate.title,
+        content=item["content"],
+        publish_date=publish_date,
+        notice_type=candidate.notice_type,
+    )
+    item["academic_year"] = academic_year
     item["is_expired"] = is_notice_expired(
         candidate.notice_type,
         title=candidate.title,
         content=item["content"],
         publish_date=publish_date,
+        academic_year=academic_year,
     )
     item["review_required"] = bool(item["review_reasons"])
     return item

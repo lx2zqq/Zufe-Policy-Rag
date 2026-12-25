@@ -363,6 +363,7 @@ class NoticeSyncStatusResponse(BaseModel):
     running: bool = False
     auth_state_exists: bool = False
     semester_start_date: date | None = None
+    current_academic_year: str | None = None
     sync_enabled: bool = True
     message: str | None = None
     warnings: list[str] = Field(default_factory=list)
@@ -504,6 +505,8 @@ class NoticeSemesterRolloverRequest(BaseModel):
     dry_run: bool = True
     current_semester_start: date | None = None
     archive_before: date | None = None
+    academic_year: str | None = None
+    archive_only: bool = False
     only_current_semester: bool = False
 
     @model_validator(mode="after")
@@ -517,6 +520,7 @@ class NoticeSemesterRolloverResponse(BaseModel):
     dry_run: bool
     current_semester_start: date
     archive_before: date | None = None
+    target_academic_year: str | None = None
     archive_count: int = 0
     delete_count: int = 0
     deleted_chunk_count: int = 0

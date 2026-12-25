@@ -1515,7 +1515,7 @@ async def test_list_notices_locate_notice_id(
                     is_expired=False,
                 )
             )
-        # 往期未过期通知：默认学期筛选下不可见，放开筛选后位于完整目录末尾。
+        # 往期归档通知：默认活跃视图中不可见，放开筛选后位于完整目录末尾。
         past_notice = NoticeSnapshot(
             title="往期通知",
             source_portal="xsgl",
@@ -1525,7 +1525,7 @@ async def test_list_notices_locate_notice_id(
             fetched_at=datetime(2025, 1, 10, 8, 0, tzinfo=UTC),
             content="往期通知正文",
             attachment_links=[],
-            is_expired=False,
+            is_expired=True,
         )
         # 已过期通知：默认 only_active 过滤，完整目录中排在未过期通知之后。
         expired_notice = NoticeSnapshot(

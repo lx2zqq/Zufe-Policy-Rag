@@ -551,12 +551,12 @@ async function submitForm(): Promise<void> {
       </label>
 
       <div class="check-row is-wide">
-        <el-checkbox v-model="form.is_pinned">列表置顶（排在通知列表最前）</el-checkbox>
+        <el-checkbox v-model="form.is_pinned">置顶显示（仅影响列表排序）</el-checkbox>
         <el-checkbox v-model="form.keep_forever" @change="handleKeepForeverChange">
-          设为长期有效（不随学年自动归档）
+          长期保留（跨学年不自动归档）
         </el-checkbox>
         <el-checkbox v-model="form.is_expired" @change="handleArchivedChange">
-          归入往期归档（仅作历史参考）
+          归入往期归档
         </el-checkbox>
       </div>
     </div>

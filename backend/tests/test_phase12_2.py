@@ -458,13 +458,13 @@ async def test_semester_rollover_preview_and_execute(
         previous = await session.get(NoticeSnapshot, ids["previous"])
 
     assert preview.dry_run is True
-    assert preview.archive_count == 1
+    assert preview.archive_count == 2  # 上学期奖学金通知 + 2024-2025学年旧校历
     assert preview.delete_count == 1
     assert preview.deleted_chunk_count == ids["old_chunks"]
     assert preview.skipped_pinned_count == 1
     assert preview.skipped_referenced_count == 1
     assert preview.protected_count == 2
-    assert preview.archived_titles == ["上学期奖学金通知"]
+    assert set(preview.archived_titles) == {"上学期奖学金通知", "2024-2025学年校历"}
     assert preview.deleted_titles == ["往届勤工助学通知"]
     assert preview.referenced_titles == ["被办事清单引用的通知"]
     assert old_still_exists is not None
@@ -479,7 +479,7 @@ async def test_semester_rollover_preview_and_execute(
         )
 
     assert stats.dry_run is False
-    assert stats.archive_count == 1
+    assert stats.archive_count == 2
     assert stats.delete_count == 1
     assert stats.bm25 is not None
     assert fake_bm25.calls == 1
@@ -492,11 +492,16 @@ async def test_semester_rollover_preview_and_execute(
         assert previous.is_expired is True
         assert await _chunk_count(session, ids["previous"]) == ids["previous_chunks"]
 
-        for key in ("current", "pinned", "referenced", "guide", "calendar"):
+        for key in ("current", "pinned", "referenced", "guide"):
             notice = await session.get(NoticeSnapshot, ids[key])
             assert notice is not None
             assert notice.is_expired is False
             assert await _chunk_count(session, ids[key]) > 0
+        # 往学年校历保留不删除，但会被自动归档以避免污染当前学年检索。
+        old_calendar = await session.get(NoticeSnapshot, ids["calendar"])
+        assert old_calendar is not None
+        assert old_calendar.is_expired is True
+        assert await _chunk_count(session, ids["calendar"]) > 0
 
 
 @pytest.mark.asyncio
@@ -512,8 +517,9 @@ async def test_semester_rollover_only_current_semester_keeps_no_archive(
             archive_before=None,
         )
 
-    assert preview.archive_count == 0
-    # 往届通知与上学期通知都早于本学期起始日，均应进入删除候选。
+    assert preview.archive_count == 1  # 2024-2025学年旧校历仅归档不删除
+    assert preview.archived_titles == ["2024-2025学年校历"]
+    # 往届通知与上学期通知都早于当前学年起始日，均应进入删除候选。
     assert preview.delete_count == 2
     assert set(preview.deleted_titles) == {
         "往届勤工助学通知",
@@ -573,7 +579,7 @@ async def test_semester_rollover_admin_api_dry_run_then_apply(
             json={**payload, "dry_run": True},
         )
         assert preview.status_code == 200, preview.text
-        assert preview.json()["archive_count"] == 1
+        assert preview.json()["archive_count"] == 2
         assert preview.json()["delete_count"] == 1
 
         invalid = await client.post(
@@ -592,7 +598,7 @@ async def test_semester_rollover_admin_api_dry_run_then_apply(
             json={**payload, "dry_run": False},
         )
         assert executed.status_code == 200, executed.text
-        assert executed.json()["message"].startswith("学期清理完成")
+        assert executed.json()["message"].startswith("学年归档与清理完成")
 
     async with full_db() as session:
         assert await session.get(NoticeSnapshot, ids["old"]) is None

@@ -1,4 +1,4 @@
-"""把长期办事说明收敛为置顶通知，并归档陈旧模板指南（幂等，可重复执行）。"""
+"""把长期办事说明收敛为长期保留通知，并归档陈旧模板指南（幂等，可重复执行）。"""
 
 from __future__ import annotations
 
@@ -50,12 +50,12 @@ class GuideCleanupReport:
         prefix = "预览（未写库）" if self.dry_run else "已完成"
         lines = [
             f"指南数据收敛{prefix}",
-            f"- 转为置顶通知：{len(self.db_pinned_changes)} 条（数据库）",
+            f"- 转为长期保留通知：{len(self.db_pinned_changes)} 条（数据库）",
             f"- 标记已过期：{len(self.db_expired_changes)} 条（数据库）",
             f"- 清单变更：{self.manifest_changes} 条",
         ]
         for title in self.db_pinned_changes:
-            lines.append(f"  + 置顶通知：{title}")
+            lines.append(f"  + 长期保留通知：{title}")
         for title in self.db_expired_changes:
             lines.append(f"  - 归档过期：{title}")
         if self.db_missing:
@@ -104,7 +104,7 @@ def apply_manifest_cleanup(
         updated = dict(item)
         if url in KEEP_AS_PINNED_NOTICE_URLS:
             updated["notice_type"] = "notice"
-            updated["is_pinned"] = True
+            updated["is_pinned"] = False
             updated["keep_forever"] = True
             updated["is_expired"] = False
             updated.pop("is_expired_override", None)
@@ -133,7 +133,7 @@ async def apply_guide_cleanup(
     report = GuideCleanupReport(dry_run=dry_run)
     keep_desired = {
         "notice_type": "notice",
-        "is_pinned": True,
+        "is_pinned": False,
         "keep_forever": True,
         "is_expired": False,
         "is_expired_override": None,

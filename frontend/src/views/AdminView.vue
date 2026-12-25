@@ -373,11 +373,11 @@ async function handleKpiClick(key: HealthKpiKey): Promise<void> {
     return
   }
   if (key === 'expired') {
-    await router.push({ path: '/notices', query: { expiredOnly: '1' } })
+    await router.push({ path: '/notices', query: { scope: 'archive' } })
     return
   }
   if (key === 'notices') {
-    await router.push({ path: '/notices', query: { semesterOnly: '0' } })
+    await router.push({ path: '/notices', query: { scope: 'all' } })
     return
   }
   if (key === 'feedback') {
@@ -435,7 +435,7 @@ async function handleSyncNotices(mode: NoticeSyncMode): Promise<void> {
     await ElMessageBox.confirm(
       mode === 'incremental'
         ? '同步最近新增通知，并自动更新搜索与图片内容。'
-        : '按本学期全量同步通知，可能需要较长时间。',
+        : '按本学年全量同步通知，可能需要较长时间。',
       '同步通知',
       {
         confirmButtonText: '开始同步',

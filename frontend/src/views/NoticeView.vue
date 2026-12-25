@@ -49,7 +49,7 @@ const DYNAMIC_ATTACHMENT_RE = /download\.jsp|downloadattachurl|wbfileid/i
 const IMAGE_EXTENSION_RE = /\.(?:jpe?g|png|gif|webp|bmp)$/i
 const NARROW_MEDIA_QUERY = '(max-width: 960px)'
 
-type NoticeScope = 'semester' | 'all' | 'archive'
+type NoticeScope = 'current' | 'all' | 'archive'
 
 const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = [
   { value: '', label: '全部来源' },
@@ -58,7 +58,7 @@ const sourceOptions: Array<{ value: NoticeSourcePortal | ''; label: string }> = 
 ]
 
 const scopeOptions: Array<{ value: NoticeScope; label: string }> = [
-  { value: 'semester', label: '本学期' },
+  { value: 'current', label: '当前学年' },
   { value: 'all', label: '全部' },
   { value: 'archive', label: '往期归档' },
 ]
@@ -69,7 +69,7 @@ const filters = reactive<{
   keyword: string
 }>({
   source: '',
-  scope: 'semester',
+  scope: 'current',
   keyword: '',
 })
 
@@ -80,7 +80,7 @@ const canReset = computed(() =>
   Boolean(
     filters.keyword.trim() ||
       filters.source !== '' ||
-      filters.scope !== 'semester',
+      filters.scope !== 'current',
   ),
 )
 
@@ -188,6 +188,14 @@ function routeNoticeId(): number | null {
   return parsePositiveId(route.query.id)
 }
 
+function readRouteScopeParam(): NoticeScope | null {
+  const raw = readQueryString(route.query.scope)
+  if (raw === 'current' || raw === 'all' || raw === 'archive') {
+    return raw
+  }
+  return null
+}
+
 function readRouteSemesterOnly(): boolean | null {
   const raw = readQueryString(route.query.semesterOnly)
   if (raw === '0' || raw === 'false') {
@@ -207,6 +215,7 @@ function readRouteExpiredOnly(): boolean {
 function hasExplicitFilterQuery(): boolean {
   return Boolean(
     readQueryString(route.query.source) ||
+      readRouteScopeParam() !== null ||
       readRouteSemesterOnly() !== null ||
       readRouteExpiredOnly() ||
       routeKeyword() ||
@@ -215,6 +224,10 @@ function hasExplicitFilterQuery(): boolean {
 }
 
 function resolveRouteScope(keyword: string): NoticeScope {
+  const explicitScope = readRouteScopeParam()
+  if (explicitScope !== null) {
+    return explicitScope
+  }
   if (readRouteExpiredOnly()) {
     return 'archive'
   }
@@ -223,10 +236,10 @@ function resolveRouteScope(keyword: string): NoticeScope {
     return 'all'
   }
   if (explicitSemester === true) {
-    return 'semester'
+    return 'current'
   }
-  // 从办事清单跳往 /notices?keyword=... 且未显式指定 semesterOnly 时放开本学期筛选。
-  return keyword ? 'all' : 'semester'
+  // 从办事清单跳往 /notices?keyword=... 且未显式指定范围时放开当前学年筛选。
+  return keyword ? 'all' : 'current'
 }
 
 function hydrateFromRoute(): boolean {
@@ -265,22 +278,19 @@ function syncRouteQuery(): void {
   const keyword = filters.keyword.trim()
   const nextSource = filters.source || undefined
   const nextKeyword = keyword || undefined
-  const nextExpiredOnly = filters.scope === 'archive' ? '1' : undefined
-  // 本学期默认省略；带 keyword 时显式标记，避免刷新被误判为关键词兜底跳转。
-  // 全部显式传 semesterOnly=0；往期归档仅保留 expiredOnly=1。
-  const nextSemester =
-    filters.scope === 'archive'
-      ? undefined
-      : filters.scope === 'all'
-        ? '0'
-        : keyword
-          ? '1'
-          : undefined
+  // 当前学年默认省略；带 keyword 时显式保留 scope=current，避免刷新误判为关键词兜底跳转。
+  const nextScope =
+    filters.scope === 'current'
+      ? keyword
+        ? 'current'
+        : undefined
+      : filters.scope
   const nextPage = result.value.page > 1 ? String(result.value.page) : undefined
   const nextId = selectedNoticeId.value ? String(selectedNoticeId.value) : undefined
 
   const currentSource = readQueryString(route.query.source) || undefined
   const currentKeyword = readQueryString(route.query.keyword) || undefined
+  const currentScope = readQueryString(route.query.scope) || undefined
   const currentExpiredOnly = readQueryString(route.query.expiredOnly) || undefined
   const currentSemester = readQueryString(route.query.semesterOnly) || undefined
   const currentPage = readQueryString(route.query.page) || undefined
@@ -288,8 +298,9 @@ function syncRouteQuery(): void {
   if (
     currentSource === nextSource &&
     currentKeyword === nextKeyword &&
-    currentExpiredOnly === nextExpiredOnly &&
-    currentSemester === nextSemester &&
+    currentScope === nextScope &&
+    currentExpiredOnly === undefined &&
+    currentSemester === undefined &&
     currentPage === nextPage &&
     currentId === nextId
   ) {
@@ -297,6 +308,8 @@ function syncRouteQuery(): void {
   }
 
   const nextQuery = { ...route.query }
+  delete nextQuery.expiredOnly
+  delete nextQuery.semesterOnly
   if (nextSource) {
     nextQuery.source = nextSource
   } else {
@@ -307,15 +320,10 @@ function syncRouteQuery(): void {
   } else {
     delete nextQuery.keyword
   }
-  if (nextExpiredOnly) {
-    nextQuery.expiredOnly = nextExpiredOnly
+  if (nextScope) {
+    nextQuery.scope = nextScope
   } else {
-    delete nextQuery.expiredOnly
-  }
-  if (nextSemester) {
-    nextQuery.semesterOnly = nextSemester
-  } else {
-    delete nextQuery.semesterOnly
+    delete nextQuery.scope
   }
   if (nextPage) {
     nextQuery.page = nextPage
@@ -458,6 +466,7 @@ onActivated(() => {
 watch(
   () => [
     route.query.source,
+    route.query.scope,
     route.query.semesterOnly,
     route.query.expiredOnly,
     route.query.keyword,
@@ -532,8 +541,9 @@ function applyRouteKeyword(forceReset = false): boolean {
   if (!keyword) {
     return false
   }
+  const explicitScope = readRouteScopeParam()
   const explicitSemester = readRouteSemesterOnly()
-  if (explicitSemester !== null) {
+  if (explicitScope !== null || explicitSemester !== null) {
     if (hydrateFromRoute()) {
       selectedNoticeId.value = routeNoticeId()
       void loadNotices()
@@ -570,7 +580,7 @@ async function openRouteNotice(options: { stateStale?: boolean } = {}): Promise<
   const inCurrentPage = result.value.items.some((item) => item.id === targetId)
   if (!hasExplicitFilterQuery()) {
     // 仅带 id 再次进入且当前列表就是完整通知目录时直接选中，
-    // 避免把已放开的“本学期”筛选重置回默认再回退，造成重复请求与骨架屏闪烁。
+    // 避免把已放开的“当前学年”筛选重置回默认再回退，造成重复请求与骨架屏闪烁。
     if (
       !options.stateStale &&
       filters.source === '' &&
@@ -591,8 +601,8 @@ async function openRouteNotice(options: { stateStale?: boolean } = {}): Promise<
     if (filters.keyword.trim() !== '') {
       filters.keyword = ''
     }
-    if (filters.scope !== 'semester') {
-      filters.scope = 'semester'
+    if (filters.scope !== 'current') {
+      filters.scope = 'current'
     }
     selectedNoticeId.value = targetId
     await loadNotices({
@@ -774,8 +784,7 @@ async function loadNotices(
       page_size: result.value.page_size,
       exclude_calendar: true,
       source_portal: filters.source || undefined,
-      only_active: filters.scope === 'semester',
-      semester_only: filters.scope === 'semester',
+      only_active: filters.scope === 'current',
       expired_only: filters.scope === 'archive' || undefined,
       keyword: filters.keyword.trim() || undefined,
       locate_notice_id: targetLocateId ?? undefined,
@@ -789,10 +798,10 @@ async function loadNotices(
     if (
       targetLocateId !== null &&
       options.allowSemesterFallback &&
-      filters.scope === 'semester' &&
+      filters.scope === 'current' &&
       !response.items.some((item) => item.id === targetLocateId)
     ) {
-      // 本学期筛选下未命中目标时切换为“全部”重新定位，并保留完整通知目录。
+      // 当前学年筛选下未命中目标时切换为“全部”重新定位，并保留完整通知目录。
       filters.scope = 'all'
       response = await fetchPage(1)
       if (requestId !== loadRequestSeq) {
@@ -862,7 +871,7 @@ function resetFilters(): void {
     searchTimer = undefined
   }
   filters.source = ''
-  filters.scope = 'semester'
+  filters.scope = 'current'
   filters.keyword = ''
   result.value.page = 1
   selectedNoticeId.value = null
@@ -1052,9 +1061,12 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                   v-if="auth.isAdmin && notice.keep_forever"
                   class="notice-keep-tag"
                 >
-                  长期有效
+                  长期保留
                 </span>
-                <span v-if="notice.is_expired" class="status-tag is-expired notice-expired">
+                <span
+                  v-if="notice.is_expired && !notice.keep_forever"
+                  class="status-tag is-expired notice-expired"
+                >
                   往期归档
                 </span>
               </p>
@@ -1087,9 +1099,12 @@ function safeAttachments(notice: NoticeListItem): ResolvedAttachment[] {
                   v-if="auth.isAdmin && selectedNotice.keep_forever"
                   class="notice-keep-tag"
                 >
-                  长期有效
+                  长期保留
                 </span>
-                <span v-if="selectedNotice.is_expired" class="status-tag is-expired">
+                <span
+                  v-if="selectedNotice.is_expired && !selectedNotice.keep_forever"
+                  class="status-tag is-expired"
+                >
                   往期归档
                 </span>
                 <a

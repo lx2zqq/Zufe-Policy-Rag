@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -56,6 +55,11 @@ from app.services.ingestion.types import (
     ParsedDocument,
 )
 from app.services.llm.deepseek import DeepSeekClient
+from app.services.notice_academic_year import (
+    is_notice_expired_by_academic_year,
+    parse_academic_year,
+    resolve_notice_academic_year,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,21 +76,6 @@ PORTAL_BY_HOST = {
 VALID_STATUSES = {"effective", "repealed", "pending_review"}
 REVIEW_DOWNLOAD_STATUSES = {"failed", "error", "blocked", "auth_required", "skipped"}
 DEFAULT_MISSING = "未在公开材料中找到"
-NOTICE_MAX_AGE_DAYS = 365
-CALENDAR_YEAR_RANGE_RE = re.compile(
-    r"(?P<start_year>(?:19|20)\d{2})\s*[-—–－~～至]\s*(?P<end_year>(?:19|20)\d{2})"
-)
-
-
-def _coerce_date(value: Any) -> date | None:
-    if isinstance(value, datetime):
-        return value.date()
-    return parse_date_value(value)
-
-
-def _calendar_end_years(title: str | None, content: str | None) -> list[int]:
-    text = "\n".join(part for part in (title, content) if part)
-    return [int(match.group("end_year")) for match in CALENDAR_YEAR_RANGE_RE.finditer(text)]
 
 
 def is_notice_expired(
@@ -95,40 +84,28 @@ def is_notice_expired(
     title: str | None = None,
     content: str | None = None,
     publish_date: date | datetime | str | None = None,
+    academic_year: str | None = None,
     today: date | None = None,
+    current_ay: str | None = None,
     keep_forever: bool = False,
 ) -> bool:
-    """按通知类型自动判定时效，供采集脚本与入库流程共用。
+    """按学年唯一边界自动判定通知时效，供采集脚本与入库流程共用。
 
-    - notice：发布日期超过 365 天，或年份早于当前年份 - 1；
-    - calendar：标题/正文中的学年结束年份早于当前年份；
-    - guide：指南类通知默认长期有效、不参与自动归档，人工显式标记仍由调用方保留；
-    - 长期有效材料不参与自动归档判定。
+    - keep_forever=True：永久豁免自动归档；
+    - guide：指南类通知默认不参与自动归档，人工显式标记仍由调用方保留；
+    - notice / calendar：归属学年早于当前学年时归档，同学年或提前发布的新学年通知不归档。
     """
 
-    if keep_forever:
-        return False
-    normalized = (notice_type or "notice").strip().lower()
-    if normalized == "guide":
-        return False
-    current = today or date.today()
-    if normalized == "notice":
-        published = _coerce_date(publish_date)
-        if published is None:
-            return False
-        return (current - published).days > NOTICE_MAX_AGE_DAYS or (
-            published.year < current.year - 1
-        )
-    if normalized == "calendar":
-        end_years = _calendar_end_years(title, content)
-        if not end_years:
-            return False
-        latest_end_year = max(end_years)
-        if latest_end_year < current.year:
-            return True
-        # 学年在结束年份暑期结束，9 月进入新学年后旧校历不再有效。
-        return latest_end_year == current.year and current >= date(latest_end_year, 9, 1)
-    return False
+    return is_notice_expired_by_academic_year(
+        notice_type,
+        title=title,
+        content=content,
+        publish_date=publish_date,
+        academic_year=academic_year,
+        today=today,
+        current_ay=current_ay,
+        keep_forever=keep_forever,
+    )
 
 
 @dataclass(slots=True)
@@ -710,18 +687,37 @@ async def _upsert_notice_item(
     elif existing is not None:
         keep_forever = bool(existing.keep_forever)
     else:
-        # 兼容旧版清单：历史上仅用 is_pinned 表示长期有效。
-        keep_forever = is_pinned
+        # 彻底解耦：is_pinned 仅影响列表排序，不再隐式推导出 keep_forever=True。
+        keep_forever = False
+    raw_academic_year = _text(item.get("academic_year"))
+    academic_year = (
+        raw_academic_year
+        if raw_academic_year and parse_academic_year(raw_academic_year) is not None
+        else resolve_notice_academic_year(
+            title=title,
+            content=content,
+            publish_date=publish_date,
+            notice_type=notice_type,
+        )
+    )
     manifest_override_raw = item.get("is_expired_override")
     manifest_override = (
         bool(manifest_override_raw) if manifest_override_raw is not None else None
     )
-    rule_expired = bool(item.get("is_expired", False)) or is_notice_expired(
-        notice_type,
-        title=title,
-        content=content,
-        publish_date=publish_date,
-        keep_forever=keep_forever,
+    rule_expired = (
+        False
+        if keep_forever
+        else (
+            bool(item.get("is_expired", False))
+            or is_notice_expired(
+                notice_type,
+                title=title,
+                content=content,
+                publish_date=publish_date,
+                academic_year=academic_year,
+                keep_forever=keep_forever,
+            )
+        )
     )
     # 人工归档/恢复有效的覆盖值优先；override 为 None 时按规则自动判定归档状态。
     existing_override = existing.is_expired_override if existing is not None else None
@@ -743,6 +739,7 @@ async def _upsert_notice_item(
             content=content,
             content_hash=content_hash,
             attachment_links=attachment_links,
+            academic_year=academic_year,
             is_expired=is_expired,
             is_expired_override=expired_override,
             is_pinned=is_pinned,
@@ -771,6 +768,7 @@ async def _upsert_notice_item(
             content_changed,
             content_hash_changed,
             attachment_changed,
+            existing.academic_year != academic_year,
             bool(existing.is_expired) != is_expired,
             existing.is_expired_override != expired_override,
             bool(existing.is_pinned) != is_pinned,
@@ -789,6 +787,7 @@ async def _upsert_notice_item(
     existing.content = content
     existing.content_hash = content_hash
     existing.attachment_links = attachment_links
+    existing.academic_year = academic_year
     existing.is_expired = is_expired
     existing.is_expired_override = expired_override
     existing.is_pinned = is_pinned

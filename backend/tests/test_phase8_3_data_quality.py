@@ -224,7 +224,18 @@ def test_notice_expiry_rules_cover_notice_calendar_and_guide() -> None:
     today = date(2026, 12, 2)
 
     assert is_notice_expired("notice", publish_date="2023-01-01", today=today) is True
-    assert is_notice_expired("notice", publish_date="2025-12-31", today=today) is False
+    # 学年唯一边界：2026-12-02 处于 2026-2027 学年，2025-12-31 属 2025-2026 学年，应自动归档。
+    assert is_notice_expired("notice", publish_date="2025-12-31", today=today) is True
+    # 暑期提前发布的 2026-2027 学年通知按标题显式学年归入新学年，不误归档。
+    assert (
+        is_notice_expired(
+            "notice",
+            title="关于2026-2027学年第一学期新生选课安排的通知",
+            publish_date="2026-08-20",
+            today=today,
+        )
+        is False
+    )
     assert is_notice_expired("calendar", title="2024-2025学年校历", today=today) is True
     assert is_notice_expired("calendar", title="2026-2027学年校历", today=today) is False
     assert is_notice_expired("guide", publish_date="2010-01-01", today=today) is False
@@ -320,6 +331,7 @@ async def test_pinned_notice_and_manifest_expiry_override_survive_replay(
         "attachment_links": [],
         "is_expired": False,
         "is_pinned": True,
+        "keep_forever": True,
     }
     stale_item = {
         "title": "陈旧模板",

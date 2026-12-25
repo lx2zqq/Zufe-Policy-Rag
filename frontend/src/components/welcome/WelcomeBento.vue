@@ -66,7 +66,7 @@ function toggleStep(step: ProcessStep): void {
 
 const calendarTab = ref<CalendarTab>('semester')
 const calendarTabs: Array<{ key: CalendarTab; label: string }> = [
-  { key: 'semester', label: '本学期' },
+  { key: 'semester', label: '当前学年' },
   { key: 'all', label: '全部' },
   { key: 'archive', label: '往期归档' },
 ]
@@ -77,10 +77,10 @@ const calendarCells = Array.from({ length: 28 }, (_, index) => ({
 }))
 const calendarNote = computed(() => {
   if (calendarTab.value === 'archive') {
-    return '往期归档 · 上学期校历'
+    return '往期归档 · 上学年校历'
   }
   if (calendarTab.value === 'all') {
-    return '本学期与往期通知'
+    return '当前学年与往期通知'
   }
   return '期末考试周 · 第 18—19 周'
 })

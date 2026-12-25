@@ -181,7 +181,9 @@ async def _bind_notice_source(
             notice for notice in notices if url_fragment in (notice.source_url or "")
         ]
         if candidates:
-            candidates.sort(key=lambda n: (1 if n.is_expired else 0, -n.id))
+            candidates.sort(
+                key=lambda n: (1 if (n.is_expired and not n.keep_forever) else 0, -n.id)
+            )
             matched = candidates[0]
 
     if matched is None and title:
@@ -190,7 +192,9 @@ async def _bind_notice_source(
             notice for notice in notices if normalize_title(notice.title) == target_title
         ]
         if candidates:
-            candidates.sort(key=lambda n: (1 if n.is_expired else 0, -n.id))
+            candidates.sort(
+                key=lambda n: (1 if (n.is_expired and not n.keep_forever) else 0, -n.id)
+            )
             matched = candidates[0]
 
     bound = dict(src)
@@ -200,7 +204,7 @@ async def _bind_notice_source(
             f"（URL含={url_fragment or '无'}，标题={title or '无'}）"
         )
 
-    if matched.is_expired:
+    if matched.is_expired and not matched.keep_forever:
         return bound, (
             f"{src.get('source_key')}: 通知《{matched.title}》"
             f"(#{matched.id}) 已归入往期归档"

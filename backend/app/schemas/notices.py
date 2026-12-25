@@ -60,6 +60,7 @@ class NoticeListItem(BaseModel):
     fetched_at: datetime
     content: str | None = None
     attachment_links: list[AttachmentLink] = Field(default_factory=list)
+    academic_year: str | None = None
     is_expired: bool
     is_pinned: bool = False
     keep_forever: bool = False
@@ -72,6 +73,7 @@ class NoticeListResponse(BaseModel):
     total: int
     pages: int
     semester_start_date: date | None = None
+    current_academic_year: str | None = None
 
 
 class ProcessSourceLink(BaseModel):

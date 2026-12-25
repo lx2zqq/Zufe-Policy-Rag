@@ -35,6 +35,7 @@ from app.services.ingestion.parser import (
     reflow_plain_text,
     sha256_text,
 )
+from app.services.notice_academic_year import resolve_notice_academic_year
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +323,12 @@ async def convert_policy_to_notice(
             attachment_links,
         ),
         attachment_links=attachment_links,
+        academic_year=resolve_notice_academic_year(
+            title=policy.title,
+            content=content,
+            publish_date=policy.issue_date,
+            notice_type=notice_type,
+        ),
         is_expired=False,
         is_pinned=is_pinned,
         keep_forever=keep_forever,

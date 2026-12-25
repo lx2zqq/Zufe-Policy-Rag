@@ -247,6 +247,7 @@ export interface NoticeSyncStatusResponse {
   running: boolean
   auth_state_exists: boolean
   semester_start_date: string | null
+  current_academic_year?: string | null
   sync_enabled: boolean
   message: string | null
   warnings: string[]
@@ -296,6 +297,8 @@ export interface NoticeSemesterRolloverRequest {
   dry_run?: boolean
   current_semester_start?: string | null
   archive_before?: string | null
+  academic_year?: string | null
+  archive_only?: boolean
   only_current_semester?: boolean
 }
 
@@ -303,6 +306,7 @@ export interface NoticeSemesterRolloverResponse {
   dry_run: boolean
   current_semester_start: string
   archive_before: string | null
+  target_academic_year?: string | null
   archive_count: number
   delete_count: number
   deleted_chunk_count: number

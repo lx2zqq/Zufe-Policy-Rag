@@ -203,7 +203,6 @@ async function searchNotices(keyword: string): Promise<void> {
       page_size: 50,
       exclude_calendar: true,
       only_active: false,
-      semester_only: false,
     })
     if (seq !== noticeSearchSeq) {
       return

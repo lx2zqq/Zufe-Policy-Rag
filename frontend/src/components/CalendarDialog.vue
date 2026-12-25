@@ -281,7 +281,6 @@ async function loadCalendars(): Promise<void> {
     const response = await listNotices({
       notice_type: 'calendar',
       only_active: false,
-      semester_only: false,
       page: 1,
       page_size: 5,
     })

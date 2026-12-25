@@ -179,7 +179,7 @@ function triggerLabel(trigger: string | null): string {
 
 function modeLabel(mode: string | null): string {
   if (mode === 'full_semester') {
-    return '本学期全量更新'
+    return '本学年全量更新'
   }
   if (mode === 'incremental') {
     return '增量更新'
@@ -274,17 +274,6 @@ function toggleRun(key: string): void {
   expandedRunKeys.value = isRunExpanded(key)
     ? expandedRunKeys.value.filter((item) => item !== key)
     : [...expandedRunKeys.value, key]
-}
-
-function isOutsideSemester(item: NoticeSyncChangeItem): boolean {
-  if (item.notice_type !== 'notice') {
-    return false
-  }
-  const semesterStart = props.syncStatus?.semester_start_date
-  if (!semesterStart || !item.publish_date) {
-    return false
-  }
-  return item.publish_date < semesterStart
 }
 
 function changeUrl(item: NoticeSyncChangeItem): string | null {
@@ -574,7 +563,7 @@ watch(
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="full_semester" :disabled="syncDisabled">
-                  本学期全量同步（耗时较长）
+                  本学年全量同步（耗时较长）
                 </el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -672,12 +661,6 @@ watch(
                     </span>
                     <span class="change-date">{{ formatDate(change.item.publish_date) }}</span>
                     <span v-if="change.item.is_expired" class="change-flag is-expired">往期归档</span>
-                    <span
-                      v-else-if="isOutsideSemester(change.item)"
-                      class="change-flag is-outside"
-                    >
-                      非本学期
-                    </span>
                     <a
                       v-if="changeUrl(change.item)"
                       class="change-title"

@@ -6,11 +6,10 @@ import math
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_optional_current_user
-from app.core.config import settings
 from app.core.database import get_db
 from app.models.notice import NoticeSnapshot, ProcessChecklist
 from app.models.policy import PolicyDocument
@@ -25,6 +24,10 @@ from app.schemas.notices import (
 from app.services.ingestion.process_defaults import (
     is_complete_checklist,
     normalize_checklist_fields,
+)
+from app.services.notice_academic_year import (
+    academic_year_start_date,
+    current_academic_year,
 )
 from app.services.student_audience import (
     crop_process_fields,
@@ -49,8 +52,12 @@ async def list_notices(
     notice_type: NoticeType | None = Query(default=None),
     exclude_calendar: bool = Query(default=False),
     only_active: bool = Query(default=True),
-    semester_only: bool = Query(default=True),
+    semester_only: bool | None = Query(
+        default=None,
+        description="兼容旧调用方保留；归档口径已统一为学年边界 + keep_forever。",
+    ),
     expired_only: bool = Query(default=False),
+    academic_year: str | None = Query(default=None, max_length=20),
     source_portal: SourcePortal | None = Query(default=None),
     keyword: str | None = Query(default=None, max_length=200),
     locate_notice_id: int | None = Query(default=None, ge=1),
@@ -58,28 +65,28 @@ async def list_notices(
     db: AsyncSession = Depends(get_db),
     _current_user: User | None = Depends(get_optional_current_user),
 ) -> NoticeListResponse:
+    del semester_only  # 彻底移除学期二次截断与 is_pinned 绕过过滤的历史逻辑。
+    active_condition = or_(
+        NoticeSnapshot.is_expired.is_(False),
+        NoticeSnapshot.keep_forever.is_(True),
+    )
+    archived_condition = and_(
+        NoticeSnapshot.is_expired.is_(True),
+        NoticeSnapshot.keep_forever.is_(False),
+    )
     conditions = []
     if notice_type:
         conditions.append(NoticeSnapshot.notice_type == notice_type)
     elif exclude_calendar:
         conditions.append(NoticeSnapshot.notice_type != "calendar")
     if expired_only:
-        # 直达查看往期归档通知时不受「仅看有效」与「本学期」筛选限制。
-        conditions.append(NoticeSnapshot.is_expired.is_(True))
-    else:
-        if only_active:
-            conditions.append(NoticeSnapshot.is_expired.is_(False))
-        if semester_only:
-            # notice 按学期截断；指南、校历、长期有效与置顶通知不受发布日期限制。
-            conditions.append(
-                or_(
-                    NoticeSnapshot.notice_type.in_(("guide", "calendar")),
-                    NoticeSnapshot.keep_forever.is_(True),
-                    NoticeSnapshot.is_pinned.is_(True),
-                    NoticeSnapshot.publish_date.is_(None),
-                    NoticeSnapshot.publish_date >= settings.notice_semester_start_date,
-                )
-            )
+        # 往期归档视图与检索归档口径完全合一：仅含已归档且非长期保留的通知。
+        conditions.append(archived_condition)
+    elif only_active:
+        # 活跃视图与 BM25 / 向量检索完全合一：未归档 ∪ 长期保留。
+        conditions.append(active_condition)
+    if academic_year and academic_year.strip():
+        conditions.append(NoticeSnapshot.academic_year == academic_year.strip())
     if source_portal:
         conditions.append(NoticeSnapshot.source_portal == source_portal)
     if keyword and keyword.strip():
@@ -101,7 +108,7 @@ async def list_notices(
         order_by = (NoticeSnapshot.fetched_at.desc(), NoticeSnapshot.id.desc())
     else:
         order_by = (
-            NoticeSnapshot.is_expired,
+            case((archived_condition, 1), else_=0),
             NoticeSnapshot.is_pinned.desc(),
             NoticeSnapshot.publish_date.desc().nulls_last(),
             NoticeSnapshot.id.desc(),
@@ -126,6 +133,7 @@ async def list_notices(
             .limit(page_size)
         )
     )
+    active_ay = current_academic_year()
     return NoticeListResponse(
         items=[
             NoticeListItem(
@@ -138,6 +146,7 @@ async def list_notices(
                 fetched_at=notice.fetched_at,
                 content=notice.content,
                 attachment_links=list(notice.attachment_links or []),
+                academic_year=notice.academic_year,
                 is_expired=notice.is_expired,
                 is_pinned=notice.is_pinned,
                 keep_forever=notice.keep_forever,
@@ -149,9 +158,12 @@ async def list_notices(
         total=total,
         pages=math.ceil(total / page_size) if total else 0,
         semester_start_date=(
-            settings.notice_semester_start_date
-            if semester_only and not expired_only
+            academic_year_start_date(active_ay)
+            if only_active and not expired_only
             else None
+        ),
+        current_academic_year=(
+            active_ay if only_active and not expired_only else None
         ),
     )
 

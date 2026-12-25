@@ -33,6 +33,7 @@ class NoticeSnapshot(Base):
             "notice_type IN ('notice', 'guide', 'calendar')", name="notice_type"
         ),
         Index("ix_notice_snapshots_type_expired", "notice_type", "is_expired"),
+        Index("ix_notice_snapshots_academic_year", "academic_year"),
         Index(
             "ix_notice_snapshots_embedding_hnsw",
             "embedding",
@@ -60,6 +61,8 @@ class NoticeSnapshot(Base):
         default=list,
         server_default=text("'[]'"),
     )
+    # 归属学年（如 "2026-2027"），由标题/正文显式学年或发布日期推导，作为归档唯一边界。
+    academic_year: Mapped[str | None] = mapped_column(String(20), nullable=True)
     is_expired: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
@@ -67,11 +70,11 @@ class NoticeSnapshot(Base):
     is_expired_override: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True, default=None
     )
-    # 列表置顶显示：仅影响通知列表排序与「置顶」标签展示。
+    # 列表置顶显示：仅影响通知列表排序与「置顶」标签展示，与生命周期及检索彻底解耦。
     is_pinned: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
-    # 长期有效：跳过学期归档与自动清理，并在本学期视图中跨学期保留显示。
+    # 长期保留：仅控制生命周期（跨学年豁免自动归档与清理，常驻活跃与检索库），不影响排序。
     keep_forever: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
