@@ -886,3 +886,26 @@ async def test_admin_update_custom_grade_and_qa_explicit_null_slots(
     assert capturing.calls[1]["grade"] is None
     assert capturing.calls[1]["student_type"] is None
     assert capturing.calls[2]["grade"] == "2018"
+
+
+@pytest.mark.asyncio
+async def test_qa_daily_rate_limit_blocks_student(
+    user_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(user_db)
+    monkeypatch.setattr(settings, "qa_rate_limit_per_minute", 100)
+    monkeypatch.setattr(settings, "qa_rate_limit_per_day", 2)
+    service = FakeQaService()
+    state = {"user": _user(2)}
+    async with _client(user_db, state, qa_service=service) as client:
+        first = await client.post("/api/v1/qa/ask", json={"question": "问题一"})
+        second = await client.post("/api/v1/qa/ask", json={"question": "问题二"})
+        third = await client.post("/api/v1/qa/ask", json={"question": "问题三"})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert third.status_code == 429
+    assert third.json()["code"] == "QA_RATE_LIMITED"
+    assert "每天" in third.json()["message"]
+    assert service.ask_calls == 2

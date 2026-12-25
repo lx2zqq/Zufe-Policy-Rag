@@ -18,6 +18,8 @@ build/
 .venv/
 venv/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
 
 # Node
@@ -43,7 +45,8 @@ eval/results/
 .DS_Store
 Thumbs.db
 
-# Impeccable 本地工具配置，不入库
+# 本地 AI 工具配置，不入库
+.claude/
 .impeccable/
 
 # 日志

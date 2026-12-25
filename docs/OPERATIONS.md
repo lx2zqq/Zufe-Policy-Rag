@@ -210,6 +210,16 @@ docker compose down            # 保留 pgdata 数据卷
 docker compose down -v         # 连同数据卷一起删除（谨慎）
 ```
 
+### 3.1 导出干净源码归档包（用于毕设提交）
+
+在仓库根目录使用 PowerShell 导出仅包含 Git 已跟踪文件的干净压缩包，避免将本地 `.env`、`backup_20261218.sql`、`audit_output/`、`data/`、`eval/results/`、`node_modules/` 或 `.venv/` 误打包：
+
+```powershell
+git archive --format=zip --output="Zufe-Policy-Rag-release.zip" HEAD
+```
+
+> 导出前请确认需交付的修改均已提交至 `HEAD`，并可通过 `Get-Item Zufe-Policy-Rag-release.zip` 核验包体积。
+
 ---
 
 ## 4. 语料采集与人工复核
@@ -587,7 +597,7 @@ Invoke-RestMethod -Method Post -Uri "$base/admin/notices/sync" `
 | `ChatView.vue` | 年级/类别/模式控制栏；新建、回放、删除会话；G0–G3 SSE 流式回答；Agent 执行轨迹；引用徽标点击定位原文；追问快捷选项；模式、耗时、Token、版本冲突/拒答/降级标签；有用/无用反馈；移动端会话与证据抽屉 |
 | `VersionCompareView.vue` | 效力/来源/分类/关键词筛选与分页；政策详情与完整条款；废止关系链；手动双选与关系链一键对比；左右分栏新增/删除/修改高亮；管理员内联上传（含文件/网址自动导入）、编辑、转为通知与删除 |
 | `ProcessView.vue` | 分类筛选、11 项流程卡片与详情（含毕业与学位资格审核）；步骤/材料/地点/时限/依据条款；缺失字段统一浅灰标注“未在公开材料中找到”；管理员内联新增、编辑与删除 |
-| `NoticeView.vue` | 关键词搜索、时效范围（`本学期`默认 / `全部` / `往期归档`）与来源筛选（`全部来源` / `教务处` / `学生处`），不再面向学生展示“指南”标签；发布日期、正文、官方原文与图片/文件附件预览；校历通过顶部独立弹窗查看；管理员内联上传（含文件/网址自动导入）、编辑、转为政策与删除 |
+| `NoticeView.vue` | 关键词搜索、时效范围（`当前活跃`默认 / `全部` / `往期归档`，按学年边界与 `keep_forever` 解耦口径筛选）、学年筛选与来源筛选（`全部来源` / `教务处` / `学生处`），不再面向学生展示“指南”标签；发布日期、正文、官方原文与图片/文件附件预览；校历通过顶部独立弹窗查看；管理员内联上传（含文件/网址自动导入）、编辑、转为政策与删除 |
 | `AdminView.vue` | 顶部知识库健康度九项指标、一键索引重建、通知同步状态（`jwc` / `xsgl` 独立开关、“立即同步通知”与教务会话过期提醒）；四个管理 Tab：`反馈审核`、`版本关系`、`核对规则`、`用户管理` |
 
 SSE 消费器位于 `frontend/src/api/sse.ts`，使用原生 `fetch + ReadableStream`，支持 Bearer Token、UTF-8 分片解码、粘包处理、`AbortController` 中断与 `trace / citations / clarification / token / done / error` 事件分发。`vite.config.ts` 已关闭代理超时并禁用缓存/缓冲，确保开发环境实时流式输出。
@@ -622,7 +632,7 @@ npm run dev
 7. 打开“政策版本”，筛选效力/来源/分类/关键词；打开政策详情查看条款和废止关系链。
 8. 在目录中把两份政策设为旧版/新版并开始对比，确认新增、删除、修改条款左右分栏高亮；也可在详情关系链中一键对比。
 9. 打开“办事流程”，切换分类与事项，确认缺失字段为浅灰“未在公开材料中找到”。
-10. 打开“时效通知”，确认“本学期”默认开启，切换“本学期 / 全部 / 往期归档”与来源筛选（全部来源 / 教务处 / 学生处），展开正文并打开官方原文与附件链接；在导航栏打开校历弹窗，确认校历图片可放大预览。
+10. 打开“时效通知”，确认默认仅展示当前活跃通知（未归档或长期保留），切换“当前活跃 / 全部 / 往期归档”、学年与来源筛选（全部来源 / 教务处 / 学生处），展开正文并打开官方原文与附件链接；在导航栏打开校历弹窗，确认校历图片可放大预览。
 11. 管理员打开“管理后台”，确认九项健康指标、BM25 同步状态、通知同步状态、`jwc` / `xsgl` 独立开关与上次同步时间；切换四个 Tab（`反馈审核`、`版本关系`、`核对规则`、`用户管理`）均可正常加载，并可在政策/流程/通知业务页验证内联编辑与网址自动导入入口。
 12. 窄屏或手机尺寸下确认问答页出现“会话/证据”抽屉入口，核心页面无横向溢出。
 
@@ -769,7 +779,7 @@ python eval/run_eval.py \
   --modes G0,G1,G2,G3,A1,A2,A3 \
   --limit 6 \
   --dry-run \
-  --out eval/results/smoke_dry_run
+  --out eval/results/_smoke_tmp
 ```
 
 常用参数：
@@ -802,24 +812,39 @@ python eval/run_eval.py \
 
 ### 10.4 人工复核与 Cohen's kappa
 
-1. 打开 `human_review_sample.csv`，在 `human_label` 列填写 `correct` / `partial` / `wrong`（也兼容 `1/0`、`正确/错误`）；
-2. 需要时在 `reviewer_notes` 写复核说明；
-3. 计算一致性：
+以独立盲测集 `eval/results/holdout_v1_20261224/human_review_sample.csv`（40% 分层抽样，共 192 行，含 8 种模式 × 24 行，字段已包含 `auto_label`、`rule_label`、`judge_label`、`human_label`、`reviewer_notes`）为例，完整复核步骤如下（Windows PowerShell）：
 
-```bash
-python eval/calc_kappa.py eval/results/main/human_review_sample.csv
+1. **确认/导出复核表**：运行 `eval/run_eval.py` 时已自动生成该 CSV（如需在缓存完好的目录重新导出汇总，可加 `--resume` 复跑，不会重复调用 LLM）。
+2. **人工盲标回填**：使用 Excel 或 UTF-8 编辑器打开 `eval/results/holdout_v1_20261224/human_review_sample.csv`，对照 `question`、`gold_answer`、`model_answer` 与 `citations`，在 `human_label` 列填入 `correct` / `partial` / `wrong`（兼容 `完全正确` / `部分正确` / `错误` 及 `1` / `0`）；可选在 `reviewer_notes` 填写复核依据。
+3. **一键计算 Cohen's kappa**（支持按对比列与模式筛选；`human_label` 全空时脚本安全退出码 1 且不会写入空的 `kappa_report.json`）：
+
+```powershell
+.\backend\.venv\Scripts\Activate.ps1
+$env:PYTHONUTF8 = "1"
+
+# 1. 与 Judge 优先的 auto_label 对比（默认输出 kappa_report.json + 指定 Markdown 报告）
+python eval/calc_kappa.py eval/results/holdout_v1_20261224/human_review_sample.csv `
+  --out eval/results/holdout_v1_20261224/kappa_report.md
+
+# 2. 与纯规则 rule_label 对比（输出 kappa_report_rule_label.json）
+python eval/calc_kappa.py eval/results/holdout_v1_20261224/human_review_sample.csv `
+  --column rule_label
+
+# 3. 仅评估主生产模式 G2 / G3 / AUTO
+python eval/calc_kappa.py eval/results/holdout_v1_20261224/human_review_sample.csv `
+  --modes G2,G3,AUTO
 ```
 
-输出观察一致率、期望一致率、Cohen's kappa、混淆矩阵与 Landis–Koch 解释，并生成 `kappa_report.json`。
+脚本输出观察一致率、期望一致率、Cohen's kappa、标签分布、混淆矩阵与 Landis–Koch 解释等级；**在人工标注完成前，请勿向论文或文档填入任何估计值**。
 
 ### 10.5 评测集扩充 SOP
 
 1. 从数据库检索并阅读目标政策/通知原文，确认条款真实存在；
-2. 在 `dev_seed.jsonl` / `test_seed.jsonl` 追加一行 JSON，必填字段与上例一致；
-3. 版本冲突题填写 `forbidden_doc_ids`，通知题填写 `gold_notice_ids`，条件题尽量提供 `gold_keywords`；
-4. 运行 `python eval/validate_dataset.py`，确保 0 错误；
+2. 在 `dev_seed.jsonl` / `test_seed.jsonl` 或新建独立盲测集文件追加一行 JSON，必填字段与上例一致；
+3. 版本冲突题填写 `forbidden_doc_ids`（及业务键 `forbidden_doc_numbers` / `forbidden_source_urls`），通知题填写 `gold_notice_ids`（及 `gold_notice_urls`），条件题尽量提供 `gold_keywords`；
+4. 运行 `python eval/validate_dataset.py`，确保 0 错误 0 警告；
 5. 先 `--limit` 小样本回归，再全量运行；
-6. 扩充至 200–240 题时保持六类题型与版本/通知题各 30–40 题的比例。
+6. 当前采用“24 调试 + 30 核心回归 + 60 独立零调参盲测”双基准体系以防止针对种子集过拟合；后续如新增 `holdout_v2` 盲测集，须保持六类题型均衡，校验通过后先独立 commit 冻结，再执行一次性评测。
 
 ### 10.6 纯 RAG vs 确定性规则引擎对照实验
 
@@ -837,14 +862,14 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 
 ## 11. 数据库 Schema
 
-系统建立 **17 张表**（经 Alembic `0001_initial_schema`–`0013_notice_keep_forever` 迁移管理）：
+系统建立 **17 张表**（经 Alembic `0001_initial_schema`–`0014_notice_academic_year` 迁移管理）：
 
-1. `users`
+1. `users`（含 `is_active`、`token_version`）
 2. `policy_documents`
 3. `policy_relations`
 4. `policy_relation_tombstones`（手动删除版本关系墓碑，防重跑入库复活）
 5. `policy_chunks`
-6. `notice_snapshots`（含 `is_pinned`、`keep_forever`、`content_hash`）
+6. `notice_snapshots`（含 `academic_year`、`is_expired_override`、`is_pinned`、`keep_forever`、`content_hash`）
 7. `notice_chunks`
 8. `process_checklists`
 9. `process_checklist_tombstones`（手动删除流程清单墓碑，防重跑回填）
@@ -894,7 +919,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | `GET` | `/policies/meta` | 政策库分类全集与版本对比清单 |
 | `GET` | `/policies/{doc_id}` | 政策详情、条款与版本关系链 |
 | `GET` | `/policies/compare` | 两份政策的条款级 Diff |
-| `GET` | `/notices` | 查询通知与校历快照；`exclude_calendar=true` 可排除校历，`semester_only=true` 默认只看本学期通知 |
+| `GET` | `/notices` | 查询通知与校历快照；`only_active=true` 默认按学年边界 + `keep_forever` 返回活跃通知，支持 `academic_year` / `expired_only` / `exclude_calendar` 筛选（`semester_only` 仅作兼容保留） |
 | `GET` | `/processes` | 查询结构化办事流程清单 |
 | `GET` | `/assistance/scenarios` | 查询已激活的公开核对场景目录（可匿名访问） |
 | `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取核对表单填写项配置与来源依据 |
@@ -933,7 +958,7 @@ python eval/calc_kappa.py eval/results/main/human_review_sample.csv
 | `POST` | `/admin/notices/sync` | 立即执行通知增量/本学期全量同步 |
 | `PATCH` | `/admin/notices/sync-sources` | 独立开关通知同步来源（`jwc` / `xsgl`，可全关暂停同步） |
 | `POST` | `/admin/notices/auth-session` | 上传并校验教务处登录会话 |
-| `POST` | `/admin/notices/semester-rollover` | 预览或执行学期通知归档与旧通知清理 |
+| `POST` | `/admin/notices/semester-rollover` | 预览或执行学年通知归档与旧通知清理（默认仅归档不删除） |
 | `GET` | `/admin/feedbacks` | 分页查看学生反馈 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈 |
 | `GET` | `/admin/health-report` | 知识库健康报告 |
@@ -962,26 +987,85 @@ Authorization: Bearer <access_token>
 
 ## 13. 验收命令
 
-在仓库根目录执行。
+### 13.1 后端规范、测试、覆盖率与评测校验
 
-后端与评测（PowerShell）：
+在仓库根目录执行（Windows PowerShell）：
 
 ```powershell
 .\backend\.venv\Scripts\Activate.ps1
 $env:PYTHONUTF8 = "1"
 ruff check backend scripts eval
-pytest --collect-only -q backend/tests   # 当前 48 个测试文件，759 条用例
-pytest backend/tests
+Push-Location backend
+pytest --cov=app --cov-report=term-missing   # 当前 50 个测试文件，773 条用例全部通过，总覆盖率 79.06%（79%）
+Pop-Location
 python -m eval.compare_rag_vs_rules --offline   # 当前 35/35（100.0%，平均 0.607 ms）
-python eval/validate_dataset.py                 # 当前 0 错误 0 警告
-python eval/validate_dataset.py eval/dataset/holdout_v1.jsonl  # 当前 0 错误 0 警告
+python eval/validate_dataset.py --skip-db       # 当前 0 错误 0 警告（连库校验去掉 --skip-db）
+python eval/validate_dataset.py --skip-db eval/dataset/holdout_v1.jsonl  # 当前 0 错误 0 警告
 python eval/run_eval.py `
   --dataset eval/dataset/test_seed.jsonl `
   --modes G0,G1,G2,G3,A1,A2,A3,AUTO `
-  --limit 6 --dry-run --out eval/results/smoke_dry_run
+  --limit 6 --dry-run --out eval/results/_smoke_tmp   # 用完可删除 _smoke_tmp 临时目录
 ```
 
-macOS / Linux 将激活命令替换为 `source backend/.venv/bin/activate`，续行符改为 `\`。
+> **实测后端测试覆盖率（2026-12-25，纯离线 `pytest --cov=app`）**：总体 **79.06%**（展示为 `79%`，`13,217 / 16,718` 语句，50 个测试文件，773 条用例全部通过）。核心包分布：
+
+| 模块 / 包 | 语句数 | 已覆盖 | 覆盖率 | 说明 |
+| :--- | ---: | ---: | ---: | :--- |
+| `app/models` | 254 | 254 | 100.0% | ORM 模型与约束 |
+| `app/schemas` | 1,186 | 1,143 | 96.4% | Pydantic 请求/响应校验 |
+| `app/services/agent` | 1,093 | 1,014 | 92.8% | Planner–Executor、工具注册与状态机 |
+| `app/core` | 206 | 190 | 92.2% | 配置、数据库、JWT 安全与错误处理 |
+| `app/services/grounding` | 253 | 232 | 91.7% | 引用归一化、核验与拒答判定 |
+| `app/services/retrieval` | 2,183 | 1,951 | 89.4% | 版本解析、BM25/向量融合、重排与官网兜底 |
+| `app/services/qa` | 1,998 | 1,695 | 84.8% | 路由、流水线、限流与 SSE 桥接 |
+| `app/services/ingestion` | 3,553 | 2,905 | 81.8% | 多形态解析、切分、关系提取与通知同步 |
+| `app/services/admin` | 1,055 | 794 | 75.3% | 管理端生命周期与刷新维护 |
+| `app/services/policy_assistance` | 1,655 | 1,167 | 70.5% | 确定性规则引擎、核对报告与个人事项 |
+| `app/services/llm` | 508 | 299 | 58.9% | 外部模型 HTTP 客户端（离线测试不直连外网） |
+| `app/api` | 1,477 | 821 | 55.6% | REST/SSE 路由（含部分管理端分支） |
+| `app/cli.py` | 374 | 0 | 0.0% | 命令行运维入口（离线单测未直接覆盖） |
+
+macOS / Linux 将激活命令替换为 `source backend/.venv/bin/activate`，续行符改为 `\`。仓库已配置 GitHub Actions 离线 CI（`.github/workflows/ci.yml`），每次 `push` / `pull_request` 自动运行后端 `ruff` + `pytest --cov=app` + 离线脚本自检以及前端 `npm ci` / `type-check` / `build`。
+
+### 13.2 轻量并发压测（`scripts/load_test.py`）
+
+压测脚本基于 `httpx` + `asyncio` 实现，无重型额外依赖。前置条件：已通过 `docker compose up -d`（或本地数据库 + `uvicorn app.main:app --port 8000`）启动后端服务。
+
+```powershell
+.\backend\.venv\Scripts\Activate.ps1
+
+# 1. 查看参数与离线自检（不访问网络）
+python scripts/load_test.py --help
+python scripts/load_test.py --dry-run --concurrency 2 --requests 6
+
+# 2. 公开读接口混合并发压测（/api/v1/health、/api/v1/policies、/api/v1/notices）
+python scripts/load_test.py `
+  --base-url http://127.0.0.1:8000 `
+  --scenario read_mix `
+  --concurrency 5,10,20 `
+  --requests 100 `
+  --warmup 5 `
+  --output-json eval/results/load_test_read_mix.json
+
+# 3. 认证问答场景并发压测（会消耗模型额度；建议用管理员账号以免触发学生限流）
+python scripts/load_test.py `
+  --base-url http://127.0.0.1:8000 `
+  --scenario qa_sync `
+  --concurrency 2,5 `
+  --requests 10 `
+  --username admin `
+  --password "<你的管理员密码>" `
+  --output-json eval/results/load_test_qa_sync.json
+```
+
+> 也可将 `--scenario` 改为 `qa_stream` 压测 SSE 流式接口（完整消费至 `event: done`）。压测数据**必须在本地 Docker Compose 实测后填入下表，严禁填入 `--dry-run` 模拟值**：
+
+| 场景 | 并发数 | 总请求 | 成功率 | 错误率 | 总耗时(s) | RPS | P50(ms) | P95(ms) | P99(ms) | Max(ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `read_mix` | 5 / 10 / 20 | 100 | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ |
+| `qa_sync` | 2 / 5 | 10 | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ |
+
+### 13.3 前端与容器编排验收
 
 前端：
 

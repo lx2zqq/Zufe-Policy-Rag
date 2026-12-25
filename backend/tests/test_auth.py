@@ -1,13 +1,15 @@
 """认证闭环测试：注册、登录、JWT 鉴权与管理员种子账号。"""
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
+import jwt
 import pytest
 from httpx import AsyncClient
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import settings
 from app.core.errors import AppError
 from app.core.security import validate_password_bytes
 from app.models.user import User
@@ -362,3 +364,92 @@ async def test_register_and_profile_accept_custom_grade_and_suffix(
         headers=headers,
     )
     assert out_of_range.status_code == 422
+
+
+async def test_jwt_expired_tampered_wrong_type_and_missing_user(
+    client: AsyncClient,
+) -> None:
+    now = datetime.now(UTC)
+
+    expired_token = jwt.encode(
+        {
+            "sub": "1",
+            "role": "student",
+            "type": "access",
+            "tv": 1,
+            "iat": now - timedelta(hours=2),
+            "exp": now - timedelta(minutes=5),
+        },
+        settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+    expired = await client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {expired_token}"},
+    )
+    assert expired.status_code == 401
+    assert expired.json()["code"] == "TOKEN_EXPIRED"
+
+    tampered_token = jwt.encode(
+        {
+            "sub": "1",
+            "role": "student",
+            "type": "access",
+            "tv": 1,
+            "iat": now,
+            "exp": now + timedelta(minutes=30),
+        },
+        "wrong-secret-key-for-tamper-test",
+        algorithm=settings.jwt_algorithm,
+    )
+    tampered = await client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {tampered_token}"},
+    )
+    assert tampered.status_code == 401
+    assert tampered.json()["code"] == "INVALID_TOKEN"
+
+    wrong_type_token = jwt.encode(
+        {
+            "sub": "1",
+            "role": "student",
+            "type": "refresh",
+            "tv": 1,
+            "iat": now,
+            "exp": now + timedelta(minutes=30),
+        },
+        settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+    wrong_type = await client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {wrong_type_token}"},
+    )
+    assert wrong_type.status_code == 401
+    assert wrong_type.json()["code"] == "INVALID_TOKEN"
+
+    missing_user_token = jwt.encode(
+        {
+            "sub": "999999",
+            "role": "student",
+            "type": "access",
+            "tv": 1,
+            "iat": now,
+            "exp": now + timedelta(minutes=30),
+        },
+        settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+    missing_user = await client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {missing_user_token}"},
+    )
+    assert missing_user.status_code == 401
+    assert missing_user.json()["code"] == "USER_NOT_FOUND"
+
+    basic_scheme = await client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": "Basic dXNlcjpwYXNz"},
+    )
+    assert basic_scheme.status_code == 401
+    assert basic_scheme.json()["code"] == "NOT_AUTHENTICATED"

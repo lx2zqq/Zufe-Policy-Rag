@@ -4,10 +4,10 @@
 
 ## 1. 系统定位、目标与非目标
 
-### 1.1 双重目标
+### 1.1 系统交付目标
 
-- **毕业设计目标**：完整落地开题报告中的“政策知识库 + 时效通知”双通道架构、版本感知混合检索、自研 Planner–Executor Agent 与 G0–G3 对比及消融实验，支撑 1.5–2 万字论文与可复现实验数据。
-- **求职项目经历目标**：以生产级工程标准交付，重点突出 **SSE 流式问答 + Agent 轨迹可视化**、**可点击原文溯源的引用高亮（Citation Grounding）**、**离线快照解耦与降级容错**、以及 **CLI 一键评测管线（Eval Harness）**。
+- **毕业设计研究目标**：完整落地开题报告中的“政策知识库 + 时效通知”双通道架构、版本感知混合检索、自研 Planner–Executor Agent 与 G0–G3 对比及消融实验，支撑论文撰写与可复现实验数据。
+- **生产级工程交付目标**：按可维护、可验证的软件工程标准交付，重点实现 **SSE 流式问答 + Agent 轨迹可视化**、**可点击原文溯源的引用高亮（Citation Grounding）**、**离线快照解耦与降级容错**、**CLI 一键评测管线（Eval Harness）** 与 **GitHub Actions 持续集成**。
 
 ### 1.2 系统边界与非目标（Non-Goals）
 
@@ -44,9 +44,10 @@
 
 ```text
 zufe-policy-rag/
+├── .github/workflows/ci.yml        # GitHub Actions 离线 CI（后端规范/单测/覆盖率 + 前端类型检查/构建）
 ├── docs/
 │   ├── SPEC.md                     # 本规格文档（单一事实来源）
-│   └── OPERATIONS.md               # 部署、采集、评测与运维手册
+│   └── OPERATIONS.md               # 部署、采集、评测、压测与运维手册
 ├── browser-extension/
 │   └── zufe-auth-helper/           # Chrome/Edge 教务处登录助手扩展（Manifest V3，免构建一键同步会话）
 ├── backend/
@@ -62,8 +63,8 @@ zufe-policy-rag/
 │   │       ├── retrieval/          # Pre-filter、pgvector + jieba BM25、RRF、Rerank、MMR、预算裁剪
 │   │       ├── agent/              # 自研 Planner–Executor、7 工具注册表（含可选官网检索）、JSON Schema 校验、Trace
 │   │       └── grounding/          # 引用编号校验、来源类型标注、冲突提示与拒答判定
-│   ├── alembic/                    # 数据库迁移脚本（0001–0013）
-│   └── tests/                      # pytest 单元测试与集成测试（759 条用例 / 48 文件）
+│   ├── alembic/                    # 数据库迁移脚本（0001–0014）
+│   └── tests/                      # pytest 单元测试与集成测试（773 条用例 / 50 文件）
 ├── frontend/
 │   └── src/
 │       ├── api/                    # axios 封装、SSE 流式消费器与 TS 接口类型
@@ -71,9 +72,10 @@ zufe-policy-rag/
 │       ├── stores/                 # Pinia 状态管理（auth, chat, admin）
 │       └── views/                  # ChatView, VersionCompareView, ProcessView, NoticeView, AdminView
 ├── scripts/
-│   ├── crawl_policies.py           # 三来源公开政策文件礼貌采集与清单生成
-│   ├── crawl_notices.py            # 学生处/教务处公开通知与 2026-2027 校历快照采集
-│   └── ingest_corpus.py            # 核验清单批量解析、条款切分、入库与索引构建
+│   ├── crawl_policies.py           # 四来源公开政策文件礼貌采集与清单生成
+│   ├── crawl_notices.py            # 学生处/教务处/学校官网公开通知与 2026-2027 校历快照采集
+│   ├── ingest_corpus.py            # 核验清单批量解析、条款切分、入库与索引构建
+│   └── load_test.py                # 轻量异步并发压测脚本（httpx + asyncio）
 ├── eval/
 │   ├── dataset/                    # 114 题双基准集（dev_seed 24 / test_seed 30 核心回归 / holdout_v1 60 独立盲测）与 35 题条件核对边界集（assistance_cases.jsonl）
 │   ├── run_eval.py                 # G0–G3 / AUTO 及 3 组消融一键评测 CLI（离线隔离、异构裁判/纯规则双轨评分、rule_label/judge_label 导出与 error_analysis.md）
@@ -114,16 +116,16 @@ zufe-policy-rag/
 
 ## 5. 数据库 Schema 规格（PostgreSQL 16 + pgvector，17 张表）
 
-所有表通过 Alembic 管理迁移（`0001_initial_schema` 至 `0013_notice_keep_forever`），主键统一使用自增 `BIGINT`，时间字段统一使用 `TIMESTAMPTZ`。
+所有表通过 Alembic 管理迁移（`0001_initial_schema` 至 `0014_notice_academic_year`），主键统一使用自增 `BIGINT`，时间字段统一使用 `TIMESTAMPTZ`。
 
 | 表名 | 核心字段 | 索引与约束 |
 | :--- | :--- | :--- |
-| `users` | `id`, `username`, `password_hash`, `role` (`student`/`admin`), `is_active`, `grade` (可空, 如 `2023`), `student_type` (默认 `本科生`), `created_at` | `UNIQUE(username)` |
+| `users` | `id`, `username`, `password_hash`, `role` (`student`/`admin`), `is_active`, `token_version`, `grade` (可空, 如 `2023`), `student_type` (默认 `本科生`), `created_at` | `UNIQUE(username)` |
 | `policy_documents` | `id`, `title`, `doc_number` (文号), `source_portal` (`open`/`xsgl`/`jwc`/`zufe`), `category`, `source_url`, `attachment_url`, `issue_date`, `effective_date`, `status` (`effective`/`repealed`/`pending_review`), `status_override`, `applicable_grades` (`JSONB`, 如 `["all"]` 或 `["2026+"]`), `applicable_student_types` (`JSONB`), `raw_text`, `content_hash`, `created_at`, `updated_at` | `INDEX(status)`, `INDEX(doc_number)`, `UNIQUE(content_hash)` |
 | `policy_relations` | `id`, `new_doc_id` (FK), `old_doc_id` (FK), `relation_type` (`repeals`/`amends`/`supersedes`), `evidence_clause` (废止条款原文), `created_at` | `UNIQUE(new_doc_id, old_doc_id, relation_type)` |
 | `policy_relation_tombstones` | 记录管理员手动删除的废止/修订关系墓碑，防止全量入库或重跑提取时被自动复活 | 业务唯一约束 |
 | `policy_chunks` | `id`, `document_id` (FK), `clause_number`, `section_title`, `content`, `token_count`, `chunk_index`, `embedding` (`VECTOR(1024)`), `metadata_json` (`JSONB`), `created_at` | `INDEX(document_id)`, HNSW 向量索引 (`vector_cosine_ops`) |
-| `notice_snapshots` | `id`, `title`, `source_portal` (`xsgl`/`jwc`/`zufe`/`open`), `notice_type` (`notice`/`guide`/`calendar`), `source_url`, `publish_date`, `fetched_at`, `content`, `content_hash`, `attachment_links` (`JSONB`，兼容旧 `["url"]` 与新 `[{"name","url"}]`), `is_expired` (`BOOLEAN`), `is_pinned` (`BOOLEAN`), `keep_forever` (`BOOLEAN`), `embedding` (`VECTOR(1024)`) | `INDEX(notice_type, is_expired)`, HNSW 向量索引 |
+| `notice_snapshots` | `id`, `title`, `source_portal` (`xsgl`/`jwc`/`zufe`/`open`), `notice_type` (`notice`/`guide`/`calendar`), `source_url`, `publish_date`, `fetched_at`, `content`, `content_hash`, `attachment_links` (`JSONB`，兼容旧 `["url"]` 与新 `[{"name","url"}]`), `academic_year` (`VARCHAR(20)`，归属学年如 `"2026-2027"`), `is_expired` (`BOOLEAN`), `is_expired_override` (`BOOLEAN`, 可空), `is_pinned` (`BOOLEAN`, 仅控列表置顶排序), `keep_forever` (`BOOLEAN`, 仅控跨学年豁免归档与常驻检索), `embedding` (`VECTOR(1024)`) | `UNIQUE(source_url)`, `INDEX(notice_type, is_expired)`, `INDEX(academic_year)`, HNSW 向量索引 |
 | `notice_chunks` | `id`, `notice_id` (FK), `section_title`, `content`, `token_count`, `chunk_index`, `embedding` (`VECTOR(1024)`), `created_at` | `INDEX(notice_id)`, HNSW 向量索引 (`vector_cosine_ops`) |
 | `process_checklists` | `id`, `process_name` (11 项预置流程，含 `毕业与学位资格审核`), `category`, `steps_json` (`JSONB`: 步骤/材料/地点/时限/依据条款), `source_doc_ids` (`JSONB`), `source_notice_ids` (`JSONB`), `updated_at` | `UNIQUE(process_name)`（支持流程查询工具及降级模式） |
 | `process_checklist_tombstones` | 记录管理员手动删除的流程清单墓碑，防止重启或重建脚本自动回填 | 业务唯一约束 |
@@ -220,7 +222,7 @@ zufe-policy-rag/
 | `GET` | `/policies/meta` | 获取政策库分类全集与版本对比清单 |
 | `GET` | `/policies/{doc_id}` | 查看单份政策详情、条款列表与版本关系链 |
 | `GET` | `/policies/compare` | 对比两份政策版本（`old_doc_id`, `new_doc_id`），返回条款差异 |
-| `GET` | `/notices` | 查询通知与校历快照列表；`exclude_calendar=true` 可排除右侧常驻校历；`semester_only=true`（默认）只保留本学期通知，长期有效通知与校历不受日期截断 |
+| `GET` | `/notices` | 查询通知与校历快照列表；归档口径统一为学年边界 + `keep_forever`（`only_active=true` 默认返回 `is_expired=false OR keep_forever=true`，支持 `academic_year` 与 `expired_only` 筛选，`exclude_calendar=true` 排除右侧常驻校历，`semester_only` 仅作兼容保留） |
 | `GET` | `/processes` | 查询办事流程结构化清单 |
 | `GET` | `/assistance/scenarios` | 查询已激活的公开核对场景目录（可匿名访问，不含个人数据） |
 | `GET` | `/assistance/scenarios/{rule_key}/schema` | 获取指定核对场景的填写项配置与公开来源依据（需登录） |
@@ -264,7 +266,7 @@ zufe-policy-rag/
 | `POST` | `/admin/notices/sync` | 立即执行通知增量或本学期全量同步 |
 | `PATCH` | `/admin/notices/sync-sources` | 独立开关通知同步来源（`jwc` / `xsgl`，可全关暂停同步） |
 | `POST` | `/admin/notices/auth-session` | 上传并校验教务处登录会话 |
-| `POST` | `/admin/notices/semester-rollover` | 预览或执行学期通知归档与旧通知清理 |
+| `POST` | `/admin/notices/semester-rollover` | 预览或执行学年通知归档与旧通知清理（默认仅归档不删除） |
 | `GET` | `/admin/feedbacks` | 分页查看学生反馈列表 |
 | `PATCH` | `/admin/feedbacks/{id}` | 处理学生反馈，标记核验/解决状态 |
 | `GET` | `/admin/health-report` | 知识库健康检查（待核验文档数、废止文档数、往期归档通知数、缺失向量片段数、BM25 同步状态与待处理反馈数） |
@@ -289,7 +291,7 @@ zufe-policy-rag/
    - 右侧**原文溯源侧边栏**：点击 `[1]` 自动滚动并高亮对应条款卡片，显示文档名称、文号、效力标签（绿色“现行有效”/灰色“已废止”/橙色“时效通知 · 抓取于 YYYY-MM-DD”）和官方原文链接。
    - 触发追问时，气泡下方渲染快捷年级/类别选项按钮，点击即自动续答。
 2. **政策库与版本对比页（`VersionCompareView.vue`）**：支持按效力状态筛选政策、查看废止关系链，以及左右分栏的条款级 Diff 对比。
-3. **办事流程与时效通知页（`ProcessView.vue` / `NoticeView.vue`）**：流程页卡片化展示 11 项常见事项（奖助学金、勤工助学、缓考、学籍异动、毕业与学位资格审核等）的结构化清单（步骤/材料/地点/时限/依据条款）；通知页提供关键词搜索、时效范围（`本学期`默认 / `全部` / `往期归档`）与来源筛选（`全部来源` / `教务处` / `学生处`），不再面向学生展示“指南”标签；校历通过独立弹窗（`CalendarDialog`）放大预览。管理员可在政策页、流程页与通知页直接执行内联上传/新增（支持文件与网址自动导入）、编辑、删除及政策/通知双向互转。
+3. **办事流程与时效通知页（`ProcessView.vue` / `NoticeView.vue`）**：流程页卡片化展示 11 项常见事项（奖助学金、勤工助学、缓考、学籍异动、毕业与学位资格审核等）的结构化清单（步骤/材料/地点/时限/依据条款）；通知页提供关键词搜索、时效范围（`当前活跃`默认 / `全部` / `往期归档`，按学年边界与 `keep_forever` 解耦口径筛选）、学年筛选与来源筛选（`全部来源` / `教务处` / `学生处`），不再面向学生展示“指南”标签；校历通过独立弹窗（`CalendarDialog`）放大预览。管理员可在政策页、流程页与通知页直接执行内联上传/新增（支持文件与网址自动导入）、编辑、删除及政策/通知双向互转。
 4. **管理后台（`AdminView.vue`）**：单管理员登录后顶部展示知识库健康度九项指标、一键索引重建、通知同步状态（含 `jwc` / `xsgl` 独立开关、“立即同步通知”与教务处登录会话弹窗 / Chrome·Edge 扩展接入），下方聚焦四个管理 Tab：`反馈审核`、`版本关系`、`核对规则`、`用户管理`。
 
 ## 10. G0–G3 实验与消融评测规格（Eval Harness）
@@ -327,15 +329,15 @@ zufe-policy-rag/
 
 ## 11. 规格驱动分阶段研发路线图（SDD Phase Plan）
 
-> 注：下表保留立项初期分阶段交付记录；当前已演进实现的最终规格（17 张表、74 个端点、7 个工具、6 步上限、11 项流程、8 个核对场景、114 题双基准评测）以上文第 2–10 节为准。
+> 注：下表记录各阶段研发交付内容与自动化验收门禁；当前最终规格为 **17 张表（Alembic `0001`–`0014`）、74 个端点、7 个工具、6 步上限、11 项流程、8 个核对场景、114 题双基准问答评测 + 35 题确定性规则边界集、773 条后端用例（50 文件，覆盖率 79.06%）**。
 
-每个阶段均须在 Claude Code 中严格对照 `docs/SPEC.md` 实现，并通过本阶段验收门禁后才可进入下一阶段：
+每个阶段均须严格对照 `docs/SPEC.md` 实现，并通过本阶段自动化验收门禁后才可进入下一阶段：
 
 | 阶段 | 范围与核心交付物 | 验收门禁 |
 | :--- | :--- | :--- |
-| **Phase 1** | 仓库骨架、Docker Compose (`pgvector:pg16`)、FastAPI + Vue 3 初始化、9 张表 ORM 与 Alembic 初始迁移、`/health` 接口、基础认证 | `ruff check backend` + `pytest backend/tests` + `npm run type-check && npm run build` |
-| **Phase 2** | 公开白名单采集脚本（`crawl_policies.py` / `crawl_notices.py`）、PDF/DOCX/HTML 文本清洗、章-节-条切分器、废止关系提取、批量入库与核验清单导出 | 采集与解析单测通过；成功入库首批核心样本（含 2020/2025 勤工助学版本链与 2026–2027 校历） |
+| **Phase 1** | 仓库骨架、Docker Compose (`pgvector:pg16`)、FastAPI + Vue 3 初始化、基础 ORM 与 Alembic 初始迁移、`/health` 接口、基础认证 | `ruff check backend` + `pytest backend/tests` + `npm run type-check && npm run build` |
+| **Phase 2** | 公开白名单采集脚本（`crawl_policies.py` / `crawl_notices.py`）、PDF/DOCX/HTML 文本清洗、章-节-条切分器、废止关系提取、批量入库与核验清单导出 | 采集与解析单测通过；成功入库核心样本（含 2020/2025 勤工助学版本链与 2026–2027 校历） |
 | **Phase 3** | 外部 API 统一封装（DeepSeek / Zhipu / `bge-reranker-v2-m3` + 降级）、Pre-filtering、pgvector + 内存 `jieba/rank-bm25`、RRF + Rerank + MMR、引用校验器、G0/G1/G2 完整链路 | 检索与降级单测通过；G0/G1/G2 在样本题上可端到端返回带引用的结构化响应 |
-| **Phase 4** | G3 自研 Planner–Executor 循环（上限 4 步）、6 个正交工具与 JSON Schema 校验、单次追问、失败回退 G2、SSE 流式接口 `/qa/stream`、历史与反馈接口 | Agent 工具路由、参数校验、追问与回退单测全部通过；SSE 流式事件完整可消费 |
+| **Phase 4** | G3 自研 Planner–Executor 循环（上限 6 步）、7 个正交工具（含可选官网实时检索兜底）与 JSON Schema 校验、单次追问、失败回退 G2、SSE 流式接口 `/qa/stream`、历史与反馈接口 | Agent 工具路由、参数校验、追问与回退单测全部通过；SSE 流式事件完整可消费 |
 | **Phase 5** | 前端全量交互（流式问答 + Trace 面板 + 右侧原文高亮卡片、版本 Diff 对比、流程清单、通知快照、管理后台与健康检查）与前后端联调 | `npm run type-check && npm run build` 零报错；学生端与管理端核心流程端到端跑通 |
-| **Phase 6** | 200–240 题评测集构建与 `eval/run_eval.py` 评测管线（G0–G3 + 3 组消融 + McNemar/Bootstrap 统计输出）、Docker Compose 全栈一键部署与 README/简历数据整理 | 评测脚本一键输出完整指标表与图表数据；`docker compose up --build` 全栈健康运行 |
+| **Phase 6** | 114 题双基准问答评测集（24 调试 + 30 核心回归 + 60 独立零调参盲测）与 35 题确定性规则边界集构建、`eval/run_eval.py` 评测管线（G0–G3 / AUTO + 3 组消融 + McNemar/Bootstrap 统计输出）、Docker Compose 全栈部署、GitHub Actions 离线 CI 与工程文档收口 | 评测脚本一键输出完整指标表与诊断产物；`ruff`、`pytest --cov`、`vue-tsc`、`vite build` 与 `docker compose up --build` 全链路通过 |

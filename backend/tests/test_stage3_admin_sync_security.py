@@ -1402,3 +1402,247 @@ def test_alembic_0010_dedupes_source_url_and_supports_downgrade_sqlite(
     }
     assert "policy_relation_tombstones" not in set(inspector_after.get_table_names())
     sync_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cross_user_session_write_delete_and_task_write_delete_isolation(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.api.deps import get_qa_service
+    from app.models.assistance import PersonalTask
+    from app.models.qa import QaRecord, QaSession
+    from app.services.qa.service import QAService
+
+    async with db_factory() as session:
+        student_a = User(
+            username="iso_student_a",
+            password_hash=hash_password("StudentPass123"),
+            role="student",
+            student_type="本科生",
+            is_active=True,
+        )
+        student_b = User(
+            username="iso_student_b",
+            password_hash=hash_password("StudentPass123"),
+            role="student",
+            student_type="本科生",
+            is_active=True,
+        )
+        session.add_all([student_a, student_b])
+        await session.flush()
+
+        qa_session_a = QaSession(user_id=student_a.id, title="A的会话")
+        session.add(qa_session_a)
+        await session.flush()
+        session.add(
+            QaRecord(session_id=qa_session_a.id, question="A的问题", answer="A的回答")
+        )
+        task_a = PersonalTask(
+            user_id=student_a.id,
+            process_name="A的办理事项",
+            scenario="defer_exam",
+            status="planned",
+        )
+        session.add(task_a)
+        await session.commit()
+        student_b_obj = student_b
+        session_a_id = qa_session_a.id
+        task_a_id = task_a.id
+
+    app = create_app()
+
+    async def override_get_db() -> AsyncIterator[AsyncSession]:
+        async with db_factory() as session:
+            try:
+                yield session
+            except Exception:
+                await session.rollback()
+                raise
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = lambda: student_b_obj
+    app.dependency_overrides[get_qa_service] = lambda: QAService(
+        deepseek=None, embedding=None, reranker=None
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        del_session = await client.delete(f"/api/v1/qa/sessions/{session_a_id}")
+        assert del_session.status_code == 403
+        assert del_session.json()["code"] == "SESSION_FORBIDDEN"
+
+        stream_hijack = await client.post(
+            "/api/v1/qa/stream",
+            json={"question": "越权续问", "session_id": session_a_id},
+        )
+        assert stream_hijack.status_code == 403
+        assert stream_hijack.json()["code"] == "SESSION_FORBIDDEN"
+
+        ask_hijack = await client.post(
+            "/api/v1/qa/ask",
+            json={"question": "越权续问", "session_id": session_a_id},
+        )
+        assert ask_hijack.status_code == 403
+        assert ask_hijack.json()["code"] == "SESSION_FORBIDDEN"
+
+        patch_task = await client.patch(
+            f"/api/v1/me/tasks/{task_a_id}",
+            json={"status": "completed"},
+        )
+        assert patch_task.status_code == 404
+
+        del_task = await client.delete(f"/api/v1/me/tasks/{task_a_id}")
+        assert del_task.status_code == 404
+    app.dependency_overrides.clear()
+
+    async with db_factory() as session:
+        still_session = await session.get(QaSession, session_a_id)
+        assert still_session is not None
+        still_task = await session.get(PersonalTask, task_a_id)
+        assert still_task is not None
+        assert still_task.status == "planned"
+
+
+@pytest.mark.asyncio
+async def test_newer_admin_endpoints_reject_anonymous_and_student(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with db_factory() as session:
+        student = User(
+            username="rbac_student",
+            password_hash=hash_password("StudentPass123"),
+            role="student",
+            student_type="本科生",
+            is_active=True,
+        )
+        session.add(student)
+        await session.commit()
+
+    endpoints: list[tuple[str, str, dict[str, Any]]] = [
+        ("get", "/api/v1/admin/users", {}),
+        ("patch", "/api/v1/admin/users/1", {"json": {"is_active": False}}),
+        (
+            "post",
+            "/api/v1/admin/users/1/reset-password",
+            {"json": {"new_password": "ResetPass123"}},
+        ),
+        (
+            "post",
+            "/api/v1/admin/import/preview-url",
+            {"json": {"url": "https://jwc.zufe.edu.cn/test.htm", "target": "notice"}},
+        ),
+        (
+            "post",
+            "/api/v1/admin/import/preview-file",
+            {
+                "files": {"file": ("draft.txt", "第一条 测试。", "text/plain")},
+                "data": {"target": "policy"},
+            },
+        ),
+        ("post", "/api/v1/admin/policies/rechunk", {"json": {}}),
+        ("post", "/api/v1/admin/policies/1/convert-to-notice", {"json": {}}),
+        (
+            "post",
+            "/api/v1/admin/notices",
+            {
+                "json": {
+                    "title": "越权通知",
+                    "source_portal": "jwc",
+                    "notice_type": "notice",
+                    "source_url": "https://jwc.zufe.edu.cn/unauth.htm",
+                    "content": "正文",
+                }
+            },
+        ),
+        ("delete", "/api/v1/admin/notices/1", {}),
+        ("post", "/api/v1/admin/notices/1/convert-to-policy", {"json": {}}),
+        (
+            "patch",
+            "/api/v1/admin/notices/sync-sources",
+            {"json": {"enabled_portals": ["jwc"]}},
+        ),
+        (
+            "post",
+            "/api/v1/admin/notices/auth-session",
+            {"json": {"cookie_header": "JSESSIONID=x"}},
+        ),
+        (
+            "post",
+            "/api/v1/admin/notices/semester-rollover",
+            {"json": {"dry_run": True}},
+        ),
+    ]
+
+    clients = SimpleNamespace(embedding=_DisabledEmbedding(), deepseek=None)
+    async with _api_client(db_factory, authenticate=False, clients=clients) as client:
+        for method, path, kwargs in endpoints:
+            anon_resp = await getattr(client, method)(path, **kwargs)
+            assert anon_resp.status_code == 401, (method, path, anon_resp.text)
+
+        login = await client.post(
+            "/api/v1/auth/login",
+            json={"username": "rbac_student", "password": "StudentPass123"},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        for method, path, kwargs in endpoints:
+            stu_resp = await getattr(client, method)(path, headers=headers, **kwargs)
+            assert stu_resp.status_code == 403, (method, path, stu_resp.text)
+            assert stu_resp.json()["code"] == "ADMIN_REQUIRED", (method, path, stu_resp.text)
+
+
+@pytest.mark.asyncio
+async def test_search_keyword_sqli_payload_and_length_boundary(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with db_factory() as session:
+        session.add(
+            PolicyDocument(
+                title="正常政策文档",
+                source_portal="open",
+                status="effective",
+                content_hash="f" * 64,
+            )
+        )
+        session.add(
+            _snapshot(
+                "正常时效通知",
+                "https://jwc.zufe.edu.cn/info/normal-sqli-check.htm",
+            )
+        )
+        await session.commit()
+
+    sqli_policy = "' OR '1'='1'; DROP TABLE policy_documents;--"
+    sqli_notice = "' OR '1'='1'; DROP TABLE notice_snapshots;--"
+    async with _api_client(db_factory, authenticate=False) as client:
+        p_sqli = await client.get("/api/v1/policies", params={"keyword": sqli_policy})
+        assert p_sqli.status_code == 200
+        assert p_sqli.json()["total"] == 0
+
+        n_sqli = await client.get(
+            "/api/v1/notices", params={"keyword": sqli_notice, "only_active": "false"}
+        )
+        assert n_sqli.status_code == 200
+        assert n_sqli.json()["total"] == 0
+
+        # 确认表未被破坏，正常查询仍返回 seeded 记录
+        assert (await client.get("/api/v1/policies")).json()["total"] == 1
+        assert (
+            await client.get("/api/v1/notices", params={"only_active": "false"})
+        ).json()["total"] == 1
+
+        # 超长关键字触发 422 参数校验
+        p_long = await client.get("/api/v1/policies", params={"keyword": "a" * 201})
+        assert p_long.status_code == 422
+        assert p_long.json()["code"] == "VALIDATION_ERROR"
+
+        n_long = await client.get("/api/v1/notices", params={"keyword": "a" * 201})
+        assert n_long.status_code == 422
+        assert n_long.json()["code"] == "VALIDATION_ERROR"
+
+        # 公开接口携带非法 Authorization 头仍返回 401
+        bad_auth = await client.get(
+            "/api/v1/policies", headers={"Authorization": "Basic invalid"}
+        )
+        assert bad_auth.status_code == 401
+        assert bad_auth.json()["code"] == "INVALID_TOKEN"
