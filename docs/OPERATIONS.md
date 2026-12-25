@@ -66,7 +66,7 @@ Copy-Item .env.example .env
 | `EVAL_JUDGE_PROVIDER` / `EVAL_JUDGE_MODEL` / `EVAL_JUDGE_BASE_URL` / `EVAL_JUDGE_API_KEY` | 评测裁判覆盖配置（可选）；`--judge llm` 默认自动优先异构模型 `Qwen/Qwen2.5-72B-Instruct`（SiliconFlow）或 `glm-4-flash`（Zhipu），避免同源模型自评偏差 |
 | `ZUFE_AUTH_STATE_PATH` | 教务处「校内通知」人工登录会话路径，默认 `data/auth/zufe_state.json` |
 
-> `.env` 已加入 `.gitignore`，请勿提交真实密钥。模板中的占位密码仅用于本地开发，请务必替换。Docker Compose 默认以 `APP_ENV=production` 启动后端，会校验占位 `JWT_SECRET`，未替换时容器不会通过启动检查。
+> 模板中的占位密码仅用于本地开发，生产或 Docker Compose（默认 `APP_ENV=production`）启动前需替换为真实密钥与随机 `JWT_SECRET`，否则后端启动检查会失败。
 
 前后端分离部署时，可复制 `frontend/.env.example` 为 `frontend/.env`，填写完整的 `VITE_API_BASE_URL`（例如 `https://api.example.edu.cn/api/v1`）。默认开发环境使用 `/api/v1`，由 Vite 代理到后端。
 
@@ -210,15 +210,13 @@ docker compose down            # 保留 pgdata 数据卷
 docker compose down -v         # 连同数据卷一起删除（谨慎）
 ```
 
-### 3.1 导出干净源码归档包（用于毕设提交）
+### 3.1 导出源码归档包
 
-在仓库根目录使用 PowerShell 导出仅包含 Git 已跟踪文件的干净压缩包，避免将本地 `.env`、`backup_20261218.sql`、`audit_output/`、`data/`、`eval/results/`、`node_modules/` 或 `.venv/` 误打包：
+在仓库根目录使用 `git archive` 导出仅包含已跟踪文件的压缩包（自动排除 `.env`、`data/`、`eval/results/`、`node_modules/`、`.venv/` 等本地未跟踪文件）：
 
 ```powershell
 git archive --format=zip --output="Zufe-Policy-Rag-release.zip" HEAD
 ```
-
-> 导出前请确认需交付的修改均已提交至 `HEAD`，并可通过 `Get-Item Zufe-Policy-Rag-release.zip` 核验包体积。
 
 ---
 
@@ -419,7 +417,7 @@ python -m app.cli login-zufe
 - 登录成功、页面回到学校域名后，自动保存到 `ZUFE_AUTH_STATE_PATH`（默认 `data/auth/zufe_state.json`）。
 - 也可在管理后台登录弹窗中安装 [`browser-extension/zufe-auth-helper`](../browser-extension/zufe-auth-helper/README.md) 扩展（Chrome / Edge 免构建加载）后一键获取并保存浏览器中的教务处 Cookie，或粘贴浏览器「复制为 cURL」内容手动导入；后台「同步源设置」支持独立开关 `jwc` / `xsgl`（可全部关闭暂停同步）。
 - 可通过 `--state-path`、`--portal-url`、`--timeout 600` 覆盖默认值。
-- `data/auth/` 已加入 `.gitignore`，任何 Cookie/会话文件都不会被提交。
+- 会话文件保存在本地 `data/auth/` 目录，不纳入版本控制。
 
 执行一次通知同步（默认最近 2 天增量）：
 
@@ -597,7 +595,7 @@ Invoke-RestMethod -Method Post -Uri "$base/admin/notices/sync" `
 | `ChatView.vue` | 年级/类别/模式控制栏；新建、回放、删除会话；G0–G3 SSE 流式回答；Agent 执行轨迹；引用徽标点击定位原文；追问快捷选项；模式、耗时、Token、版本冲突/拒答/降级标签；有用/无用反馈；移动端会话与证据抽屉 |
 | `VersionCompareView.vue` | 效力/来源/分类/关键词筛选与分页；政策详情与完整条款；废止关系链；手动双选与关系链一键对比；左右分栏新增/删除/修改高亮；管理员内联上传（含文件/网址自动导入）、编辑、转为通知与删除 |
 | `ProcessView.vue` | 分类筛选、11 项流程卡片与详情（含毕业与学位资格审核）；步骤/材料/地点/时限/依据条款；缺失字段统一浅灰标注“未在公开材料中找到”；管理员内联新增、编辑与删除 |
-| `NoticeView.vue` | 关键词搜索、时效范围（`当前活跃`默认 / `全部` / `往期归档`，按学年边界与 `keep_forever` 解耦口径筛选）、学年筛选与来源筛选（`全部来源` / `教务处` / `学生处`），不再面向学生展示“指南”标签；发布日期、正文、官方原文与图片/文件附件预览；校历通过顶部独立弹窗查看；管理员内联上传（含文件/网址自动导入）、编辑、转为政策与删除 |
+| `NoticeView.vue` | 关键词搜索、时效范围（`当前活跃`默认 / `全部` / `往期归档`，按学年边界与 `keep_forever` 解耦口径筛选）、学年筛选与来源筛选（`全部来源` / `教务处` / `学生处`）（指南类条目统一归入通知展示）；发布日期、正文、官方原文与图片/文件附件预览；校历通过顶部独立弹窗查看；管理员内联上传（含文件/网址自动导入）、编辑、转为政策与删除 |
 | `AdminView.vue` | 顶部知识库健康度九项指标、一键索引重建、通知同步状态（`jwc` / `xsgl` 独立开关、“立即同步通知”与教务会话过期提醒）；四个管理 Tab：`反馈审核`、`版本关系`、`核对规则`、`用户管理` |
 
 SSE 消费器位于 `frontend/src/api/sse.ts`，使用原生 `fetch + ReadableStream`，支持 Bearer Token、UTF-8 分片解码、粘包处理、`AbortController` 中断与 `trace / citations / clarification / token / done / error` 事件分发。`vite.config.ts` 已关闭代理超时并禁用缓存/缓冲，确保开发环境实时流式输出。
@@ -665,7 +663,7 @@ npm run dev
 | `test_seed.jsonl` | 30 | 核心回归集（可回答 25 / 不可回答 5） |
 | `holdout_v1.jsonl` | 60 | 首次零调参独立盲测集（6 类 × 10 题，可回答 50 / 不可回答 10，含 7 题近义干扰题，全量 `user_slots.grade=null`） |
 
-`dev_seed.jsonl` + `test_seed.jsonl` 共 54 题（六类题型各 9 题）；`holdout_v1.jsonl` 共 60 题（六类题型各 10 题）。题目均基于当前数据库真实政策、废止关系链与通知/校历快照构建。**盲测冻结纪律**：`holdout_v1.jsonl` 校验通过并单独 commit 冻结后，严禁根据盲测错题回改关键词、Prompt 或阈值重跑刷分；如发现题面标注瑕疵（如 `holdout_055` 经核实 `通知#128` 实含 CET 报名费 30 元/人），应原样保留并在报告脚注中如实说明。
+`dev_seed.jsonl` + `test_seed.jsonl` 共 54 题（六类题型各 9 题）；`holdout_v1.jsonl` 共 60 题（六类题型各 10 题）。题目均基于当前数据库真实政策、废止关系链与通知/校历快照构建。`holdout_v1.jsonl` 校验通过后即冻结，不基于盲测错题反向调整关键词、Prompt 或阈值；若事后发现题面标注瑕疵（如 `holdout_055` 经核实 `通知#128` 含 CET 报名费 30 元/人），原样保留并在报告中注明。
 
 每题必填字段：
 
@@ -723,7 +721,7 @@ curl -s -X POST http://localhost:8000/api/v1/qa/ask \
 
 ### 10.3 一键评测
 
-真实双基准评测（PowerShell，须在干净 commit 上运行并强制离线隔离，`--judge llm` 默认自动优先选择异构裁判 `Qwen/Qwen2.5-72B-Instruct`，与纯规则双口径同表输出）：
+双基准评测（PowerShell，离线隔离运行；`--judge llm` 默认优先使用异构裁判 `Qwen/Qwen2.5-72B-Instruct`，与纯规则双口径同表输出）：
 
 ```powershell
 # 先激活后端虚拟环境，确保 .env 中模型密钥可用
@@ -830,12 +828,24 @@ python eval/calc_kappa.py eval/results/holdout_v1_20261224/human_review_sample.c
 python eval/calc_kappa.py eval/results/holdout_v1_20261224/human_review_sample.csv `
   --column rule_label
 
-# 3. 仅评估主生产模式 G2 / G3 / AUTO
+# 3. 仅评估主生产模式 G2 / G3 / AUTO（显式指定 --json-out 避免覆盖全量 kappa_report.json）
 python eval/calc_kappa.py eval/results/holdout_v1_20261224/human_review_sample.csv `
-  --modes G2,G3,AUTO
+  --modes G2,G3,AUTO `
+  --json-out eval/results/holdout_v1_20261224/kappa_report_prod.json
 ```
 
-脚本输出观察一致率、期望一致率、Cohen's kappa、标签分布、混淆矩阵与 Landis–Koch 解释等级；**在人工标注完成前，请勿向论文或文档填入任何估计值**。
+脚本输出观察一致率、期望一致率、Cohen's kappa、标签分布、混淆矩阵与 Landis–Koch 等级。
+
+**`holdout_v1_20261224` 人工复核一致性汇总**（40% 分层抽样 `human_review_sample.csv`，对应输出：`kappa_report.json`、`kappa_report_rule_label.json`、`kappa_report.md`）：
+
+| 对比自动列 | 统计范围 | 样本量（有效 / 跳过） | 观察一致率 | 期望一致率 | Cohen's kappa | Landis & Koch 等级 |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| `auto_label`（异构 72B 裁判） | 全量 8 模式（每模式 24 题） | 192（192 / 0） | 0.917 | 0.590 | **0.797** | 高度一致 |
+| `rule_label`（纯规则判定） | 全量 8 模式（每模式 24 题） | 192（192 / 0） | 0.880 | 0.589 | **0.709** | 高度一致 |
+| `auto_label`（异构 72B 裁判） | 主生产模式 `G2,G3,AUTO` | 72（72 / 0） | 0.944 | 0.797 | **0.726** | 高度一致 |
+| `rule_label`（纯规则判定） | 主生产模式 `G2,G3,AUTO` | 72（72 / 0） | 0.931 | 0.775 | **0.692** | 高度一致 |
+
+> 全量 192 条样本（人工标签分布 `correct: 145, partial: 13, wrong: 34`）下，异构 72B 裁判 `auto_label` 与人工判断的一致性高于纯规则 `rule_label`（观察一致率 `0.917 vs 0.880`，kappa `0.797 vs 0.709`）；在 `G2,G3,AUTO` 切片上同样更高（`0.726 vs 0.692`）。
 
 ### 10.5 评测集扩充 SOP
 
@@ -844,7 +854,7 @@ python eval/calc_kappa.py eval/results/holdout_v1_20261224/human_review_sample.c
 3. 版本冲突题填写 `forbidden_doc_ids`（及业务键 `forbidden_doc_numbers` / `forbidden_source_urls`），通知题填写 `gold_notice_ids`（及 `gold_notice_urls`），条件题尽量提供 `gold_keywords`；
 4. 运行 `python eval/validate_dataset.py`，确保 0 错误 0 警告；
 5. 先 `--limit` 小样本回归，再全量运行；
-6. 当前采用“24 调试 + 30 核心回归 + 60 独立零调参盲测”双基准体系以防止针对种子集过拟合；后续如新增 `holdout_v2` 盲测集，须保持六类题型均衡，校验通过后先独立 commit 冻结，再执行一次性评测。
+6. 若新增盲测集（如 `holdout_v2`），保持六类题型均衡，校验通过并冻结后再执行一次性评测。
 
 ### 10.6 纯 RAG vs 确定性规则引擎对照实验
 
@@ -1004,7 +1014,7 @@ python eval/validate_dataset.py --skip-db eval/dataset/holdout_v1.jsonl  # 当�
 python eval/run_eval.py `
   --dataset eval/dataset/test_seed.jsonl `
   --modes G0,G1,G2,G3,A1,A2,A3,AUTO `
-  --limit 6 --dry-run --out eval/results/_smoke_tmp   # 用完可删除 _smoke_tmp 临时目录
+  --limit 6 --dry-run --out eval/results/_smoke_tmp
 ```
 
 > **实测后端测试覆盖率（2026-12-25，纯离线 `pytest --cov=app`）**：总体 **79.06%**（展示为 `79%`，`13,217 / 16,718` 语句，50 个测试文件，773 条用例全部通过）。核心包分布：
@@ -1058,12 +1068,17 @@ python scripts/load_test.py `
   --output-json eval/results/load_test_qa_sync.json
 ```
 
-> 也可将 `--scenario` 改为 `qa_stream` 压测 SSE 流式接口（完整消费至 `event: done`）。压测数据**必须在本地 Docker Compose 实测后填入下表，严禁填入 `--dry-run` 模拟值**：
+> 也可将 `--scenario` 改为 `qa_stream` 压测 SSE 流式接口（完整消费至 `event: done`）。下表为 **2026-12-25** 本地 Docker Compose 单机实测结果（`http://127.0.0.1:8000`、`dry_run=false`、`timeout_s=30.0`；`read_mix` 预热 `warmup=5`，`qa_sync` 为 `AUTO` 模式且 `warmup=0`）：
 
 | 场景 | 并发数 | 总请求 | 成功率 | 错误率 | 总耗时(s) | RPS | P50(ms) | P95(ms) | P99(ms) | Max(ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `read_mix` | 5 / 10 / 20 | 100 | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ |
-| `qa_sync` | 2 / 5 | 10 | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ |
+| `read_mix` | 5 | 100 | 100.0% | 0.0% | 0.2510 | 398.39 | 11.68 | 19.64 | 26.40 | 31.17 |
+| `read_mix` | 10 | 100 | 100.0% | 0.0% | 0.2832 | 353.15 | 19.56 | 85.61 | 98.39 | 104.95 |
+| `read_mix` | 20 | 100 | 100.0% | 0.0% | 0.3023 | 330.84 | 41.16 | 134.17 | 149.00 | 160.85 |
+| `qa_sync` (`AUTO`) | 2 | 10 | 100.0% | 0.0% | 24.8512 | 0.40 | 5134.54 | 5430.75 | 5499.56 | 5516.77 |
+| `qa_sync` (`AUTO`) | 5 | 10 | 100.0% | 0.0% | 11.0569 | 0.90 | 5248.91 | 5629.68 | 5690.77 | 5706.04 |
+
+- **结果小结**：`read_mix` 在 5–20 并发（每档 100 请求）下保持 **100.0%** 成功率与 **330.84–398.39 RPS**（P50 `11.68–41.16 ms`，P95 `19.64–134.17 ms`）；`qa_sync`（`AUTO` 模式，每档 10 请求）从 2 并发升至 5 并发时成功率均为 **100.0%**，吞吐由 **0.40 RPS** 升至 **0.90 RPS**（总耗时由 `24.8512 s` 降至 `11.0569 s`），P95 仅由 `5430.75 ms` 增至 `5629.68 ms`，延迟主要来自外部 LLM I/O，后端异步调度无明显阻塞。
 
 ### 13.3 前端与容器编排验收
 
@@ -1089,7 +1104,7 @@ docker compose ps
 ## 14. 安全与使用边界
 
 - 系统自由问答仅用于政策查询与辅助理解，不自行推定个人资格、不替代学校有关部门的正式解释。
-- 独立确定性规则模块仅在学生主动确认并填写条件后对公开可计算条件逐项辅助核对并绑定原文依据，严禁由大模型充当规则计算器或输出绝对审批结论。
+- 独立确定性规则模块仅在学生主动确认并填写条件后对公开可计算条件逐项辅助核对并绑定原文依据，不依赖大模型计算条件，也不输出审批结论。
 - 不绕过统一身份认证、不自动破解验证码；教务处「校内通知」仅通过人工登录后复用本地浏览器会话，会话过期时跳过认证栏目。
 - 办事流程中缺失字段统一标注“未在公开材料中找到”，不允许模型猜测补全。
 - JWT 密钥和管理员密码不得使用模板默认值进入生产环境。
