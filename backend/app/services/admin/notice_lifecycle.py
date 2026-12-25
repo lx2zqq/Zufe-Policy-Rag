@@ -43,6 +43,7 @@ class _RolloverPlan:
     target_academic_year: str
     current_semester_start: date
     archive_before: date | None
+    delete_past: bool = False
     archive_candidates: list[_NoticeRef] = field(default_factory=list)
     delete_candidates: list[_NoticeRef] = field(default_factory=list)
     referenced_candidates: list[_NoticeRef] = field(default_factory=list)
@@ -59,6 +60,7 @@ class NoticeRolloverStats:
     current_semester_start: date
     archive_before: date | None
     target_academic_year: str = ""
+    delete_past: bool = False
     archive_count: int = 0
     delete_count: int = 0
     deleted_chunk_count: int = 0
@@ -73,11 +75,17 @@ class NoticeRolloverStats:
     bm25: dict[str, Any] | None = None
 
     def render_report(self) -> str:
+        if self.archive_before is not None:
+            boundary_text = self.archive_before.isoformat()
+        elif self.delete_past:
+            boundary_text = "未设置（显式删除全部往学年普通通知）"
+        else:
+            boundary_text = "未设置（仅归档，不删除）"
         lines = [
             "学年通知归档与清理预览（dry-run）" if self.dry_run else "学年通知归档与清理已完成",
             f"- 当前学年：{self.target_academic_year or academic_year_for_date(self.current_semester_start)}",
             f"- 当前学年起始日：{self.current_semester_start.isoformat()}",
-            f"- 历史删除截止日：{self.archive_before.isoformat() if self.archive_before else '未设置（仅归档或按学年边界处理）'}",
+            f"- 历史删除截止日：{boundary_text}",
             f"- {'将归档' if self.dry_run else '已归档'}：{self.archive_count} 条",
             f"- {'将删除' if self.dry_run else '已删除'}：{self.delete_count} 条",
             f"- {'将级联清理' if self.dry_run else '已级联清理'}切片：{self.deleted_chunk_count} 条",
@@ -137,7 +145,10 @@ async def _build_plan(
     archive_before: date | None,
     academic_year: str | None = None,
     archive_only: bool = False,
+    delete_past: bool = False,
 ) -> _RolloverPlan:
+    if archive_only and delete_past:
+        raise NoticeLifecycleError("archive_only 与 delete_past 不能同时启用")
     target_ay, current_start = _resolve_target_boundary(
         academic_year=academic_year,
         current_semester_start=current_semester_start,
@@ -147,6 +158,11 @@ async def _build_plan(
         target_academic_year=target_ay,
         current_semester_start=current_start,
         archive_before=archive_before,
+        delete_past=delete_past,
+    )
+    # 未显式指定删除边界且未开启 delete_past 时默认仅归档，避免误删往学年通知。
+    archive_only_effective = archive_only or (
+        archive_before is None and not delete_past
     )
 
     referenced_ids: set[int] = set()
@@ -192,7 +208,7 @@ async def _build_plan(
 
         # notice_type == "notice" 且 keep_forever=False；is_pinned 完全不豁免归档与清理。
         ref = _to_ref(notice)
-        if archive_only:
+        if archive_only_effective:
             if not notice.is_expired:
                 plan.archive_candidates.append(ref)
         elif archive_before is not None:
@@ -228,6 +244,7 @@ def _stats_from_plan(plan: _RolloverPlan, *, dry_run: bool) -> NoticeRolloverSta
         target_academic_year=plan.target_academic_year,
         current_semester_start=plan.current_semester_start,
         archive_before=plan.archive_before,
+        delete_past=plan.delete_past,
         archive_count=len(plan.archive_candidates),
         delete_count=len(plan.delete_candidates),
         deleted_chunk_count=plan.deleted_chunk_count,
@@ -248,8 +265,12 @@ async def preview_semester_rollover(
     archive_before: date | None = None,
     academic_year: str | None = None,
     archive_only: bool = False,
+    delete_past: bool = False,
 ) -> NoticeRolloverStats:
-    """预览将归档/删除的通知数量与标题，不修改数据库。"""
+    """预览将归档/删除的通知数量与标题，不修改数据库。
+
+    未显式传入 archive_before 且未开启 delete_past 时默认仅归档不删除。
+    """
 
     plan = await _build_plan(
         session,
@@ -257,6 +278,7 @@ async def preview_semester_rollover(
         archive_before=archive_before,
         academic_year=academic_year,
         archive_only=archive_only,
+        delete_past=delete_past,
     )
     return _stats_from_plan(plan, dry_run=True)
 
@@ -268,10 +290,14 @@ async def execute_semester_rollover(
     archive_before: date | None = None,
     academic_year: str | None = None,
     archive_only: bool = False,
+    delete_past: bool = False,
     blocklist_path: str | Path | None = None,
     manifest_path: str | Path | None = None,
 ) -> NoticeRolloverStats:
-    """执行学年归档与清理，提交前同步黑名单/清单，提交后自动刷新 BM25 索引。"""
+    """执行学年归档与清理，提交前同步黑名单/清单，提交后自动刷新 BM25 索引。
+
+    未显式传入 archive_before 且未开启 delete_past 时默认仅归档不删除。
+    """
 
     plan = await _build_plan(
         session,
@@ -279,6 +305,7 @@ async def execute_semester_rollover(
         archive_before=archive_before,
         academic_year=academic_year,
         archive_only=archive_only,
+        delete_past=delete_past,
     )
     stats = _stats_from_plan(plan, dry_run=False)
 
@@ -291,7 +318,11 @@ async def execute_semester_rollover(
             await session.execute(
                 update(NoticeSnapshot)
                 .where(NoticeSnapshot.id.in_(archive_ids))
-                .values(is_expired=True, is_expired_override=True)
+                .values(
+                    is_expired=True,
+                    is_expired_override=True,
+                    is_pinned=False,
+                )
             )
         if delete_ids:
             await session.execute(

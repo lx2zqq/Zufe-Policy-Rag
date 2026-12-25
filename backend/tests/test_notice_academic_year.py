@@ -198,7 +198,7 @@ def test_academic_year_parsing_and_summer_rollover_cases() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rollover_respects_summer_new_year_keep_forever_and_ignores_pin(
+async def test_rollover_respects_summer_new_year_keep_forever_and_unpins_archived(
     ay_db: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -215,7 +215,7 @@ async def test_rollover_respects_summer_new_year_keep_forever_and_ignores_pin(
             key="summer-old",
             publish_date=date(2026, 7, 20),
             academic_year="2025-2026",
-            is_pinned=True,  # 置顶不豁免归档
+            is_pinned=True,  # 置顶不豁免归档，归档后自动解除置顶
         )
         keep_old = _notice(
             "长期保留办理途径",
@@ -251,6 +251,13 @@ async def test_rollover_respects_summer_new_year_keep_forever_and_ignores_pin(
     async with ay_db() as session:
         with pytest.raises(NoticeLifecycleError):
             await preview_semester_rollover(session, academic_year="invalid")
+        with pytest.raises(NoticeLifecycleError):
+            await preview_semester_rollover(
+                session,
+                academic_year="2026-2027",
+                archive_only=True,
+                delete_past=True,
+            )
 
         preview = await preview_semester_rollover(
             session,
@@ -276,7 +283,7 @@ async def test_rollover_respects_summer_new_year_keep_forever_and_ignores_pin(
     async with ay_db() as session:
         assert (await session.get(NoticeSnapshot, ids["summer_new"])).is_expired is False
         assert (await session.get(NoticeSnapshot, ids["summer_old"])).is_expired is True
-        assert (await session.get(NoticeSnapshot, ids["summer_old"])).is_pinned is True
+        assert (await session.get(NoticeSnapshot, ids["summer_old"])).is_pinned is False
         assert (await session.get(NoticeSnapshot, ids["keep_old"])).is_expired is False
         assert (await session.get(NoticeSnapshot, ids["old_cal"])).is_expired is True
         assert (await session.get(NoticeSnapshot, ids["new_cal"])).is_expired is False
@@ -394,12 +401,31 @@ async def test_api_bm25_and_vector_filter_parity_and_flag_conflicts(
         assert conflict_create.status_code == 422
         assert conflict_create.json()["code"] == "CONFLICTING_NOTICE_FLAGS"
 
+        conflict_pin_create = await client.post(
+            "/api/v1/admin/notices",
+            json={
+                "title": "冲突置顶归档通知",
+                "source_url": "https://jwc.zufe.edu.cn/info/conflict-pin.htm",
+                "is_expired": True,
+                "is_pinned": True,
+            },
+        )
+        assert conflict_pin_create.status_code == 422
+        assert conflict_pin_create.json()["code"] == "CONFLICTING_NOTICE_FLAGS"
+
         conflict_patch = await client.patch(
             f"/api/v1/admin/notices/{ids['active']}",
             json={"keep_forever": True, "is_expired": True},
         )
         assert conflict_patch.status_code == 422
         assert conflict_patch.json()["code"] == "CONFLICTING_NOTICE_FLAGS"
+
+        conflict_pin_patch = await client.patch(
+            f"/api/v1/admin/notices/{ids['active']}",
+            json={"is_expired": True, "is_pinned": True},
+        )
+        assert conflict_pin_patch.status_code == 422
+        assert conflict_pin_patch.json()["code"] == "CONFLICTING_NOTICE_FLAGS"
 
         # 归档长期保留通知时自动关闭 keep_forever，且修改 is_pinned 不影响 keep_forever
         archived_keep = await client.patch(
@@ -409,6 +435,7 @@ async def test_api_bm25_and_vector_filter_parity_and_flag_conflicts(
         assert archived_keep.status_code == 200
         assert archived_keep.json()["notice"]["is_expired"] is True
         assert archived_keep.json()["notice"]["keep_forever"] is False
+        assert archived_keep.json()["notice"]["is_pinned"] is False
 
         pinned_only = await client.patch(
             f"/api/v1/admin/notices/{ids['active']}",
@@ -417,6 +444,15 @@ async def test_api_bm25_and_vector_filter_parity_and_flag_conflicts(
         assert pinned_only.status_code == 200
         assert pinned_only.json()["notice"]["is_pinned"] is True
         assert pinned_only.json()["notice"]["keep_forever"] is False
+
+        # 将置顶通知标记归档且未显式传 is_pinned 时自动解除置顶
+        archived_pinned = await client.patch(
+            f"/api/v1/admin/notices/{ids['active']}",
+            json={"is_expired": True},
+        )
+        assert archived_pinned.status_code == 200
+        assert archived_pinned.json()["notice"]["is_expired"] is True
+        assert archived_pinned.json()["notice"]["is_pinned"] is False
 
 
 def _load_migration_0014() -> ModuleType:

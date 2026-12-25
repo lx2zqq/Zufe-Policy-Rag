@@ -1259,6 +1259,12 @@ async def create_notice(
             "CONFLICTING_NOTICE_FLAGS",
             "长期保留通知不能同时标记为往期归档",
         )
+    if payload.is_expired and payload.is_pinned:
+        raise AppError(
+            422,
+            "CONFLICTING_NOTICE_FLAGS",
+            "往期归档通知不能同时设为置顶",
+        )
     conflict = await db.scalar(
         select(NoticeSnapshot.id)
         .where(NoticeSnapshot.source_url == payload.source_url)
@@ -1402,6 +1408,17 @@ async def patch_notice(
             "长期保留通知不能同时标记为往期归档",
         )
     if (
+        "is_expired" in payload.model_fields_set
+        and payload.is_expired is True
+        and "is_pinned" in payload.model_fields_set
+        and payload.is_pinned is True
+    ):
+        raise AppError(
+            422,
+            "CONFLICTING_NOTICE_FLAGS",
+            "往期归档通知不能同时设为置顶",
+        )
+    if (
         "keep_forever" in payload.model_fields_set
         and payload.keep_forever is True
         and "is_expired" not in payload.model_fields_set
@@ -1416,6 +1433,13 @@ async def patch_notice(
     ):
         # 将通知归入往期归档时自动解除长期保留，确保即时退出活跃列表与检索范围。
         notice.keep_forever = False
+    if (
+        "is_expired" in payload.model_fields_set
+        and payload.is_expired is True
+        and "is_pinned" not in payload.model_fields_set
+    ):
+        # 归入往期归档时自动解除置顶，避免归档通知仍占据置顶展示位。
+        notice.is_pinned = False
     if any(
         field_name in payload.model_fields_set
         for field_name in ("title", "content", "publish_date", "notice_type")
@@ -1598,7 +1622,7 @@ async def parse_notice_image(
 @router.post(
     "/notices/semester-rollover",
     response_model=NoticeSemesterRolloverResponse,
-    summary="预览或执行学年通知归档与旧通知清理",
+    summary="预览或执行学年通知归档（默认仅归档，显式指定删除才清理旧通知）",
 )
 async def semester_rollover(
     payload: NoticeSemesterRolloverRequest,
@@ -1615,6 +1639,7 @@ async def semester_rollover(
                 archive_before=payload.archive_before,
                 academic_year=payload.academic_year,
                 archive_only=payload.archive_only,
+                delete_past=payload.delete_past,
             )
         else:
             stats = await execute_semester_rollover(
@@ -1623,6 +1648,7 @@ async def semester_rollover(
                 archive_before=payload.archive_before,
                 academic_year=payload.academic_year,
                 archive_only=payload.archive_only,
+                delete_past=payload.delete_past,
                 blocklist_path=blocklist_path,
                 manifest_path=manifest_path,
             )
@@ -1637,10 +1663,15 @@ async def semester_rollover(
             "学年归档与清理失败，请稍后重试",
         ) from exc
 
+    action = "预览完成" if stats.dry_run else "学年归档与清理完成"
+    counts = f"归档 {stats.archive_count} 条，删除 {stats.delete_count} 条"
+    archive_only_effective = payload.archive_only or (
+        payload.archive_before is None and not payload.delete_past
+    )
     message = (
-        f"预览完成：将归档 {stats.archive_count} 条，删除 {stats.delete_count} 条"
-        if stats.dry_run
-        else f"学年归档与清理完成：归档 {stats.archive_count} 条，删除 {stats.delete_count} 条"
+        f"{action}：{counts}（仅归档模式，未执行物理删除）"
+        if archive_only_effective
+        else f"{action}：{counts}"
     )
     return NoticeSemesterRolloverResponse(**asdict(stats), message=message)
 

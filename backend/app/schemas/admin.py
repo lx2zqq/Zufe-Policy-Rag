@@ -507,6 +507,7 @@ class NoticeSemesterRolloverRequest(BaseModel):
     archive_before: date | None = None
     academic_year: str | None = None
     archive_only: bool = False
+    delete_past: bool = False
     only_current_semester: bool = False
 
     @model_validator(mode="after")
@@ -521,6 +522,7 @@ class NoticeSemesterRolloverResponse(BaseModel):
     current_semester_start: date
     archive_before: date | None = None
     target_academic_year: str | None = None
+    delete_past: bool = False
     archive_count: int = 0
     delete_count: int = 0
     deleted_chunk_count: int = 0

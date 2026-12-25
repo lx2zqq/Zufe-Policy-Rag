@@ -228,18 +228,54 @@ async def test_keep_forever_skips_rollover_while_pin_only_is_cleaned(
             current_semester_start=date(2026, 9, 1),
             archive_before=None,
         )
+        # 未指定删除边界时默认仅归档，不物理删除往学年通知。
+        assert preview.archive_count == 1
+        assert preview.archived_titles == ["仅置顶旧通知"]
+        assert preview.delete_count == 0
+        assert preview.deleted_titles == []
         assert preview.skipped_pinned_count == 1
         assert preview.pinned_titles == ["仅长期保留旧通知"]
-        assert preview.deleted_titles == ["仅置顶旧通知"]
+
+        safe_stats = await execute_semester_rollover(
+            session,
+            current_semester_start=date(2026, 9, 1),
+            archive_before=None,
+        )
+        assert safe_stats.archive_count == 1
+        assert safe_stats.delete_count == 0
+        archived_notice = await session.get(
+            NoticeSnapshot,
+            old_id,
+            populate_existing=True,
+        )
+        assert archived_notice is not None
+        assert archived_notice.is_expired is True
+        assert archived_notice.is_pinned is False
+
+        delete_preview = await preview_semester_rollover(
+            session,
+            current_semester_start=date(2026, 9, 1),
+            archive_before=None,
+            delete_past=True,
+        )
+        assert delete_preview.deleted_titles == ["仅置顶旧通知"]
 
         stats = await execute_semester_rollover(
             session,
             current_semester_start=date(2026, 9, 1),
             archive_before=None,
+            delete_past=True,
         )
         assert stats.delete_count == 1
-        assert await session.get(NoticeSnapshot, old_id) is None
-        kept_notice = await session.get(NoticeSnapshot, kept_id)
+        assert (
+            await session.get(NoticeSnapshot, old_id, populate_existing=True)
+            is None
+        )
+        kept_notice = await session.get(
+            NoticeSnapshot,
+            kept_id,
+            populate_existing=True,
+        )
         assert kept_notice is not None
         assert kept_notice.is_expired is False
         assert kept_notice.keep_forever is True

@@ -8,7 +8,7 @@
     python -m app.cli parse-image-notices [--limit 50] [--force]
     python -m app.cli login-zufe [--state-path data/auth/zufe_state.json]
     python -m app.cli sync-notices [--full-semester | --since-days 2 | --since-date 2026-12-01]
-    python -m app.cli rollover-notices [--academic-year 2026-2027] [--archive-only | --archive-start 2026-02-20] [--apply]
+    python -m app.cli rollover-notices [--academic-year 2026-2027] [--archive-start 2026-02-20 | --delete-past] [--apply]
     python -m app.cli reparse-policies --manifest data/manifests/reparse_manifest.json
     python -m app.cli refresh-student-types [--dry-run]
     python -m app.cli seed-policy-rules [--dry-run] [--activate]
@@ -198,6 +198,7 @@ async def _run_rollover_notices(
     archive_start: date | None,
     academic_year: str | None,
     archive_only: bool,
+    delete_past: bool,
     apply: bool,
 ) -> int:
     from app.services.admin.notice_lifecycle import (
@@ -215,6 +216,7 @@ async def _run_rollover_notices(
                     archive_before=archive_start,
                     academic_year=academic_year,
                     archive_only=archive_only,
+                    delete_past=delete_past,
                 )
             else:
                 stats = await preview_semester_rollover(
@@ -223,6 +225,7 @@ async def _run_rollover_notices(
                     archive_before=archive_start,
                     academic_year=academic_year,
                     archive_only=archive_only,
+                    delete_past=delete_past,
                 )
         except NoticeLifecycleError as exc:
             await db.rollback()
@@ -622,12 +625,18 @@ def main() -> None:
         "--archive-start",
         type=_parse_date_argument,
         default=None,
-        help="历史删除截止日；早于该日期的往学年通知将删除，其余往学年通知归档",
+        help="历史删除截止日；显式指定后早于该日期的往学年普通通知将删除，其余往学年通知归档",
     )
-    rollover_parser.add_argument(
+    rollover_delete_group = rollover_parser.add_mutually_exclusive_group()
+    rollover_delete_group.add_argument(
         "--archive-only",
         action="store_true",
-        help="仅将往学年通知与旧校历归档，不删除任何通知记录",
+        help="显式仅将往学年通知与旧校历归档，不删除任何通知记录（默认行为）",
+    )
+    rollover_delete_group.add_argument(
+        "--delete-past",
+        action="store_true",
+        help="未设置 --archive-start 时显式删除全部往学年普通通知；默认仅归档不删除",
     )
     rollover_parser.add_argument(
         "--apply",
@@ -739,6 +748,7 @@ def main() -> None:
                     args.archive_start,
                     args.academic_year,
                     args.archive_only,
+                    args.delete_past,
                     args.apply,
                 )
             )

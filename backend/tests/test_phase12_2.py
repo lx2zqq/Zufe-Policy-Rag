@@ -505,7 +505,7 @@ async def test_semester_rollover_preview_and_execute(
 
 
 @pytest.mark.asyncio
-async def test_semester_rollover_only_current_semester_keeps_no_archive(
+async def test_semester_rollover_default_archive_only_and_delete_past(
     full_db: async_sessionmaker[AsyncSession],
 ) -> None:
     await _seed_lifecycle(full_db)
@@ -517,17 +517,37 @@ async def test_semester_rollover_only_current_semester_keeps_no_archive(
             archive_before=None,
         )
 
-    assert preview.archive_count == 1  # 2024-2025学年旧校历仅归档不删除
-    assert preview.archived_titles == ["2024-2025学年校历"]
-    # 往届通知与上学期通知都早于当前学年起始日，均应进入删除候选。
-    assert preview.delete_count == 2
-    assert set(preview.deleted_titles) == {
-        "往届勤工助学通知",
-        "上学期奖学金通知",
-    }
-    assert preview.skipped_pinned_count == 1
-    assert preview.skipped_referenced_count == 1
-    assert preview.protected_count == 2
+        # 未显式指定删除边界时默认仅归档，不物理删除任何往学年通知。
+        assert preview.archive_count == 4
+        assert set(preview.archived_titles) == {
+            "往届勤工助学通知",
+            "上学期奖学金通知",
+            "被办事清单引用的通知",
+            "2024-2025学年校历",
+        }
+        assert preview.delete_count == 0
+        assert preview.deleted_titles == []
+        assert preview.skipped_pinned_count == 1
+        assert preview.skipped_referenced_count == 0
+        assert preview.protected_count == 2
+
+        # 显式开启 delete_past 后才删除全部往学年普通通知（被引用/长期保留/指南/校历豁免）。
+        delete_preview = await preview_semester_rollover(
+            session,
+            current_semester_start=CURRENT_START,
+            archive_before=None,
+            delete_past=True,
+        )
+        assert delete_preview.archive_count == 1  # 2024-2025学年旧校历仅归档不删除
+        assert delete_preview.archived_titles == ["2024-2025学年校历"]
+        assert delete_preview.delete_count == 2
+        assert set(delete_preview.deleted_titles) == {
+            "往届勤工助学通知",
+            "上学期奖学金通知",
+        }
+        assert delete_preview.skipped_pinned_count == 1
+        assert delete_preview.skipped_referenced_count == 1
+        assert delete_preview.protected_count == 2
 
 
 @asynccontextmanager
@@ -574,6 +594,18 @@ async def test_semester_rollover_admin_api_dry_run_then_apply(
         "archive_before": ARCHIVE_START.isoformat(),
     }
     async with _admin_client(full_db) as client:
+        safe_preview = await client.post(
+            "/api/v1/admin/notices/semester-rollover",
+            json={
+                "dry_run": True,
+                "current_semester_start": CURRENT_START.isoformat(),
+            },
+        )
+        assert safe_preview.status_code == 200, safe_preview.text
+        assert safe_preview.json()["archive_count"] == 4
+        assert safe_preview.json()["delete_count"] == 0
+        assert "仅归档模式" in safe_preview.json()["message"]
+
         preview = await client.post(
             "/api/v1/admin/notices/semester-rollover",
             json={**payload, "dry_run": True},
@@ -581,6 +613,7 @@ async def test_semester_rollover_admin_api_dry_run_then_apply(
         assert preview.status_code == 200, preview.text
         assert preview.json()["archive_count"] == 2
         assert preview.json()["delete_count"] == 1
+        assert "仅归档模式" not in preview.json()["message"]
 
         invalid = await client.post(
             "/api/v1/admin/notices/semester-rollover",
@@ -592,6 +625,18 @@ async def test_semester_rollover_admin_api_dry_run_then_apply(
         )
         assert invalid.status_code == 422
         assert invalid.json()["code"] == "INVALID_ROLLOVER_RANGE"
+
+        conflict = await client.post(
+            "/api/v1/admin/notices/semester-rollover",
+            json={
+                "dry_run": True,
+                "current_semester_start": CURRENT_START.isoformat(),
+                "archive_only": True,
+                "delete_past": True,
+            },
+        )
+        assert conflict.status_code == 422
+        assert conflict.json()["code"] == "INVALID_ROLLOVER_RANGE"
 
         executed = await client.post(
             "/api/v1/admin/notices/semester-rollover",
