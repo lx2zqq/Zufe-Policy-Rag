@@ -156,12 +156,15 @@ async def apply_guide_cleanup(
         if notice is None:
             report.db_missing.append(url)
             continue
-        differs = any(getattr(notice, field) != value for field, value in desired.items())
+        differs = any(
+            getattr(notice, field_name) != value
+            for field_name, value in desired.items()
+        )
         if not differs:
             continue
         if not dry_run:
-            for field, value in desired.items():
-                setattr(notice, field, value)
+            for field_name, value in desired.items():
+                setattr(notice, field_name, value)
         changed_titles.append(notice.title)
     if not dry_run:
         await session.commit()
